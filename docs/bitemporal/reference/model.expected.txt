@@ -1,0 +1,93 @@
+== 13 Lagen: Zeile Z gegen Portion P=[10,20) Mai
+ n  |                name                 |   z   |          upd           |      del       |      ins_replace       |        ins_fill         |       ins       
+----+-------------------------------------+-------+------------------------+----------------+------------------------+-------------------------+-----------------
+  1 | davor                               | 2-5   | 1:2-5                  | 1:2-5          | 1:2-5 2:10-20          | 1:2-5 2:10-20           | 1:2-5 2:10-20
+  2 | grenzt davor an                     | 5-10  | 1:5-10                 | 1:5-10         | 1:5-10 2:10-20         | 1:5-10 2:10-20          | 1:5-10 2:10-20
+  3 | ragt vorn heraus                    | 5-15  | 1:5-10 2:10-15         | 1:5-10         | 1:5-10 2:10-20         | 1:5-15 2:15-20          | Fehler
+  4 | ragt vorn heraus, gleiches Ende     | 5-20  | 1:5-10 2:10-20         | 1:5-10         | 1:5-10 2:10-20         | 1:5-20                  | Fehler
+  5 | umschliesst                         | 5-25  | 1:5-10 2:10-20 1:20-25 | 1:5-10 1:20-25 | 1:5-10 2:10-20 1:20-25 | 1:5-25                  | Fehler
+  6 | gleicher Beginn, ragt hinten heraus | 10-25 | 2:10-20 1:20-25        | 1:20-25        | 2:10-20 1:20-25        | 1:10-25                 | Fehler
+  7 | gleich                              | 10-20 | 2:10-20                | -              | 2:10-20                | 1:10-20                 | Fehler
+  8 | innen, gleicher Beginn              | 10-15 | 2:10-15                | -              | 2:10-20                | 1:10-15 2:15-20         | Fehler
+  9 | innen                               | 12-18 | 2:12-18                | -              | 2:10-20                | 2:10-12 1:12-18 2:18-20 | Fehler
+ 10 | innen, gleiches Ende                | 15-20 | 2:15-20                | -              | 2:10-20                | 2:10-15 1:15-20         | Fehler
+ 11 | ragt hinten heraus                  | 15-25 | 2:15-20 1:20-25        | 1:20-25        | 2:10-20 1:20-25        | 2:10-15 1:15-25         | Fehler
+ 12 | grenzt danach an                    | 20-25 | 1:20-25                | 1:20-25        | 2:10-20 1:20-25        | 2:10-20 1:20-25         | 2:10-20 1:20-25
+ 13 | danach                              | 22-25 | 1:22-25                | 1:22-25        | 2:10-20 1:22-25        | 2:10-20 1:22-25         | 2:10-20 1:22-25
+
+== mehrere Zeilen plus Luecke: 1:2-8 2:8-12 [Luecke] 3:15-25, Portion 5-18
+ reset 
+-------
+ 
+
+ fpo |                show                
+-----+------------------------------------
+   3 | 1:2-5 9:5-8 9:8-12 9:15-18 3:18-25
+
+                upd                 
+------------------------------------
+ 1:2-5 9:5-8 9:8-12 9:15-18 3:18-25
+
+ reset 
+-------
+ 
+
+ fpo 
+-----
+   3
+
+      del      
+---------------
+ 1:2-5 3:18-25
+
+ reset 
+-------
+ 
+
+ ins 
+-----
+   1
+
+         repl         
+----------------------
+ 1:2-5 9:5-18 3:18-25
+
+ reset 
+-------
+ 
+
+ ins 
+-----
+   1
+
+             fill             
+------------------------------
+ 1:2-8 2:8-12 9:12-15 3:15-25
+
+== Zeitraeume aller Nachbarn um 1 Tag verschieben: sofortige gegen aufgeschobene Pruefung
+psql:model.sql:70: ERROR:  conflicting key value violates exclusion constraint "sh_id_valid_excl"
+DETAIL:  Key (id, valid)=(1, [2026-05-03,2026-05-09)) conflicts with existing key (id, valid)=(1, [2026-05-08,2026-05-12)).
+ reset 
+-------
+ 
+
+   aufgeschoben_ok    
+----------------------
+ 1:3-9 2:9-13 3:16-26
+
+== Schluesselwechsel in eine Ueberlappung
+ reset 
+-------
+ 
+
+psql:model.sql:77: ERROR:  conflicting key value violates exclusion constraint "contracts_id_valid_excl"
+DETAIL:  Key (id, valid)=(2, [2026-05-15,2026-05-25)) conflicts with existing key (id, valid)=(2, [2026-05-01,2026-05-30)).
+== Zufallstest gegen Tagesmodell in beiden Zeiten
+                                                                            fuzz                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Schritte 400, Operationen {46,49,52,67,42,35,52,57}, Tageswerte 57442, Fehler aktuell 0, Fehler Zeitreise 0, ueberlappende Rechtecke 0, History-Zeilen 541
+ Schritte 400, Operationen {49,41,53,61,48,45,46,57}, Tageswerte 58919, Fehler aktuell 0, Fehler Zeitreise 0, ueberlappende Rechtecke 0, History-Zeilen 625
+ Schritte 400, Operationen {65,39,57,38,48,54,52,47}, Tageswerte 57403, Fehler aktuell 0, Fehler Zeitreise 0, ueberlappende Rechtecke 0, History-Zeilen 614
+ Schritte 400, Operationen {45,64,46,54,58,41,46,46}, Tageswerte 53542, Fehler aktuell 0, Fehler Zeitreise 0, ueberlappende Rechtecke 0, History-Zeilen 499
+ Schritte 400, Operationen {43,53,51,43,58,59,45,48}, Tageswerte 48877, Fehler aktuell 0, Fehler Zeitreise 0, ueberlappende Rechtecke 0, History-Zeilen 533
+

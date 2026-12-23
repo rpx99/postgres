@@ -1,0 +1,15 @@
+                     chk                     
+---------------------------------------------
+ inner: 2471 Tageswerte, Abweichungen 0/0
+ left: 4505 Tageswerte, Abweichungen 0/0
+ anti: 2034 Tageswerte, Abweichungen 0/0
+ agg: 130 Tageswerte, Abweichungen 0/0
+ coalesce: 4505 Tageswerte, Abweichungen 0/0
+ luecken: 3134 Tageswerte, Abweichungen 0/0
+(6 rows)
+
+ a_zeilen | nach_coalesce 
+----------+---------------
+      573 |           558
+(1 row)
+
