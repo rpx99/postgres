@@ -44,6 +44,7 @@
 #include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
+#include "catalog/pg_period.h"
 #include "commands/matview.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
@@ -1324,6 +1325,11 @@ InitResultRelInfo(ResultRelInfo *resultRelInfo,
 	resultRelInfo->ri_onConflictArbiterIndexes = NIL;
 	resultRelInfo->ri_onConflict = NULL;
 	resultRelInfo->ri_forPortionOf = NULL;
+	/* A period always comes with a stored generated column */
+	resultRelInfo->ri_hasPeriod =
+		resultRelationDesc->rd_att->constr != NULL &&
+		resultRelationDesc->rd_att->constr->has_generated_stored &&
+		GetApplicationPeriod(RelationGetRelid(resultRelationDesc), NULL);
 	resultRelInfo->ri_ReturningSlot = NULL;
 	resultRelInfo->ri_TrigOldSlot = NULL;
 	resultRelInfo->ri_TrigNewSlot = NULL;

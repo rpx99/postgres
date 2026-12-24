@@ -1,0 +1,3094 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1b s2rc s1upd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1del s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1upd s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1upd s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1upd s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1del s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1del s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1upd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rr s1upd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rr s1upd s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rr s1upd s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rr s1upd s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rr s1del s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rr s1del s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rr s1del s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rr s1del s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rr s1del s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rr s1upd s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1upd s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1upd s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1upd s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1upd s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1del s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1del s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1del s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1del s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1del s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1upd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2ser s1upd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2ser s1upd s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2ser s1upd s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2ser s1upd s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2ser s1del s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2ser s1del s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2ser s1del s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2ser s1del s2mdel s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2ser s1del s2mnot s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2ser s1upd s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1upd s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1upd s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1upd s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1upd s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1del s2upd s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1del s2del s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1del s2mupd s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1del s2mdel s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1del s2mnot s1r s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rc s1del s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rc s1del s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rc s1del s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rc s1del s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rc s1del s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rr s1upd s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rr s1upd s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rr s1upd s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rr s1upd s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rr s1upd s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2rr s1del s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rr s1del s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rr s1del s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rr s1del s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rr s1del s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2ser s1upd s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2ser s1upd s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2ser s1upd s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2ser s1upd s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2ser s1upd s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1trig s1b s2ser s1del s2upd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2ser s1del s2del s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2ser s1del s2mupd s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2ser s1del s2mdel s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2ser s1del s2mnot s1c s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    5|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2upd s1r s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2del s1r s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mupd s1r s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mdel s1r s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mdel: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1trig s1b s2rc s1upd s2mnot s1r s2c s2q
+step s1trig: 
+  CREATE TRIGGER prices_trig BEFORE UPDATE OR DELETE ON prices
+    FOR EACH ROW EXECUTE FUNCTION prices_trig();
+
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2mnot: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1plainupd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1plainupd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1plainupd s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1plaindel s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1plaindel s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1plaindel s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1plainupd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1plainupd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1plainupd s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rr s1plaindel s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1plaindel s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rr s1plaindel s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1plainupd s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1plainupd s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1plainupd s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plainupd: UPDATE prices SET price = price + 1 WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    6|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2ser s1plaindel s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1plaindel s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2ser s1plaindel s2portion s1c s2c s2q
+step s1b: BEGIN;
+step s2ser: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step s1plaindel: DELETE FROM prices WHERE id = 1;
+step s2portion: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2027-01-01' TO '2028-01-01'
+    SET price = 10 WHERE id = 1;
+ <waiting ...>
+step s1c: COMMIT;
+step s2portion: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1upd s2upd s1c s2r s2rc s2upd s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1;
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2025-01-01
+ 1|   80|2025-01-01|2026-01-01
+ 1|   50|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2del s1c s2r s2rc s2del s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2del: DELETE FROM prices WHERE id = 1;
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mupd s1c s2r s2rc s2mupd s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2025-01-01
+ 1|   80|2025-01-01|2026-01-01
+ 1|   50|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mdel s1c s2r s2rc s2mdel s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1upd s2mnot s1c s2r s2rc s2mnot s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2upd s1c s2r s2rc s2upd s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1;
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2025-01-01
+ 1|   50|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2del s1c s2r s2rc s2del s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2del: DELETE FROM prices WHERE id = 1;
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2mupd s1c s2r s2rc s2mupd s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2025-01-01
+ 1|   50|2026-01-01|2030-01-01
+(2 rows)
+
+
+starting permutation: s1b s2rc s1del s2mdel s1c s2r s2rc s2mdel s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mdel: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mdel: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN DELETE;
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1del s2mnot s1c s2r s2rc s2mnot s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1del: 
+  DELETE FROM prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    WHERE id = 1;
+
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+ <waiting ...>
+step s1c: COMMIT;
+step s2mnot: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step s2r: ROLLBACK;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s2mnot: 
+  MERGE INTO prices t USING (VALUES (2)) s(id) ON t.id = s.id
+    WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1lock s2upd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1lock: SELECT * FROM prices WHERE id = 1 FOR UPDATE;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2030-01-01
+(1 row)
+
+step s2upd: UPDATE prices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1lock s2del s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1lock: SELECT * FROM prices WHERE id = 1 FOR UPDATE;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2030-01-01
+(1 row)
+
+step s2del: DELETE FROM prices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1lock s2mupd s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1lock: SELECT * FROM prices WHERE id = 1 FOR UPDATE;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2030-01-01
+(1 row)
+
+step s2mupd: 
+  MERGE INTO prices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = t.price * 10
+    WHEN NOT MATCHED THEN INSERT VALUES (s.id, 0, '2020-01-01', '2021-01-01');
+ <waiting ...>
+step s1c: COMMIT;
+step s2mupd: <... completed>
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1upd s2lock s1c s2c s2q
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1upd: 
+  UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2lock: SELECT * FROM prices WHERE id = 1 FOR UPDATE; <waiting ...>
+step s1c: COMMIT;
+step s2lock: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    8|2025-01-01|2026-01-01
+(1 row)
+
+step s2c: COMMIT;
+step s2q: SELECT * FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pupd s2pupd s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pupd: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2pupd: UPDATE pprices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pupd s2pmove s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pupd: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2pmove: UPDATE pprices SET price = 160 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pmove: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pupd s2pdel s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pupd: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2pdel: DELETE FROM pprices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pupd s2pmerge s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pupd: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 8 WHERE id = 1;
+
+step s2pmerge: 
+  MERGE INTO pprices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = 160;
+ <waiting ...>
+step s1c: COMMIT;
+step s2pmerge: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|    8|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pupd s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pupd: UPDATE pprices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pupd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|  150|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pmove s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pmove: UPDATE pprices SET price = 160 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pmove: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|  150|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pdel s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pdel: DELETE FROM pprices WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2pdel: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|  150|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pmerge s1c s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pmerge: 
+  MERGE INTO pprices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = 160;
+ <waiting ...>
+step s1c: COMMIT;
+step s2pmerge: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|2020-01-01|2025-01-01
+ 1|  150|2025-01-01|2026-01-01
+ 1|    5|2026-01-01|2030-01-01
+(3 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pupd s1r s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pupd: UPDATE pprices SET price = price * 10 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2pupd: <... completed>
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   50|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1pmove s2pmove s1r s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pmove: UPDATE pprices SET price = 160 WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2pmove: <... completed>
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|  160|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1pmove s2pdel s1r s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pdel: DELETE FROM pprices WHERE id = 1; <waiting ...>
+step s1r: ROLLBACK;
+step s2pdel: <... completed>
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|a|b
+--+-----+-+-
+(0 rows)
+
+
+starting permutation: s1b s2rc s1pmove s2pmerge s1r s2c s2pq
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1pmove: 
+  UPDATE pprices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01'
+    SET price = 150 WHERE id = 1;
+
+step s2pmerge: 
+  MERGE INTO pprices t USING (VALUES (1)) s(id) ON t.id = s.id
+    WHEN MATCHED THEN UPDATE SET price = 160;
+ <waiting ...>
+step s1r: ROLLBACK;
+step s2pmerge: <... completed>
+step s2c: COMMIT;
+step s2pq: SELECT * FROM pprices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|  160|2020-01-01|2030-01-01
+(1 row)
+
+
+starting permutation: s1b s2rc s1noperiod s2noperiod s1c s2c
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1noperiod: UPDATE noperiod SET price = price + 1;
+step s2noperiod: UPDATE noperiod SET price = price * 10 RETURNING *; <waiting ...>
+step s1c: COMMIT;
+step s2noperiod: <... completed>
+id|price|twice
+--+-----+-----
+ 1|   60|  120
+(1 row)
+
+step s2c: COMMIT;
+
+starting permutation: s1b s2rc s1uniq s2uniq s1c s2c
+step s1b: BEGIN;
+step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step s1uniq: UPDATE uniq SET price = price + 1;
+step s2uniq: 
+  INSERT INTO uniq VALUES (1, 0, '2020-01-01', '2021-01-01')
+    ON CONFLICT (id) DO UPDATE SET price = uniq.price * 10 RETURNING *;
+ <waiting ...>
+step s1c: COMMIT;
+step s2uniq: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   60|2020-01-01|2030-01-01
+(1 row)
+
+step s2c: COMMIT;

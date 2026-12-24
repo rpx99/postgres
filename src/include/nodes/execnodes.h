@@ -671,6 +671,9 @@ typedef struct ResultRelInfo
 	/* FOR PORTION OF evaluation state */
 	ForPortionOfState *ri_forPortionOf;
 
+	/* does the relation have an application-time period? */
+	bool		ri_hasPeriod;
+
 	/* partition check expression state (NULL if not set up yet) */
 	ExprState  *ri_PartitionCheckExpr;
 

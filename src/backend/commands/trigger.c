@@ -3402,12 +3402,11 @@ GetTupleForTrigger(EState *estate,
 
 		/*
 		 * In READ COMMITTED mode we follow the update chain to the latest
-		 * version of the tuple, except for UPDATE/DELETE FOR PORTION OF.
-		 * That must fail instead, because it could miss temporal leftovers
-		 * of a concurrent command; see ExecUpdate and ExecDelete.
+		 * version of the tuple, unless we could miss temporal leftovers of a
+		 * concurrent command.  See ExecFailOnConcurrentChange().
 		 */
 		follow_updates = !IsolationUsesXactSnapshot() &&
-			relinfo->ri_forPortionOf == NULL;
+			!ExecFailOnConcurrentChange(relinfo);
 
 		/*
 		 * lock tuple for update

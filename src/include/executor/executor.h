@@ -231,6 +231,26 @@ ExecGetJunkAttribute(TupleTableSlot *slot, AttrNumber attno, bool *isNull)
 #endif
 
 /*
+ * ExecFailOnConcurrentChange
+ *
+ * UPDATE, DELETE and MERGE usually follow the update chain in READ COMMITTED
+ * mode if a target row was concurrently changed.  But if the other command
+ * split the row (see FOR PORTION OF), parts of it now live in temporal
+ * leftovers.  These are not chained to the row, so we would silently miss
+ * them.  So a command that has FOR PORTION OF or ON OVERLAP itself, and any
+ * command on a table with an application-time period, must fail with a
+ * serialization error at every isolation level.
+ *
+ * Other commands on tables that merely have a range column behave as ever.
+ */
+static inline bool
+ExecFailOnConcurrentChange(ResultRelInfo *resultRelInfo)
+{
+	return resultRelInfo->ri_forPortionOf != NULL ||
+		resultRelInfo->ri_hasPeriod;
+}
+
+/*
  * prototypes from functions in execMain.c
  */
 extern void ExecutorStart(QueryDesc *queryDesc, int eflags);

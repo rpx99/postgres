@@ -2739,14 +2739,11 @@ ldelete:
 					TupleTableSlot *epqslot;
 
 					/*
-					 * FOR PORTION OF can't follow the update chain, even in
-					 * READ COMMITTED mode.  If the other command also had FOR
-					 * PORTION OF, parts of the row now live in temporal
-					 * leftovers that are not chained to it, and we would
-					 * silently miss them.
+					 * Even in READ COMMITTED mode, we can't follow the update
+					 * chain if that might miss temporal leftovers.
 					 */
 					if (IsolationUsesXactSnapshot() ||
-						resultRelInfo->ri_forPortionOf != NULL)
+						ExecFailOnConcurrentChange(resultRelInfo))
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
@@ -2838,7 +2835,7 @@ ldelete:
 			case TM_Deleted:
 				/* As above, the row may live on in leftovers we cannot see */
 				if (IsolationUsesXactSnapshot() ||
-					resultRelInfo->ri_forPortionOf != NULL)
+					ExecFailOnConcurrentChange(resultRelInfo))
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
@@ -3682,14 +3679,11 @@ redo_act:
 					TupleTableSlot *epqslot;
 
 					/*
-					 * FOR PORTION OF can't follow the update chain, even in
-					 * READ COMMITTED mode.  If the other command also had FOR
-					 * PORTION OF, parts of the row now live in temporal
-					 * leftovers that are not chained to it, and we would
-					 * silently miss them.
+					 * Even in READ COMMITTED mode, we can't follow the update
+					 * chain if that might miss temporal leftovers.
 					 */
 					if (IsolationUsesXactSnapshot() ||
-						resultRelInfo->ri_forPortionOf != NULL)
+						ExecFailOnConcurrentChange(resultRelInfo))
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
@@ -3782,7 +3776,7 @@ redo_act:
 			case TM_Deleted:
 				/* As above, the row may live on in leftovers we cannot see */
 				if (IsolationUsesXactSnapshot() ||
-					resultRelInfo->ri_forPortionOf != NULL)
+					ExecFailOnConcurrentChange(resultRelInfo))
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
@@ -4636,7 +4630,9 @@ lmerge_matched:
 				break;
 
 			case TM_Deleted:
-				if (IsolationUsesXactSnapshot())
+				/* As in ExecDelete(), we could miss temporal leftovers */
+				if (IsolationUsesXactSnapshot() ||
+					ExecFailOnConcurrentChange(resultRelInfo))
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
@@ -4662,7 +4658,9 @@ lmerge_matched:
 							   *inputslot;
 					LockTupleMode lockmode;
 
-					if (IsolationUsesXactSnapshot())
+					/* As in ExecUpdate(), we could miss temporal leftovers */
+					if (IsolationUsesXactSnapshot() ||
+						ExecFailOnConcurrentChange(resultRelInfo))
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
