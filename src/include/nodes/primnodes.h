@@ -2418,6 +2418,9 @@ typedef struct OnConflictExpr
  * bound, and the additional condition that the row does not start later.
  * Then the intersection and the leftovers are right for each row.
  *
+ * If the range column belongs to a PERIOD, it is generated, so the rewriter
+ * replaces the assignment to it by ones to the start and end columns.
+ *
  * In the executor we'll also build an intersect expression between the
  * targeted range and the range column, so that we can update the start/end
  * bounds of the UPDATE'd record.

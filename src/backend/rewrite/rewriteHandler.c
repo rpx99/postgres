@@ -24,6 +24,7 @@
 #include "access/sysattr.h"
 #include "access/table.h"
 #include "catalog/dependency.h"
+#include "catalog/pg_period.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "foreign/fdwapi.h"
@@ -42,6 +43,7 @@
 #include "rewrite/rowsecurity.h"
 #include "tcop/tcopprot.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 
@@ -4079,6 +4081,60 @@ rel_has_delete_rules(Relation relation)
 
 
 /*
+ * rewriteForPortionOfPeriod -
+ *	  Make UPDATE ... FOR PORTION OF write the columns of a period
+ *
+ * If the range column belongs to a PERIOD, we can't assign to it, since it is
+ * generated from the start and end columns of the period.  So replace the
+ * assignment by ones to those columns, and require permission to update these.
+ * This only makes sense for the table itself, not for a view on it.
+ */
+static void
+rewriteForPortionOfPeriod(Query *parsetree, RangeTblEntry *rte, Relation rel)
+{
+	ForPortionOfExpr *forPortionOf = parsetree->forPortionOf;
+	TargetEntry *range_tle = linitial_node(TargetEntry,
+										   forPortionOf->rangeTargetList);
+	Form_pg_attribute range_att = TupleDescAttr(RelationGetDescr(rel),
+												range_tle->resno - 1);
+	RTEPermissionInfo *perminfo;
+	FormData_pg_period period;
+	List	   *tlist = NIL;
+
+	if (!range_att->attgenerated ||
+		!GetApplicationPeriod(RelationGetRelid(rel), &period) ||
+		period.perrange != range_att->attnum)
+		return;
+
+	perminfo = getRTEPermissionInfo(parsetree->rteperminfos, rte);
+	perminfo->updatedCols =
+		bms_del_member(perminfo->updatedCols,
+					   period.perrange - FirstLowInvalidHeapAttributeNumber);
+
+	for (int i = 0; i < 2; i++)
+	{
+		AttrNumber	attno = (i == 0) ? period.perstart : period.perend;
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), attno - 1);
+		Expr	   *expr;
+
+		expr = (Expr *) makeFuncExpr(i == 0 ? F_LOWER_ANYRANGE : F_UPPER_ANYRANGE,
+									 att->atttypid,
+									 list_make1(copyObject(range_tle->expr)),
+									 InvalidOid, InvalidOid,
+									 COERCE_EXPLICIT_CALL);
+		tlist = lappend(tlist,
+						makeTargetEntry(expr, attno,
+										pstrdup(NameStr(att->attname)), false));
+		perminfo->updatedCols =
+			bms_add_member(perminfo->updatedCols,
+						   attno - FirstLowInvalidHeapAttributeNumber);
+	}
+
+	forPortionOf->rangeTargetList = tlist;
+}
+
+
+/*
  * RewriteQuery -
  *	  rewrites the query and apply the rules again on the queries rewritten
  *
@@ -4323,6 +4379,9 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 				if (rt_entry_relation->rd_rel->relkind != RELKIND_VIEW)
 				{
 					ListCell   *tl;
+
+					rewriteForPortionOfPeriod(parsetree, rt_entry,
+											  rt_entry_relation);
 
 					/*
 					 * The parser already refuses to assign to the range

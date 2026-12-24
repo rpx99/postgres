@@ -30,6 +30,7 @@
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/pg_am.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_statistic_ext_data.h"
@@ -836,7 +837,8 @@ find_overlap_constraint(Relation relation, List *indexRelList,
 
 	/*
 	 * REPLACE and FILL have to write the range column, which is not possible
-	 * if it is generated.
+	 * if it is generated.  For a period, they write its start and end
+	 * columns.
 	 */
 	if (action != ONCONFLICT_OVERLAP_ERROR)
 	{
@@ -844,8 +846,11 @@ find_overlap_constraint(Relation relation, List *indexRelList,
 		AttrNumber	attno = resultIndex->rd_index->indkey.values[natts - 1];
 		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(relation),
 											  attno - 1);
+		FormData_pg_period period;
 
-		if (att->attgenerated)
+		if (att->attgenerated &&
+			!(GetApplicationPeriod(RelationGetRelid(relation), &period) &&
+			  period.perrange == attno))
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("cannot use generated column \"%s\" in ON OVERLAP",

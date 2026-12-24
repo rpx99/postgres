@@ -497,6 +497,8 @@ typedef struct ForPortionOfState
 	NodeTag		type;
 
 	int			fp_rangeAttno;	/* the attno of the range column */
+	int			fp_startAttno;	/* if that belongs to a period, the attnos of */
+	int			fp_endAttno;	/* its start and end columns, else 0 */
 	TupleTableSlot *fp_Existing;	/* slot to store old tuple */
 	TupleTableSlot *fp_Leftover;	/* slot to store leftover */
 

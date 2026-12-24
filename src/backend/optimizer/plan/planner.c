@@ -24,6 +24,7 @@
 #include "access/table.h"
 #include "catalog/pg_aggregate.h"
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
@@ -1435,6 +1436,7 @@ preprocess_for_portion_of(PlannerInfo *root)
 	ForPortionOfExpr *forPortionOf = parse->forPortionOf;
 	RangeTblEntry *rte = rt_fetch(parse->resultRelation, parse->rtable);
 	replace_for_portion_of_context context;
+	FormData_pg_period period;
 	Node	   *targetRange;
 	Node	   *replacement;
 
@@ -1449,10 +1451,12 @@ preprocess_for_portion_of(PlannerInfo *root)
 	 * for virtual generated columns we still have the rangeVar.  After that
 	 * it is replaced by the column's expression.
 	 *
-	 * XXX: We plan to implement PERIODs as stored generated columns, so later
-	 * we will loosen this restriction if the column belongs to a PERIOD.
+	 * The range column of a PERIOD is an exception, since the rewriter made
+	 * us write the period's start and end columns instead.
 	 */
-	if (get_attgenerated(rte->relid, forPortionOf->rangeVar->varattno))
+	if (get_attgenerated(rte->relid, forPortionOf->rangeVar->varattno) &&
+		!(GetApplicationPeriod(rte->relid, &period) &&
+		  period.perrange == forPortionOf->rangeVar->varattno))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("cannot use generated column \"%s\" in FOR PORTION OF",

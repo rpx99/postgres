@@ -59,6 +59,7 @@
 #include "access/tupconvert.h"
 #include "access/xact.h"
 #include "catalog/pg_index.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_type.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
@@ -220,6 +221,9 @@ static void ExecForPortionOfLeftovers(ModifyTableContext *context,
 static List *ExecRangeWithoutPortion(ModifyTableState *mtstate,
 									 FmgrInfo *withoutPortion,
 									 Datum range, Datum portion);
+static void ExecInitPeriodAttnos(ForPortionOfState *fpoState, Relation rel);
+static void ExecSetRange(ForPortionOfState *fpoState, TupleTableSlot *slot,
+						 Datum range);
 static void ExecInsertLeftover(ModifyTableContext *context,
 							   ResultRelInfo *resultRelInfo,
 							   TupleTableSlot *oldtupleSlot, Datum leftover);
@@ -1595,6 +1599,23 @@ ExecEvalForPortionOfTarget(ModifyTableState *mtstate)
 				 errmsg("FOR PORTION OF target must not be null"),
 				 executor_errposition(estate, forPortionOf->targetLocation)));
 
+	/*
+	 * A period always includes its start and excludes its end, so with any
+	 * other kind of bounds we could not store the parts.
+	 */
+	if (mtstate->rootResultRelInfo->ri_forPortionOf->fp_startAttno != 0)
+	{
+		char		flags = range_get_flags(DatumGetRangeTypeP(target->fpt_range));
+
+		if (!(flags & RANGE_EMPTY) &&
+			((RANGE_HAS_LBOUND(flags) && !(flags & RANGE_LB_INC)) ||
+			 (RANGE_HAS_UBOUND(flags) && (flags & RANGE_UB_INC))))
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+					 errmsg("FOR PORTION OF target for a period must include its lower bound and exclude its upper bound"),
+					 executor_errposition(estate, forPortionOf->targetLocation)));
+	}
+
 	if (forPortionOf->targetParam)
 	{
 		ParamExecData *prm;
@@ -1761,6 +1782,66 @@ ExecRangeWithoutPortion(ModifyTableState *mtstate, FmgrInfo *withoutPortion,
 }
 
 /* ----------------------------------------------------------------
+ *		ExecInitPeriodAttnos
+ *
+ *		Find out if the range column belongs to a period of the relation.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecInitPeriodAttnos(ForPortionOfState *fpoState, Relation rel)
+{
+	FormData_pg_period period;
+
+	if (TupleDescAttr(RelationGetDescr(rel),
+					  fpoState->fp_rangeAttno - 1)->attgenerated &&
+		GetApplicationPeriod(RelationGetRelid(rel), &period))
+	{
+		Assert(period.perrange == fpoState->fp_rangeAttno);
+		fpoState->fp_startAttno = period.perstart;
+		fpoState->fp_endAttno = period.perend;
+	}
+}
+
+/* ----------------------------------------------------------------
+ *		ExecSetRange
+ *
+ *		Set the range of the row in a virtual slot.
+ *
+ *		For a period, that means to set its start and end columns.  The range
+ *		column is generated from these when the row is inserted, but we set it
+ *		too, so that it never contradicts them.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecSetRange(ForPortionOfState *fpoState, TupleTableSlot *slot, Datum range)
+{
+	slot->tts_values[fpoState->fp_rangeAttno - 1] = range;
+	slot->tts_isnull[fpoState->fp_rangeAttno - 1] = false;
+
+	if (fpoState->fp_startAttno != 0)
+	{
+		RangeType  *r = DatumGetRangeTypeP(range);
+		TypeCacheEntry *typcache;
+		RangeBound	lower;
+		RangeBound	upper;
+		bool		empty;
+
+		typcache = lookup_type_cache(RangeTypeGetOid(r), TYPECACHE_RANGE_INFO);
+		range_deserialize(typcache, r, &lower, &upper, &empty);
+
+		/* It is part of the range of an existing or new row of the period */
+		if (empty || lower.infinite || upper.infinite ||
+			!lower.inclusive || upper.inclusive)
+			elog(ERROR, "unexpected range for a period");
+
+		slot->tts_values[fpoState->fp_startAttno - 1] = lower.val;
+		slot->tts_isnull[fpoState->fp_startAttno - 1] = false;
+		slot->tts_values[fpoState->fp_endAttno - 1] = upper.val;
+		slot->tts_isnull[fpoState->fp_endAttno - 1] = false;
+	}
+}
+
+/* ----------------------------------------------------------------
  *		ExecInsertLeftover
  *
  *		Insert a copy of an updated or deleted row, with the given range.
@@ -1774,7 +1855,6 @@ ExecInsertLeftover(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	ResultRelInfo *rootRelInfo = mtstate->rootResultRelInfo;
 	TupleTableSlot *leftoverSlot = resultRelInfo->ri_forPortionOf->fp_Leftover;
 	ResultRelInfo *insertRelInfo;
-	AttrNumber	leftoverAttno;
 	TupleConversionMap *map = NULL;
 
 	/*
@@ -1793,7 +1873,6 @@ ExecInsertLeftover(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	}
 	else
 		insertRelInfo = resultRelInfo;
-	leftoverAttno = insertRelInfo->ri_forPortionOf->fp_rangeAttno;
 
 	/*
 	 * Make a copy of the old row, and overwrite the range column.  Only
@@ -1819,8 +1898,7 @@ ExecInsertLeftover(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			   natts * sizeof(bool));
 		ExecStoreVirtualTuple(leftoverSlot);
 	}
-	leftoverSlot->tts_values[leftoverAttno - 1] = leftover;
-	leftoverSlot->tts_isnull[leftoverAttno - 1] = false;
+	ExecSetRange(insertRelInfo->ri_forPortionOf, leftoverSlot, leftover);
 
 	/*
 	 * The standard says that inserting leftovers skips insert permission
@@ -2179,7 +2257,7 @@ ExecInsertNextPiece(ModifyTableContext *context, bool canSetTag)
 	ExecClearTuple(pieceSlot);
 	memcpy(pieceSlot->tts_values, proposed->tts_values, natts * sizeof(Datum));
 	memcpy(pieceSlot->tts_isnull, proposed->tts_isnull, natts * sizeof(bool));
-	pieceSlot->tts_values[fpoState->fp_rangeAttno - 1] = PointerGetDatum(piece);
+	ExecSetRange(fpoState, pieceSlot, PointerGetDatum(piece));
 	ExecStoreVirtualTuple(pieceSlot);
 	ExecMaterializeSlot(pieceSlot);
 	pfree(piece);
@@ -6520,6 +6598,7 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 
 		fpoState = makeNode(ForPortionOfState);
 		fpoState->fp_rangeAttno = forPortionOf->rangeVar->varattno;
+		ExecInitPeriodAttnos(fpoState, rootRelInfo->ri_RelationDesc);
 
 		/* Initialize slot for the existing tuple */
 
@@ -6814,6 +6893,8 @@ ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 		leafState->fp_rangeAttno = map->attrMap->attnums[fpoState->fp_rangeAttno - 1];
 	else
 		leafState->fp_rangeAttno = fpoState->fp_rangeAttno;
+	if (fpoState->fp_startAttno != 0)
+		ExecInitPeriodAttnos(leafState, resultRelInfo->ri_RelationDesc);
 
 	/*
 	 * For partitioned tables we must read the leftovers using the child
@@ -6869,6 +6950,7 @@ ExecInitOnOverlap(ModifyTableState *mtstate, EState *estate)
 			 linitial_oid(node->arbiterIndexes));
 	index = (Form_pg_index) GETSTRUCT(tuple);
 	fpoState->fp_rangeAttno = index->indkey.values[index->indnkeyatts - 1];
+	ExecInitPeriodAttnos(fpoState, rel);
 	ReleaseSysCache(tuple);
 
 	/*
