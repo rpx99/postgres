@@ -2209,4 +2209,29 @@ UPDATE fpo_twice_v FOR PORTION OF valid_at2 FROM 10 TO 20 SET name = 'x';
 SELECT * FROM fpo_twice ORDER BY valid_at;
 DROP TABLE fpo_twice CASCADE;
 
+-- The bounds can use PL/pgSQL variables and function parameters.
+CREATE TABLE fpo_vars (id int, valid_at int4range, name text);
+INSERT INTO fpo_vars VALUES (1, '[1,100)', 'one');
+CREATE FUNCTION fpo_plpgsql(p_from int, name text) RETURNS void LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+DECLARE
+  v_to int := p_from + 10;
+  id int4range := '[60,70)';
+BEGIN
+  UPDATE fpo_vars FOR PORTION OF valid_at FROM p_from TO v_to SET name = 'plpgsql';
+  -- a variable with the name of a column isn't ambiguous here
+  DELETE FROM fpo_vars FOR PORTION OF valid_at (id);
+END $$;
+SELECT fpo_plpgsql(20, 'x');
+CREATE FUNCTION fpo_sql(a int, b int) RETURNS void LANGUAGE sql AS
+$$ UPDATE fpo_vars FOR PORTION OF valid_at FROM a TO fpo_sql.b SET name = 'sql' $$;
+SELECT fpo_sql(40, 50);
+SELECT * FROM fpo_vars ORDER BY valid_at;
+-- but not columns
+DO $$ BEGIN
+  UPDATE fpo_vars FOR PORTION OF valid_at FROM id TO 10 SET name = 'x';
+END $$;
+DROP FUNCTION fpo_plpgsql, fpo_sql;
+DROP TABLE fpo_vars;
+
 RESET datestyle;

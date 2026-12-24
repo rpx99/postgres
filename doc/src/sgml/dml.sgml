@@ -385,8 +385,9 @@ DELETE FROM products
 
   <para>
    The bounds given to <literal>FOR PORTION OF</literal> must be constant.
-   Functions like <literal>now()</literal> are allowed, but column references
-   and volatile functions are not.  The bounds are evaluated once, when the
+   Functions like <literal>now()</literal>, parameters, and
+   <application>PL/pgSQL</application> variables are allowed, but column
+   references and volatile functions are not.  The bounds are evaluated once, when the
    command starts.
   </para>
 

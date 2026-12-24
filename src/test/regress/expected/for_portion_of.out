@@ -3451,4 +3451,53 @@ SELECT * FROM fpo_twice ORDER BY valid_at;
 
 DROP TABLE fpo_twice CASCADE;
 NOTICE:  drop cascades to view fpo_twice_v
+-- The bounds can use PL/pgSQL variables and function parameters.
+CREATE TABLE fpo_vars (id int, valid_at int4range, name text);
+INSERT INTO fpo_vars VALUES (1, '[1,100)', 'one');
+CREATE FUNCTION fpo_plpgsql(p_from int, name text) RETURNS void LANGUAGE plpgsql AS $$
+#variable_conflict use_variable
+DECLARE
+  v_to int := p_from + 10;
+  id int4range := '[60,70)';
+BEGIN
+  UPDATE fpo_vars FOR PORTION OF valid_at FROM p_from TO v_to SET name = 'plpgsql';
+  -- a variable with the name of a column isn't ambiguous here
+  DELETE FROM fpo_vars FOR PORTION OF valid_at (id);
+END $$;
+SELECT fpo_plpgsql(20, 'x');
+ fpo_plpgsql 
+-------------
+ 
+(1 row)
+
+CREATE FUNCTION fpo_sql(a int, b int) RETURNS void LANGUAGE sql AS
+$$ UPDATE fpo_vars FOR PORTION OF valid_at FROM a TO fpo_sql.b SET name = 'sql' $$;
+SELECT fpo_sql(40, 50);
+ fpo_sql 
+---------
+ 
+(1 row)
+
+SELECT * FROM fpo_vars ORDER BY valid_at;
+ id | valid_at |  name   
+----+----------+---------
+  1 | [1,20)   | one
+  1 | [20,30)  | plpgsql
+  1 | [30,40)  | one
+  1 | [40,50)  | sql
+  1 | [50,60)  | one
+  1 | [70,100) | one
+(6 rows)
+
+-- but not columns
+DO $$ BEGIN
+  UPDATE fpo_vars FOR PORTION OF valid_at FROM id TO 10 SET name = 'x';
+END $$;
+ERROR:  cannot use column reference in FOR PORTION OF expression
+LINE 1: UPDATE fpo_vars FOR PORTION OF valid_at FROM id TO 10 SET na...
+                                                     ^
+QUERY:  UPDATE fpo_vars FOR PORTION OF valid_at FROM id TO 10 SET name = 'x'
+CONTEXT:  PL/pgSQL function inline_code_block line 2 at SQL statement
+DROP FUNCTION fpo_plpgsql, fpo_sql;
+DROP TABLE fpo_vars;
 RESET datestyle;

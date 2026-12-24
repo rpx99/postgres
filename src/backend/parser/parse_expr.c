@@ -587,7 +587,7 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 			err = _("cannot use column reference in partition bound expression");
 			break;
 		case EXPR_KIND_FOR_PORTION:
-			err = _("cannot use column reference in FOR PORTION OF expression");
+			/* depends on what the hooks say, see below */
 			break;
 
 			/*
@@ -613,6 +613,25 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 		node = pstate->p_pre_columnref_hook(pstate, cref);
 		if (node != NULL)
 			return node;
+	}
+
+	/*
+	 * FOR PORTION OF bounds cannot refer to columns.  But what looks like a
+	 * column can be a PL/pgSQL variable or a function parameter, and since
+	 * there are no columns, there can't be any ambiguity.
+	 */
+	if (pstate->p_expr_kind == EXPR_KIND_FOR_PORTION)
+	{
+		if (pstate->p_post_columnref_hook != NULL)
+		{
+			node = pstate->p_post_columnref_hook(pstate, cref, NULL);
+			if (node != NULL)
+				return node;
+		}
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot use column reference in FOR PORTION OF expression"),
+				 parser_errposition(pstate, cref->location)));
 	}
 
 	/*----------
