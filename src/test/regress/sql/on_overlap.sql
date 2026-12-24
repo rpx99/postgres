@@ -340,6 +340,8 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
+-- existing rows are processed in physical order, so make sure what that is
+TRUNCATE ov;
 SELECT ov_reset();
 CREATE TRIGGER ov_brow BEFORE INSERT OR UPDATE OR DELETE ON ov FOR EACH ROW EXECUTE FUNCTION ov_trig();
 CREATE TRIGGER ov_arow AFTER INSERT OR UPDATE OR DELETE ON ov FOR EACH ROW EXECUTE FUNCTION ov_trig();

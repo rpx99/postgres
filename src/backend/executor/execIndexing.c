@@ -691,6 +691,16 @@ ExecGetOverlapArbiter(ResultRelInfo *resultRelInfo)
 	return -1;					/* keep compiler quiet */
 }
 
+/*
+ * list_sort comparator for a list of TIDs
+ */
+static int
+list_tid_cmp(const ListCell *a, const ListCell *b)
+{
+	return ItemPointerCompare((ItemPointer) lfirst(a),
+							  (ItemPointer) lfirst(b));
+}
+
 /* ----------------------------------------------------------------
  *		ExecFindOverlaps
  *
@@ -703,7 +713,10 @@ ExecGetOverlapArbiter(ResultRelInfo *resultRelInfo)
  *		another transaction is just inserting or deleting such a row, we wait
  *		for it, and then start again.
  *
- *		The result is a list of palloc'd TIDs.
+ *		The result is a list of palloc'd TIDs, in physical order.  The order
+ *		of the index depends on how its pages happened to be split, but the
+ *		one we return determines in which order rows are locked and triggers
+ *		are fired.
  * ----------------------------------------------------------------
  */
 List *
@@ -814,6 +827,8 @@ retry:
 
 	econtext->ecxt_scantuple = save_scantuple;
 	ExecDropSingleTupleTableSlot(existing_slot);
+
+	list_sort(result, list_tid_cmp);
 
 	return result;
 }

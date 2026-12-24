@@ -635,6 +635,8 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
+-- existing rows are processed in physical order, so make sure what that is
+TRUNCATE ov;
 SELECT ov_reset();
  ov_reset 
 ----------
