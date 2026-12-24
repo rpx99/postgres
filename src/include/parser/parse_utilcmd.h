@@ -35,6 +35,9 @@ extern List *transformCreateSchemaStmtElements(ParseState *pstate,
 											   const char *schemaName);
 extern PartitionBoundSpec *transformPartitionBound(ParseState *pstate, Relation parent,
 												   PartitionBoundSpec *spec);
+extern ColumnDef *makePeriodRangeColumn(ParseState *pstate, PeriodDef *period,
+										const Oid *typids, const int32 *typmods);
+extern Constraint *makePeriodCheckConstraint(PeriodDef *period);
 extern List *expandTableLikeClause(RangeVar *heapRel,
 								   TableLikeClause *table_like_clause);
 extern IndexStmt *generateClonedIndexStmt(RangeVar *heapRel,

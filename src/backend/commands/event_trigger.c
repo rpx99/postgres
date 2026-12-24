@@ -31,6 +31,7 @@
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_parameter_acl.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_policy.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_tablespace.h"
@@ -1321,6 +1322,22 @@ EventTriggerSQLDropAddObject(const ObjectAddress *object, bool original, bool no
 		ObjectAddress colobject;
 
 		colobject = GetAttrDefaultColumnAddress(object->objectId);
+		if (OidIsValid(colobject.objectId))
+		{
+			if (!obtain_object_name_namespace(&colobject, obj))
+			{
+				pfree(obj);
+				MemoryContextSwitchTo(oldcxt);
+				return;
+			}
+		}
+	}
+	else if (object->classId == PeriodRelationId)
+	{
+		/* Similarly, a period is temp if its table is temp */
+		ObjectAddress colobject;
+
+		colobject = GetPeriodColumnAddress(object->objectId);
 		if (OidIsValid(colobject.objectId))
 		{
 			if (!obtain_object_name_namespace(&colobject, obj))

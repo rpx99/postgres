@@ -528,7 +528,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 				 SetResetClause FunctionSetResetClause
 
 %type <node>	TableElement TypedTableElement ConstraintElem DomainConstraintElem TableFuncElement
-%type <node>	columnDef columnOptions optionalPeriodName
+%type <node>	columnDef columnOptions periodDef optionalPeriodName
 %type <defelt>	def_elem reloption_elem old_aggr_elem operator_def_elem
 %type <node>	def_arg columnElem where_clause where_or_current_clause
 				a_expr b_expr c_expr AexprConst indirection_el opt_slice_bound
@@ -2709,6 +2709,30 @@ alter_table_cmd:
 					n->missing_ok = false;
 					$$ = (Node *) n;
 				}
+			/* ALTER TABLE <name> ADD PERIOD FOR <periodname> (<start>, <end>) */
+			| ADD_P periodDef
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_AddPeriod;
+					n->def = $2;
+					$$ = (Node *) n;
+				}
+			/*
+			 * ALTER TABLE <name> DROP PERIOD FOR <periodname> [RESTRICT|CASCADE]
+			 *
+			 * opt_column is accepted only because the grammar can't decide
+			 * early enough that it isn't DROP [COLUMN] <colname>.
+			 */
+			| DROP opt_column PERIOD FOR ColId opt_drop_behavior
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_DropPeriod;
+					n->name = $5;
+					n->behavior = $6;
+					$$ = (Node *) n;
+				}
 			/*
 			 * ALTER TABLE <name> ALTER [COLUMN] <colname> [SET DATA] TYPE <typename>
 			 *		[ USING <expression> ]
@@ -3908,11 +3932,24 @@ TableElement:
 			columnDef							{ $$ = $1; }
 			| TableLikeClause					{ $$ = $1; }
 			| TableConstraint					{ $$ = $1; }
+			| periodDef							{ $$ = $1; }
 		;
 
 TypedTableElement:
 			columnOptions						{ $$ = $1; }
 			| TableConstraint					{ $$ = $1; }
+		;
+
+periodDef:	PERIOD FOR ColId '(' ColId ',' ColId ')'
+				{
+					PeriodDef *n = makeNode(PeriodDef);
+
+					n->periodname = $3;
+					n->startcolname = $5;
+					n->endcolname = $7;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
 		;
 
 columnDef:	ColId Typename opt_column_storage opt_column_compression create_generic_options ColQualList

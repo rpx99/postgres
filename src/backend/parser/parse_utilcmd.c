@@ -38,6 +38,7 @@
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_type.h"
 #include "commands/comment.h"
@@ -81,6 +82,7 @@ typedef struct
 	bool		isforeign;		/* true if CREATE/ALTER FOREIGN TABLE */
 	bool		isalter;		/* true if altering existing table */
 	List	   *columns;		/* ColumnDef items */
+	List	   *periods;		/* PeriodDef items */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
 	List	   *fkconstraints;	/* FOREIGN KEY constraints */
@@ -115,6 +117,13 @@ static void transformColumnDefinition(CreateStmtContext *cxt,
 									  ColumnDef *column);
 static void transformTableConstraint(CreateStmtContext *cxt,
 									 Constraint *constraint);
+static void transformPeriods(CreateStmtContext *cxt);
+static Node *makePeriodStartEndTest(PeriodDef *period);
+static ColumnRef *makePeriodColumnRef(char *colname);
+static bool likeCopiesPeriod(TableLikeClause *table_like_clause);
+static void copyColumnComment(CreateStmtContext *cxt,
+							  TableLikeClause *table_like_clause,
+							  Form_pg_attribute attribute);
 static void transformTableLikeClause(CreateStmtContext *cxt,
 									 TableLikeClause *table_like_clause);
 static void transformOfType(CreateStmtContext *cxt,
@@ -246,6 +255,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.inhRelations = stmt->inhRelations;
 	cxt.isalter = false;
 	cxt.columns = NIL;
+	cxt.periods = NIL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;
@@ -293,6 +303,10 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 				transformTableLikeClause(&cxt, (TableLikeClause *) element);
 				break;
 
+			case T_PeriodDef:
+				cxt.periods = lappend(cxt.periods, element);
+				break;
+
 			default:
 				elog(ERROR, "unrecognized node type: %d",
 					 (int) nodeTag(element));
@@ -310,6 +324,13 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.alist = NIL;
 
 	Assert(stmt->constraints == NIL);
+
+	/*
+	 * Add the hidden range columns of the periods, and the constraints that
+	 * come with them.  Do this before looking at the index constraints, which
+	 * can refer to a period by name.
+	 */
+	transformPeriods(&cxt);
 
 	/*
 	 * Before processing index constraints, which could include a primary key,
@@ -375,6 +396,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	stmt->tableElts = cxt.columns;
 	stmt->constraints = cxt.ckconstraints;
 	stmt->nnconstraints = cxt.nnconstraints;
+	stmt->periods = cxt.periods;
 
 	result = lappend(cxt.blist, stmt);
 	result = list_concat(result, cxt.alist);
@@ -1127,6 +1149,296 @@ transformTableConstraint(CreateStmtContext *cxt, Constraint *constraint)
 }
 
 /*
+ * transformPeriods
+ *		Process the PERIOD FOR clauses of CREATE TABLE.
+ *
+ * Each period turns into a hidden range column, not-null constraints for that
+ * column and for the start and end columns, and a CHECK constraint.  The
+ * PeriodDefs stay in cxt->periods; DefineRelation() makes the pg_period
+ * entries from them.
+ */
+static void
+transformPeriods(CreateStmtContext *cxt)
+{
+	foreach_node(PeriodDef, period, cxt->periods)
+	{
+		char	   *colnames[2] = {period->startcolname, period->endcolname};
+		Oid			typids[2] = {InvalidOid, InvalidOid};
+		int32		typmods[2] = {-1, -1};
+
+		if (cxt->isforeign)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("periods are not supported on foreign tables"),
+					 parser_errposition(cxt->pstate, period->location)));
+
+		if (foreach_current_index(period) > 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot define more than one application-time period for table \"%s\"",
+							cxt->relation->relname),
+					 parser_errposition(cxt->pstate, period->location)));
+
+		foreach_node(ColumnDef, column, cxt->columns)
+		{
+			/* The name of a period must not be the name of a column */
+			if (strcmp(column->colname, period->periodname) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_COLUMN),
+						 errmsg("period name \"%s\" conflicts with a column name",
+								period->periodname),
+						 parser_errposition(cxt->pstate, period->location)));
+
+			for (int i = 0; i < 2; i++)
+			{
+				if (strcmp(column->colname, colnames[i]) == 0)
+					typenameTypeIdAndMod(cxt->pstate, column->typeName,
+										 &typids[i], &typmods[i]);
+			}
+		}
+
+		/* Look at the columns of inherited tables, too */
+		foreach_node(RangeVar, inh, cxt->inhRelations)
+		{
+			Relation	rel = table_openrv(inh, AccessShareLock);
+
+			for (int i = 0; i < 2; i++)
+			{
+				AttrNumber	attnum;
+
+				if (OidIsValid(typids[i]))
+					continue;
+				attnum = get_attnum(RelationGetRelid(rel), colnames[i]);
+				if (attnum > 0)
+				{
+					typids[i] = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid;
+					typmods[i] = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypmod;
+				}
+			}
+			table_close(rel, NoLock);
+		}
+
+		for (int i = 0; i < 2; i++)
+		{
+			if (!OidIsValid(typids[i]))
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_COLUMN),
+						 errmsg("column \"%s\" named in period \"%s\" does not exist",
+								colnames[i], period->periodname),
+						 parser_errposition(cxt->pstate, period->location)));
+		}
+
+		cxt->columns = lappend(cxt->columns,
+							   makePeriodRangeColumn(cxt->pstate, period,
+													 typids, typmods));
+		cxt->nnconstraints = lappend(cxt->nnconstraints,
+									 makeNotNullConstraint(makeString(period->startcolname)));
+		cxt->nnconstraints = lappend(cxt->nnconstraints,
+									 makeNotNullConstraint(makeString(period->endcolname)));
+		cxt->nnconstraints = lappend(cxt->nnconstraints,
+									 makeNotNullConstraint(makeString(period->periodname)));
+		cxt->ckconstraints = lappend(cxt->ckconstraints,
+									 makePeriodCheckConstraint(period));
+	}
+}
+
+/*
+ * makePeriodStartEndTest
+ *		Build the raw expression "start < end".
+ *
+ * The operator is schema-qualified, so that search_path doesn't matter.
+ */
+static Node *
+makePeriodStartEndTest(PeriodDef *period)
+{
+	return (Node *) makeA_Expr(AEXPR_OP,
+							   SystemFuncName("<"),
+							   (Node *) makePeriodColumnRef(period->startcolname),
+							   (Node *) makePeriodColumnRef(period->endcolname),
+							   -1);
+}
+
+static ColumnRef *
+makePeriodColumnRef(char *colname)
+{
+	ColumnRef  *cref = makeNode(ColumnRef);
+
+	cref->fields = list_make1(makeString(pstrdup(colname)));
+	cref->location = -1;
+	return cref;
+}
+
+/*
+ * makePeriodRangeColumn
+ *		Build the definition of the hidden range column of a period.
+ *
+ * typids and typmods describe the start and the end column.  Complain if they
+ * aren't suitable for a period.
+ *
+ * The generation expression yields an empty range if the start isn't before
+ * the end.  The range constructor would fail in that case, but we'd rather
+ * have such rows rejected by the CHECK constraint, which has a better error
+ * message.
+ */
+ColumnDef *
+makePeriodRangeColumn(ParseState *pstate, PeriodDef *period,
+					  const Oid *typids, const int32 *typmods)
+{
+	ColumnDef  *column;
+	Oid			rngtypid;
+	char	   *rngname;
+	CaseExpr   *caseexpr;
+	CaseWhen   *when;
+	A_Const    *empty;
+	TypeCast   *cast;
+
+	/* This is reserved for system time */
+	if (strcmp(period->periodname, "system_time") == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("PERIOD FOR SYSTEM_TIME is not supported"),
+				 parser_errposition(pstate, period->location)));
+
+	if (strcmp(period->startcolname, period->endcolname) == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("start and end of period \"%s\" must be different columns",
+						period->periodname),
+				 parser_errposition(pstate, period->location)));
+
+	if (typids[0] != typids[1])
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("columns \"%s\" and \"%s\" of period \"%s\" must have the same type",
+						period->startcolname, period->endcolname,
+						period->periodname),
+				 errdetail("Column \"%s\" has type %s, column \"%s\" has type %s.",
+						   period->startcolname, format_type_be(typids[0]),
+						   period->endcolname, format_type_be(typids[1])),
+				 parser_errposition(pstate, period->location)));
+
+	rngtypid = GetPeriodRangeType(typids[0]);
+	if (!OidIsValid(rngtypid))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("columns of period \"%s\" cannot have type %s",
+						period->periodname, format_type_be(typids[0])),
+				 errhint("Use type date, timestamp with time zone or timestamp without time zone."),
+				 parser_errposition(pstate, period->location)));
+
+	/*
+	 * FOR PORTION OF writes bounds into these columns.  If they were rounded
+	 * on that occasion, a period could become empty.
+	 */
+	if (typmods[0] >= 0 || typmods[1] >= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("columns of period \"%s\" cannot have a precision",
+						period->periodname),
+				 parser_errposition(pstate, period->location)));
+
+	rngname = rngtypid == DATERANGEOID ? "daterange" :
+		rngtypid == TSRANGEOID ? "tsrange" : "tstzrange";
+
+	when = makeNode(CaseWhen);
+	when->expr = (Expr *) makePeriodStartEndTest(period);
+	when->result = (Expr *)
+		makeFuncCall(SystemFuncName(rngname),
+					 list_make2(makePeriodColumnRef(period->startcolname),
+								makePeriodColumnRef(period->endcolname)),
+					 COERCE_EXPLICIT_CALL, -1);
+	when->location = -1;
+
+	empty = makeNode(A_Const);
+	empty->val.sval.type = T_String;
+	empty->val.sval.sval = pstrdup("empty");
+	empty->location = -1;
+	cast = makeNode(TypeCast);
+	cast->arg = (Node *) empty;
+	cast->typeName = SystemTypeName(rngname);
+	cast->location = -1;
+
+	caseexpr = makeNode(CaseExpr);
+	caseexpr->args = list_make1(when);
+	caseexpr->defresult = (Expr *) cast;
+	caseexpr->location = -1;
+
+	column = makeColumnDef(period->periodname, rngtypid, -1, InvalidOid);
+	column->generated = ATTRIBUTE_GENERATED_STORED;
+	column->raw_default = (Node *) caseexpr;
+	column->is_not_null = true;
+	column->is_invisible = true;
+	column->is_period = true;
+	column->location = period->location;
+
+	return column;
+}
+
+/*
+ * makePeriodCheckConstraint
+ *		Build the CHECK constraint of a period.
+ */
+Constraint *
+makePeriodCheckConstraint(PeriodDef *period)
+{
+	Constraint *constr = makeNode(Constraint);
+
+	constr->contype = CONSTR_CHECK;
+	constr->conname = MakePeriodCheckName(period->periodname);
+	constr->raw_expr = makePeriodStartEndTest(period);
+	constr->is_enforced = true;
+	constr->initially_valid = true;
+	constr->location = -1;
+
+	return constr;
+}
+
+/*
+ * likeCopiesPeriod
+ *		Does LIKE copy the period of the source table?
+ *
+ * The hidden column of a period is of no use without the period.  So copy
+ * either both or none of them.  Copy them if the LIKE clause asks for
+ * something that can depend on the hidden column.
+ */
+static bool
+likeCopiesPeriod(TableLikeClause *table_like_clause)
+{
+	return (table_like_clause->options &
+			(CREATE_TABLE_LIKE_CONSTRAINTS |
+			 CREATE_TABLE_LIKE_GENERATED |
+			 CREATE_TABLE_LIKE_INDEXES |
+			 CREATE_TABLE_LIKE_STATISTICS)) != 0;
+}
+
+/*
+ * copyColumnComment
+ *		Copy the comment on a column of the LIKE source table, if requested.
+ */
+static void
+copyColumnComment(CreateStmtContext *cxt, TableLikeClause *table_like_clause,
+				  Form_pg_attribute attribute)
+{
+	char	   *comment;
+
+	if ((table_like_clause->options & CREATE_TABLE_LIKE_COMMENTS) &&
+		(comment = GetComment(attribute->attrelid,
+							  RelationRelationId,
+							  attribute->attnum)) != NULL)
+	{
+		CommentStmt *stmt = makeNode(CommentStmt);
+
+		stmt->objtype = OBJECT_COLUMN;
+		stmt->object = (Node *) list_make3(makeString(cxt->relation->schemaname),
+										   makeString(cxt->relation->relname),
+										   makeString(pstrdup(NameStr(attribute->attname))));
+		stmt->comment = comment;
+
+		cxt->alist = lappend(cxt->alist, stmt);
+	}
+}
+
+/*
  * transformTableLikeClause
  *
  * Change the LIKE <srctable> portion of a CREATE TABLE statement into
@@ -1148,6 +1460,8 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 	TupleDesc	tupleDesc;
 	AclResult	aclresult;
 	char	   *comment;
+	bool		has_period;
+	FormData_pg_period period;
 	ParseCallbackState pcbstate;
 
 	setup_parser_errposition_callback(&pcbstate, cxt->pstate,
@@ -1192,6 +1506,19 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 
 	tupleDesc = RelationGetDescr(relation);
 
+	/* If there is a period, copy that rather than its hidden range column */
+	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
+	if (has_period && likeCopiesPeriod(table_like_clause))
+	{
+		PeriodDef  *def = makeNode(PeriodDef);
+
+		def->periodname = pstrdup(NameStr(period.pername));
+		def->startcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perstart - 1)->attname));
+		def->endcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perend - 1)->attname));
+		def->location = table_like_clause->relation->location;
+		cxt->periods = lappend(cxt->periods, def);
+	}
+
 	/*
 	 * Insert the copied attributes into the cxt for the new table definition.
 	 * We must do this now so that they appear in the table in the relative
@@ -1209,6 +1536,16 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 		 */
 		if (attribute->attisdropped)
 			continue;
+
+		/*
+		 * Ignore the hidden column of a period, except for its comment.
+		 */
+		if (has_period && parent_attno == period.perrange)
+		{
+			if (likeCopiesPeriod(table_like_clause))
+				copyColumnComment(cxt, table_like_clause, attribute);
+			continue;
+		}
 
 		/*
 		 * Create a new column definition
@@ -1270,21 +1607,7 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			def->compression = NULL;
 
 		/* Likewise, copy comment if requested */
-		if ((table_like_clause->options & CREATE_TABLE_LIKE_COMMENTS) &&
-			(comment = GetComment(attribute->attrelid,
-								  RelationRelationId,
-								  attribute->attnum)) != NULL)
-		{
-			CommentStmt *stmt = makeNode(CommentStmt);
-
-			stmt->objtype = OBJECT_COLUMN;
-			stmt->object = (Node *) list_make3(makeString(cxt->relation->schemaname),
-											   makeString(cxt->relation->relname),
-											   makeString(def->colname));
-			stmt->comment = comment;
-
-			cxt->alist = lappend(cxt->alist, stmt);
-		}
+		copyColumnComment(cxt, table_like_clause, attribute);
 	}
 
 	/*
@@ -1297,6 +1620,17 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 
 		lst = RelationGetNotNullConstraints(RelationGetRelid(relation), false,
 											true);
+
+		/* The hidden column of a period has its own, see transformPeriods */
+		if (has_period)
+		{
+			foreach_node(Constraint, nnconstr, lst)
+			{
+				if (strcmp(strVal(linitial(nnconstr->keys)),
+						   NameStr(period.pername)) == 0)
+					lst = foreach_delete_current(lst, nnconstr);
+			}
+		}
 		cxt->nnconstraints = list_concat(cxt->nnconstraints, lst);
 
 		/* Copy comments on not-null constraints */
@@ -1371,6 +1705,8 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 	TupleConstr *constr;
 	AttrMap    *attmap;
 	char	   *comment;
+	bool		has_period;
+	FormData_pg_period period;
 
 	/*
 	 * Open the relation referenced by the LIKE clause.  We should still have
@@ -1392,14 +1728,17 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 	 */
 	childrel = relation_openrv(heapRel, NoLock);
 
+	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
+
 	/*
 	 * Construct a map from the LIKE relation's attnos to the child rel's.
 	 * This re-checks type match etc, although it shouldn't be possible to
-	 * have a failure since both tables are locked.
+	 * have a failure since both tables are locked.  Only the hidden column of
+	 * a period can be missing, if the period wasn't copied.
 	 */
 	attmap = build_attrmap_by_name(RelationGetDescr(childrel),
 								   tupleDesc,
-								   false);
+								   has_period && !likeCopiesPeriod(table_like_clause));
 
 	/*
 	 * Process defaults, if required.
@@ -1418,6 +1757,12 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 			 * Ignore dropped columns in the parent.
 			 */
 			if (attribute->attisdropped)
+				continue;
+
+			/*
+			 * If there is a period, its hidden column is complete already.
+			 */
+			if (has_period && parent_attno == period.perrange)
 				continue;
 
 			/*
@@ -1485,6 +1830,11 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 			bool		found_whole_row;
 			Constraint *n;
 			AlterTableCmd *atsubcmd;
+
+			/* The period, which was copied, comes with this constraint */
+			if (has_period &&
+				strcmp(ccname, MakePeriodCheckName(NameStr(period.pername))) == 0)
+				continue;
 
 			ccbin_node = map_variable_attnos(stringToNode(ccbin),
 											 1, 0,
@@ -3614,6 +3964,7 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 	cxt.inhRelations = NIL;
 	cxt.isalter = true;
 	cxt.columns = NIL;
+	cxt.periods = NIL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;

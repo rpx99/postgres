@@ -49,6 +49,7 @@
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_partitioned_table.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_policy.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication_rel.h"
@@ -156,6 +157,7 @@ typedef enum AlterTablePass
 	AT_PASS_DROP,				/* DROP (all flavors) */
 	AT_PASS_ALTER_TYPE,			/* ALTER COLUMN TYPE */
 	AT_PASS_ADD_COL,			/* ADD COLUMN */
+	AT_PASS_ADD_PERIOD,			/* ADD PERIOD */
 	AT_PASS_SET_EXPRESSION,		/* ALTER SET EXPRESSION */
 	AT_PASS_OLD_INDEX,			/* re-add existing indexes */
 	AT_PASS_OLD_CONSTR,			/* re-add existing constraints */
@@ -556,6 +558,16 @@ static ObjectAddress ATExecSetExpression(AlteredTableInfo *tab, Relation rel, co
 										 Node *newExpr, LOCKMODE lockmode);
 static void ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode);
 static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMODE lockmode);
+static PeriodDef *makePeriodDefFromCatalog(Form_pg_period perform);
+static ObjectAddress CreatePeriod(Relation rel, PeriodDef *def);
+static void CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds);
+static void CheckConstraintNotInPeriod(Relation rel, Oid constraintOid);
+static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel);
+static ObjectAddress ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
+									 PeriodDef *def, bool recurse, LOCKMODE lockmode);
+static void DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local);
+static ObjectAddress ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
+									  DropBehavior behavior, bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecSetVisibility(Relation rel, const char *colName, bool invisible);
 static ObjectAddress ATExecSetStatistics(Relation rel, const char *colName, int16 colNum,
 										 Node *newValue, LOCKMODE lockmode);
@@ -1399,6 +1411,25 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 										   old_notnulls, connames);
 	foreach_int(attrnum, nncols)
 		set_attnotnull(NULL, rel, attrnum, false);
+
+	/*
+	 * Store the periods, those of the parent tables first.
+	 */
+	if (stmt->periods != NIL || inheritOids != NIL)
+	{
+		/* Make the constraints visible */
+		CommandCounterIncrement();
+
+		foreach_oid(parentId, inheritOids)
+		{
+			FormData_pg_period parentperiod;
+
+			if (GetApplicationPeriod(parentId, &parentperiod))
+				CreatePeriod(rel, makePeriodDefFromCatalog(&parentperiod));
+		}
+		foreach_node(PeriodDef, period, stmt->periods)
+			CreatePeriod(rel, period);
+	}
 
 	ObjectAddressSet(address, RelationRelationId, relationId);
 
@@ -2714,6 +2745,8 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 		ListCell   *lc1;
 		ListCell   *lc2;
 		Bitmapset  *nncols = NULL;
+		bool		has_period;
+		FormData_pg_period period;
 
 		/* caller already got lock */
 		relation = table_open(parent, NoLock);
@@ -2789,6 +2822,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 
 		tupleDesc = RelationGetDescr(relation);
 		constr = tupleDesc->constr;
+		has_period = GetApplicationPeriod(parent, &period);
 
 		/*
 		 * newattmap->attnums[] will contain the child-table attribute numbers
@@ -2833,6 +2867,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 			newdef->storage = attribute->attstorage;
 			newdef->generated = attribute->attgenerated;
 			newdef->is_invisible = attribute->attinvisible;
+			newdef->is_period = has_period && parent_attno == period.perrange;
 			if (CompressionMethodIsValid(attribute->attcompression))
 				newdef->compression =
 					pstrdup(GetCompressionMethodName(attribute->attcompression));
@@ -3097,6 +3132,13 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 				{
 					found = true;
 
+					/* The hidden column of a period cannot be changed */
+					if (coldef->is_period)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_COLUMN_DEFINITION),
+								 errmsg("cannot specify options for column \"%s\" because it belongs to a period",
+										restdef->colname)));
+
 					/*
 					 * Check for conflicts related to generated columns.
 					 *
@@ -3321,6 +3363,15 @@ MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const 
 	inhdef = list_nth_node(ColumnDef, inh_columns, exist_attno - 1);
 
 	/*
+	 * A period can be merged only with a period
+	 */
+	if (inhdef->is_period != newdef->is_period)
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_COLUMN),
+				 errmsg("\"%s\" is a period in one table and a column in the other",
+						attributeName)));
+
+	/*
 	 * Must have the same type and typmod
 	 */
 	typenameTypeIdAndMod(NULL, inhdef->typeName, &inhtypeid, &inhtypmod);
@@ -3488,6 +3539,15 @@ MergeInheritedAttribute(List *inh_columns,
 			(errmsg("merging multiple inherited definitions of column \"%s\"",
 					attributeName)));
 	prevdef = list_nth_node(ColumnDef, inh_columns, exist_attno - 1);
+
+	/*
+	 * A period can be merged only with a period
+	 */
+	if (prevdef->is_period != newdef->is_period)
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_COLUMN),
+				 errmsg("\"%s\" is a period in one table and a column in the other",
+						attributeName)));
 
 	/*
 	 * Must have the same type and typmod
@@ -3915,6 +3975,7 @@ renameatt_internal(Oid myrelid,
 	HeapTuple	atttup;
 	Form_pg_attribute attform;
 	AttrNumber	attnum;
+	FormData_pg_period period;
 
 	/*
 	 * Grab an exclusive lock on the target table, which we will NOT release
@@ -4026,6 +4087,11 @@ renameatt_internal(Oid myrelid,
 
 	/* new name should not already exist */
 	(void) check_for_column_name_collision(targetrelation, newattname, false);
+
+	/* renaming the hidden column of a period renames the period */
+	if (GetPeriodUsingColumn(myrelid, attnum, &period) &&
+		period.perrange == attnum)
+		RenamePeriod(myrelid, oldattname, newattname);
 
 	/* apply the update */
 	namestrcpy(&(attform->attname), newattname);
@@ -4143,6 +4209,10 @@ rename_constraint_internal(Oid myrelid,
 		elog(ERROR, "cache lookup failed for constraint %u",
 			 constraintOid);
 	con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+	/* The name of this constraint depends on the period's name */
+	if (myrelid)
+		CheckConstraintNotInPeriod(targetrelation, constraintOid);
 
 	if (myrelid &&
 		(con->contype == CONSTRAINT_CHECK ||
@@ -4717,6 +4787,8 @@ AlterTableGetLockLevel(List *cmds)
 				 * Subcommands that may be visible to concurrent SELECTs
 				 */
 			case AT_DropColumn: /* change visible to SELECT */
+			case AT_AddPeriod:	/* rewrites heap, visible to SELECT */
+			case AT_DropPeriod: /* change visible to SELECT */
 			case AT_AddColumnToView:	/* CREATE VIEW */
 			case AT_DropOids:	/* used to equiv to DropColumn */
 			case AT_EnableAlwaysRule:	/* may change SELECT rules */
@@ -5149,6 +5221,22 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			/* Recursion occurs during execution phase */
 			pass = AT_PASS_DROP;
 			break;
+		case AT_AddPeriod:		/* ADD PERIOD */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE);
+			/* Recursion occurs during execution phase */
+			if (recurse)
+				cmd->recurse = true;
+			pass = AT_PASS_ADD_PERIOD;
+			break;
+		case AT_DropPeriod:		/* DROP PERIOD */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE);
+			/* Recursion occurs during execution phase */
+			if (recurse)
+				cmd->recurse = true;
+			pass = AT_PASS_DROP;
+			break;
 		case AT_AddIndex:		/* ADD INDEX */
 			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_PARTITIONED_TABLE);
 			/* This command never recurses */
@@ -5500,12 +5588,15 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 									   cmd->recurse, false, false, lockmode);
 			break;
 		case AT_SetExpression:
+			CheckColumnNotInPeriod(rel, cmd->name, false);
 			address = ATExecSetExpression(tab, rel, cmd->name, cmd->def, lockmode);
 			break;
 		case AT_DropExpression:
+			CheckColumnNotInPeriod(rel, cmd->name, false);
 			address = ATExecDropExpression(rel, cmd->name, cmd->missing_ok, lockmode);
 			break;
 		case AT_SetVisible:		/* ALTER COLUMN SET VISIBLE */
+			CheckColumnNotInPeriod(rel, cmd->name, false);
 			address = ATExecSetVisibility(rel, cmd->name, false);
 			break;
 		case AT_SetInvisible:	/* ALTER COLUMN SET INVISIBLE */
@@ -5528,10 +5619,20 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 										   lockmode);
 			break;
 		case AT_DropColumn:		/* DROP COLUMN */
+			CheckColumnNotInPeriod(rel, cmd->name, true);
 			address = ATExecDropColumn(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, false,
 									   cmd->missing_ok, lockmode,
 									   NULL);
+			break;
+		case AT_AddPeriod:		/* ADD PERIOD */
+			address = ATExecAddPeriod(wqueue, tab, rel,
+									  castNode(PeriodDef, cmd->def),
+									  cmd->recurse, lockmode);
+			break;
+		case AT_DropPeriod:		/* DROP PERIOD */
+			address = ATExecDropPeriod(wqueue, rel, cmd->name,
+									   cmd->behavior, cmd->recurse, lockmode);
 			break;
 		case AT_AddIndex:		/* ADD INDEX */
 			address = ATExecAddIndex(tab, rel, (IndexStmt *) cmd->def, false,
@@ -6720,6 +6821,10 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "ALTER COLUMN ... SET COMPRESSION";
 		case AT_DropColumn:
 			return "DROP COLUMN";
+		case AT_AddPeriod:
+			return "ADD PERIOD";
+		case AT_DropPeriod:
+			return "DROP PERIOD";
 		case AT_AddIndex:
 		case AT_ReAddIndex:
 			return NULL;		/* not real grammar */
@@ -7878,6 +7983,18 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 			Oid			ctypeId;
 			int32		ctypmod;
 			Oid			ccollid;
+			FormData_pg_period period;
+
+			/* A period can be merged only with a period */
+			if (colDef->is_period !=
+				(GetPeriodUsingColumn(myrelid, childatt->attnum, &period) &&
+				 period.perrange == childatt->attnum))
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_COLUMN),
+						 errmsg("\"%s\" is a period in one table and a column in the other",
+								colDef->colname),
+						 errdetail("The other table is child table \"%s\".",
+								   RelationGetRelationName(rel))));
 
 			/* Child column must match on type, typmod, and collation */
 			typenameTypeIdAndMod(NULL, colDef->typeName, &ctypeId, &ctypmod);
@@ -10225,6 +10342,409 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 	}
 
 	return object;
+}
+
+/*
+ * makePeriodDefFromCatalog
+ *		Build a PeriodDef that describes an existing period.
+ */
+static PeriodDef *
+makePeriodDefFromCatalog(Form_pg_period perform)
+{
+	PeriodDef  *def = makeNode(PeriodDef);
+
+	def->periodname = pstrdup(NameStr(perform->pername));
+	def->startcolname = get_attname(perform->perrelid, perform->perstart, false);
+	def->endcolname = get_attname(perform->perrelid, perform->perend, false);
+	def->location = -1;
+
+	return def;
+}
+
+/*
+ * CreatePeriod
+ *		Create the pg_period entry for a period of a table.
+ *
+ * The hidden range column and all constraints must exist already.  If the
+ * table has the same period already, because it is inherited from more than
+ * one place, there is nothing to do.
+ */
+static ObjectAddress
+CreatePeriod(Relation rel, PeriodDef *def)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_period existing;
+	AttrNumber	startattnum;
+	AttrNumber	endattnum;
+	AttrNumber	rangeattnum;
+	AttrNumber	bounds[2];
+	Oid			periodId;
+	ObjectAddress address;
+
+	startattnum = get_attnum(relid, def->startcolname);
+	endattnum = get_attnum(relid, def->endcolname);
+	rangeattnum = get_attnum(relid, def->periodname);
+	Assert(startattnum > 0 && endattnum > 0 && rangeattnum > 0);
+
+	if (GetApplicationPeriod(relid, &existing))
+	{
+		if (strcmp(NameStr(existing.pername), def->periodname) != 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot define more than one application-time period for table \"%s\"",
+							RelationGetRelationName(rel)),
+					 errdetail("The table has periods \"%s\" and \"%s\".",
+							   NameStr(existing.pername), def->periodname)));
+		if (existing.perstart != startattnum || existing.perend != endattnum)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("period \"%s\" of table \"%s\" has conflicting definitions",
+							def->periodname, RelationGetRelationName(rel)),
+					 errdetail("(%s, %s) versus (%s, %s)",
+							   get_attname(relid, existing.perstart, false),
+							   get_attname(relid, existing.perend, false),
+							   def->startcolname, def->endcolname)));
+
+		ObjectAddressSet(address, PeriodRelationId, existing.oid);
+		return address;
+	}
+
+	/* FOR PORTION OF must be able to write the start and end columns */
+	bounds[0] = startattnum;
+	bounds[1] = endattnum;
+	for (int i = 0; i < 2; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), bounds[i] - 1);
+
+		if (att->attgenerated)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("cannot use generated column \"%s\" in period \"%s\"",
+							NameStr(att->attname), def->periodname)));
+	}
+
+	periodId = StorePeriod(rel, def->periodname,
+						   startattnum, endattnum, rangeattnum,
+						   TupleDescAttr(RelationGetDescr(rel), rangeattnum - 1)->atttypid,
+						   get_relation_constraint_oid(relid,
+													   MakePeriodCheckName(def->periodname),
+													   false));
+
+	/* Make the period visible */
+	CommandCounterIncrement();
+
+	ObjectAddressSet(address, PeriodRelationId, periodId);
+	return address;
+}
+
+/*
+ * CheckColumnNotInPeriod
+ *		Complain if a column that is about to be changed belongs to a period.
+ *
+ * If "bounds" is false, the start and end column of the period are fine.  It's
+ * the caller's job to complain if the column doesn't exist.
+ */
+static void
+CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds)
+{
+	AttrNumber	attnum = get_attnum(RelationGetRelid(rel), colName);
+	FormData_pg_period period;
+
+	if (attnum > 0 &&
+		GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
+		(bounds || period.perrange == attnum))
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot alter column \"%s\" because it belongs to period \"%s\" of table \"%s\"",
+						colName, NameStr(period.pername),
+						RelationGetRelationName(rel)),
+				 errhint("Use %s to drop the period first.",
+						 "ALTER TABLE ... DROP PERIOD FOR")));
+}
+
+/*
+ * CheckConstraintNotInPeriod
+ *		Complain if a constraint that is about to be changed is the CHECK
+ *		constraint of a period.
+ */
+static void
+CheckConstraintNotInPeriod(Relation rel, Oid constraintOid)
+{
+	FormData_pg_period period;
+
+	if (GetApplicationPeriod(RelationGetRelid(rel), &period) &&
+		period.percheck == constraintOid)
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot alter constraint \"%s\" because it belongs to period \"%s\" of table \"%s\"",
+						get_constraint_name(constraintOid),
+						NameStr(period.pername),
+						RelationGetRelationName(rel))));
+}
+
+/*
+ * CheckInheritedPeriod
+ *		Check that a table to be attached to a parent table has the same
+ *		periods as the parent.
+ */
+static void
+CheckInheritedPeriod(Relation child_rel, Relation parent_rel)
+{
+	FormData_pg_period parentperiod;
+	FormData_pg_period childperiod;
+	PeriodDef  *parentdef;
+	PeriodDef  *childdef;
+	bool		child_has_period;
+
+	child_has_period = GetApplicationPeriod(RelationGetRelid(child_rel),
+											&childperiod);
+
+	if (!GetApplicationPeriod(RelationGetRelid(parent_rel), &parentperiod))
+	{
+		/* The child can have a period of its own, unless the names collide */
+		if (child_has_period &&
+			get_attnum(RelationGetRelid(parent_rel),
+					   NameStr(childperiod.pername)) != InvalidAttrNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("column \"%s\" in child table must not be a period",
+							NameStr(childperiod.pername))));
+		return;
+	}
+
+	parentdef = makePeriodDefFromCatalog(&parentperiod);
+	if (child_has_period)
+		childdef = makePeriodDefFromCatalog(&childperiod);
+	if (!child_has_period ||
+		strcmp(parentdef->periodname, childdef->periodname) != 0 ||
+		strcmp(parentdef->startcolname, childdef->startcolname) != 0 ||
+		strcmp(parentdef->endcolname, childdef->endcolname) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("child table is missing period \"%s\" (%s, %s)",
+						parentdef->periodname, parentdef->startcolname,
+						parentdef->endcolname)));
+}
+
+/*
+ * ALTER TABLE ADD PERIOD FOR
+ *
+ * Add the hidden range column and the constraints of the period to the table
+ * and its children, then record the period for each of them.  Return the
+ * address of the new period.
+ */
+static ObjectAddress
+ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
+				PeriodDef *def, bool recurse, LOCKMODE lockmode)
+{
+	Oid			relid = RelationGetRelid(rel);
+	char	   *colnames[2] = {def->startcolname, def->endcolname};
+	Oid			typids[2];
+	int32		typmods[2];
+	FormData_pg_period existing;
+	ColumnDef  *column;
+	AlterTableCmd *cmd;
+	ObjectAddress address;
+	List	   *children;
+
+	if (rel->rd_rel->reloftype)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot add period to typed table")));
+
+	if (rel->rd_rel->relispartition)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot add period to a partition")));
+
+	if (GetApplicationPeriod(relid, &existing))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot define more than one application-time period for table \"%s\"",
+						RelationGetRelationName(rel)),
+				 errdetail("The table already has period \"%s\".",
+						   NameStr(existing.pername))));
+
+	if (!recurse && find_inheritance_children(relid, NoLock) != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("period must be added to child tables too")));
+
+	for (int i = 0; i < 2; i++)
+	{
+		AttrNumber	attnum = get_attnum(relid, colnames[i]);
+
+		if (attnum == InvalidAttrNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("column \"%s\" of relation \"%s\" does not exist",
+							colnames[i], RelationGetRelationName(rel))));
+		if (attnum < 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot use system column \"%s\" in period \"%s\"",
+							colnames[i], def->periodname)));
+		typids[i] = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid;
+		typmods[i] = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypmod;
+	}
+
+	/* Build the hidden column; this checks the definition, too */
+	column = makePeriodRangeColumn(NULL, def, typids, typmods);
+	column->is_local = true;
+
+	/*
+	 * In binary-upgrade mode, the hidden column and the constraints have been
+	 * created at the right place by CREATE TABLE.  Just record the period.
+	 */
+	if (IsBinaryUpgrade)
+		return CreatePeriod(rel, def);
+
+	cmd = makeNode(AlterTableCmd);
+	cmd->subtype = AT_AddColumn;
+	cmd->def = (Node *) column;
+	cmd->recurse = recurse;
+	(void) ATExecAddColumn(wqueue, tab, rel, &cmd, recurse, false,
+						   lockmode, AT_PASS_ADD_PERIOD, NULL);
+	CommandCounterIncrement();
+
+	/* Now the constraints */
+	for (int i = 0; i < 2; i++)
+	{
+		(void) ATExecSetNotNull(wqueue, rel, NULL, colnames[i],
+								recurse, false, false, lockmode);
+		CommandCounterIncrement();
+	}
+	(void) ATExecSetNotNull(wqueue, rel, NULL, def->periodname,
+							recurse, false, false, lockmode);
+	CommandCounterIncrement();
+	(void) ATAddCheckNNConstraint(wqueue, tab, rel,
+								  makePeriodCheckConstraint(def),
+								  recurse, false, false, lockmode);
+	CommandCounterIncrement();
+
+	/* Finally, record the period for this table and all its children */
+	address = CreatePeriod(rel, def);
+	children = find_all_inheritors(relid, lockmode, NULL);
+	foreach_oid(childrelid, children)
+	{
+		Relation	childrel;
+
+		if (childrelid == relid)
+			continue;
+		childrel = table_open(childrelid, NoLock);
+		CreatePeriod(childrel, def);
+		table_close(childrel, NoLock);
+	}
+
+	return address;
+}
+
+/*
+ * DisinheritPeriodConstraint
+ *		Subroutine of ATExecDropPeriod: tell a constraint that one of the
+ *		constraints it was inherited from is gone.
+ */
+static void
+DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local)
+{
+	Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(contup);
+
+	if (con->coninhcount <= 0)	/* shouldn't happen */
+		elog(ERROR, "constraint \"%s\" is not inherited",
+			 NameStr(con->conname));
+	con->coninhcount--;
+	if (make_local && con->coninhcount == 0)
+		con->conislocal = true;
+	CatalogTupleUpdate(conrel, &contup->t_self, contup);
+}
+
+/*
+ * ALTER TABLE DROP PERIOD FOR
+ *
+ * Dropping the hidden range column takes the period, its CHECK constraint and
+ * everything else that depends on it along.  The not-null constraints on the
+ * start and end columns stay.  Return the address of the dropped period.
+ */
+static ObjectAddress
+ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
+				 DropBehavior behavior, bool recurse, LOCKMODE lockmode)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_period period;
+	ObjectAddress address;
+	HeapTuple	tuple;
+	List	   *parents = NIL;
+	List	   *children = NIL;
+	ListCell   *lc1,
+			   *lc2;
+
+	if (!GetApplicationPeriod(relid, &period) ||
+		strcmp(NameStr(period.pername), periodName) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_OBJECT),
+				 errmsg("period \"%s\" of relation \"%s\" does not exist",
+						periodName, RelationGetRelationName(rel))));
+	ObjectAddressSet(address, PeriodRelationId, period.oid);
+
+	tuple = SearchSysCacheAttName(relid, periodName);
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for attribute \"%s\" of relation %u",
+			 periodName, relid);
+	if (((Form_pg_attribute) GETSTRUCT(tuple))->attinhcount > 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("cannot drop inherited period \"%s\"", periodName)));
+	ReleaseSysCache(tuple);
+
+	/* Remember who inherits the period from whom */
+	foreach_oid(parentrelid, find_all_inheritors(relid, lockmode, NULL))
+	{
+		foreach_oid(childrelid, find_inheritance_children(parentrelid, NoLock))
+		{
+			parents = lappend_oid(parents, parentrelid);
+			children = lappend_oid(children, childrelid);
+		}
+	}
+
+	(void) ATExecDropColumn(wqueue, rel, periodName, behavior, recurse, false,
+							false, lockmode, NULL);
+	CommandCounterIncrement();
+
+	/*
+	 * A child table keeps the period if it is defined there, too, or
+	 * inherited from yet another table.  ATExecDropColumn has taken care of
+	 * the hidden column of such a child, but its constraints still count the
+	 * parent constraints that are gone.
+	 */
+	forboth(lc1, parents, lc2, children)
+	{
+		Oid			childrelid = lfirst_oid(lc2);
+		Relation	conrel;
+
+		if (GetApplicationPeriod(lfirst_oid(lc1), NULL) ||
+			!GetApplicationPeriod(childrelid, &period))
+			continue;
+
+		conrel = table_open(ConstraintRelationId, RowExclusiveLock);
+
+		tuple = SearchSysCacheCopy1(CONSTROID, ObjectIdGetDatum(period.percheck));
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for constraint %u", period.percheck);
+		DisinheritPeriodConstraint(conrel, tuple, !recurse);
+		heap_freetuple(tuple);
+
+		tuple = findNotNullConstraintAttnum(childrelid, period.perrange);
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for not-null constraint on column \"%s\" of relation %u",
+				 periodName, childrelid);
+		DisinheritPeriodConstraint(conrel, tuple, !recurse);
+		heap_freetuple(tuple);
+
+		table_close(conrel, RowExclusiveLock);
+		CommandCounterIncrement();
+	}
+
+	return address;
 }
 
 /*
@@ -13006,6 +13526,7 @@ ATExecAlterConstraint(List **wqueue, Relation rel, ATAlterConstraint *cmdcon,
 						cmdcon->conname, RelationGetRelationName(rel))));
 
 	currcon = (Form_pg_constraint) GETSTRUCT(contuple);
+	CheckConstraintNotInPeriod(rel, currcon->oid);
 	if (cmdcon->alterDeferrability && currcon->contype != CONSTRAINT_FOREIGN)
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -15345,6 +15866,9 @@ dropconstraint_internal(Relation rel, HeapTuple constraintTup, DropBehavior beha
 									   false),
 						   RelationGetRelationName(rel)));
 
+		/* Disallow if it's a column of a period */
+		CheckColumnNotInPeriod(rel, colname, true);
+
 		/* All good -- reset attnotnull if needed */
 		if (attForm->attnotnull)
 		{
@@ -15603,6 +16127,9 @@ ATPrepAlterColumnType(List **wqueue,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 				 errmsg("cannot alter inherited column \"%s\"", colName),
 				 parser_errposition(pstate, def->location)));
+
+	/* Don't alter columns of a period */
+	CheckColumnNotInPeriod(rel, colName, true);
 
 	/* Don't alter columns used in the partition key */
 	if (has_partition_attrs(rel,
@@ -18904,6 +19431,9 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 
 	attrrel = table_open(AttributeRelationId, RowExclusiveLock);
 	parent_desc = RelationGetDescr(parent_rel);
+
+	/* Periods must match, too */
+	CheckInheritedPeriod(child_rel, parent_rel);
 
 	for (AttrNumber parent_attno = 1; parent_attno <= parent_desc->natts; parent_attno++)
 	{

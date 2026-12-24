@@ -49,6 +49,7 @@
 #include "catalog/pg_operator.h"
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_parameter_acl.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_policy.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication.h"
@@ -1444,6 +1445,10 @@ doDeletion(const ObjectAddress *object, int flags)
 
 		case ExtensionRelationId:
 			RemoveExtensionById(object->objectId);
+			break;
+
+		case PeriodRelationId:
+			RemovePeriodById(object->objectId);
 			break;
 
 		case PolicyRelationId:

@@ -45,6 +45,7 @@
 #include "catalog/pg_operator.h"
 #include "catalog/pg_opfamily.h"
 #include "catalog/pg_parameter_acl.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_policy.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication.h"
@@ -483,6 +484,20 @@ static const ObjectPropertyType ObjectProperty[] =
 		false
 	},
 	{
+		"period",
+		PeriodRelationId,
+		PeriodObjectIndexId,
+		PERIODOID,
+		SYSCACHEID_INVALID,
+		Anum_pg_period_oid,
+		Anum_pg_period_pername,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		InvalidAttrNumber,
+		-1,
+		false
+	},
+	{
 		"policy",
 		PolicyRelationId,
 		PolicyOidIndexId,
@@ -810,6 +825,9 @@ static const struct object_type_map
 	},
 	{
 		"parameter ACL", OBJECT_PARAMETER_ACL
+	},
+	{
+		"period", -1			/* unmapped */
 	},
 	{
 		"policy", OBJECT_POLICY
@@ -3980,6 +3998,34 @@ getObjectDescription(const ObjectAddress *object, bool missing_ok)
 				break;
 			}
 
+		case PeriodRelationId:
+			{
+				HeapTuple	tup;
+				Form_pg_period perform;
+				StringInfoData rel;
+
+				tup = SearchSysCache1(PERIODOID,
+									  ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(tup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for period %u",
+							 object->objectId);
+					break;
+				}
+				perform = (Form_pg_period) GETSTRUCT(tup);
+
+				initStringInfo(&rel);
+				getRelationDescription(&rel, perform->perrelid, false);
+
+				/* translator: second %s is, e.g., "table %s" */
+				appendStringInfo(&buffer, _("period %s on %s"),
+								 NameStr(perform->pername), rel.data);
+				pfree(rel.data);
+				ReleaseSysCache(tup);
+				break;
+			}
+
 		case PolicyRelationId:
 			{
 				Relation	policy_rel;
@@ -4711,6 +4757,10 @@ getObjectTypeDescription(const ObjectAddress *object, bool missing_ok)
 
 		case ParameterAclRelationId:
 			appendStringInfoString(&buffer, "parameter ACL");
+			break;
+
+		case PeriodRelationId:
+			appendStringInfoString(&buffer, "period");
 			break;
 
 		case PolicyRelationId:
@@ -5961,6 +6011,32 @@ getObjectIdentityParts(const ObjectAddress *object,
 				appendStringInfoString(&buffer, parname);
 				if (objname)
 					*objname = list_make1(parname);
+				ReleaseSysCache(tup);
+				break;
+			}
+
+		case PeriodRelationId:
+			{
+				HeapTuple	tup;
+				Form_pg_period perform;
+
+				tup = SearchSysCache1(PERIODOID,
+									  ObjectIdGetDatum(object->objectId));
+				if (!HeapTupleIsValid(tup))
+				{
+					if (!missing_ok)
+						elog(ERROR, "cache lookup failed for period %u",
+							 object->objectId);
+					break;
+				}
+				perform = (Form_pg_period) GETSTRUCT(tup);
+
+				appendStringInfo(&buffer, "%s on ",
+								 quote_identifier(NameStr(perform->pername)));
+				getRelationIdentity(&buffer, perform->perrelid, objname, false);
+				if (objname)
+					*objname = lappend(*objname,
+									   pstrdup(NameStr(perform->pername)));
 				ReleaseSysCache(tup);
 				break;
 			}

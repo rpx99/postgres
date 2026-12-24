@@ -763,6 +763,7 @@ typedef struct ColumnDef
 	bool		is_not_null;	/* NOT NULL constraint specified? */
 	bool		is_from_type;	/* column definition came from table type */
 	bool		is_invisible;	/* INVISIBLE specified? */
+	bool		is_period;		/* hidden range column of a period? */
 	char		storage;		/* attstorage setting, or 0 for default */
 	char	   *storage_name;	/* attstorage setting name or NULL for default */
 	Node	   *raw_default;	/* default value (untransformed parse tree) */
@@ -777,6 +778,18 @@ typedef struct ColumnDef
 	List	   *fdwoptions;		/* per-column FDW options */
 	ParseLoc	location;		/* parse location, or -1 if none/unknown */
 } ColumnDef;
+
+/*
+ * PeriodDef - period definition (used in CREATE TABLE and ALTER TABLE)
+ */
+typedef struct PeriodDef
+{
+	NodeTag		type;
+	char	   *periodname;		/* name of period */
+	char	   *startcolname;	/* name of start column */
+	char	   *endcolname;		/* name of end column */
+	ParseLoc	location;		/* parse location, or -1 if none/unknown */
+} PeriodDef;
 
 /*
  * TableLikeClause - CREATE TABLE ( ... LIKE ... ) clause
@@ -2458,6 +2471,8 @@ typedef enum AlterTableType
 	AT_SetStorage,				/* alter column set storage */
 	AT_SetCompression,			/* alter column set compression */
 	AT_DropColumn,				/* drop column */
+	AT_AddPeriod,				/* add period */
+	AT_DropPeriod,				/* drop period */
 	AT_AddIndex,				/* add index */
 	AT_ReAddIndex,				/* internal to commands/tablecmds.c */
 	AT_AddConstraint,			/* add constraint */
@@ -2786,6 +2801,7 @@ typedef struct CreateStmt
 	TypeName   *ofTypename;		/* OF typename */
 	List	   *constraints;	/* constraints (list of Constraint nodes) */
 	List	   *nnconstraints;	/* NOT NULL constraints (ditto) */
+	List	   *periods;		/* periods (list of PeriodDef nodes) */
 	List	   *options;		/* options from WITH clause */
 	OnCommitAction oncommit;	/* what do we do at COMMIT? */
 	char	   *tablespacename; /* table space to use, or NULL */
