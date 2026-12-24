@@ -332,6 +332,7 @@ struct ParseNamespaceColumn
 	Index		p_varnosyn;		/* rangetable index of syntactic referent */
 	AttrNumber	p_varattnosyn;	/* attribute number of syntactic referent */
 	bool		p_dontexpand;	/* not included in star expansion */
+	bool		p_invisible;	/* is it an INVISIBLE column of a relation? */
 };
 
 /* Support for parser_errposition_callback function */

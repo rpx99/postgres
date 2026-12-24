@@ -556,6 +556,7 @@ static ObjectAddress ATExecSetExpression(AlteredTableInfo *tab, Relation rel, co
 										 Node *newExpr, LOCKMODE lockmode);
 static void ATPrepDropExpression(Relation rel, AlterTableCmd *cmd, bool recurse, bool recursing, LOCKMODE lockmode);
 static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMODE lockmode);
+static ObjectAddress ATExecSetVisibility(Relation rel, const char *colName, bool invisible);
 static ObjectAddress ATExecSetStatistics(Relation rel, const char *colName, int16 colNum,
 										 Node *newValue, LOCKMODE lockmode);
 static ObjectAddress ATExecSetOptions(Relation rel, const char *colName,
@@ -1486,6 +1487,7 @@ BuildDescForRelation(const List *columns)
 		att->attinhcount = entry->inhcount;
 		att->attidentity = entry->identity;
 		att->attgenerated = entry->generated;
+		att->attinvisible = entry->is_invisible;
 		att->attcompression = GetAttributeCompression(att->atttypid, entry->compression);
 		if (entry->storage)
 			att->attstorage = entry->storage;
@@ -2665,6 +2667,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 					 * merge the column options into the column from the type
 					 */
 					coldef->is_not_null = restdef->is_not_null;
+					coldef->is_invisible = restdef->is_invisible;
 					coldef->raw_default = restdef->raw_default;
 					coldef->cooked_default = restdef->cooked_default;
 					coldef->constraints = restdef->constraints;
@@ -2829,6 +2832,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 								   attribute->atttypmod, attribute->attcollation);
 			newdef->storage = attribute->attstorage;
 			newdef->generated = attribute->attgenerated;
+			newdef->is_invisible = attribute->attinvisible;
 			if (CompressionMethodIsValid(attribute->attcompression))
 				newdef->compression =
 					pstrdup(GetCompressionMethodName(attribute->attcompression));
@@ -3148,6 +3152,10 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 						coldef->raw_default = restdef->raw_default;
 						coldef->cooked_default = NULL;
 					}
+
+					/* The partition can hide a column the parent shows */
+					if (restdef->is_invisible)
+						coldef->is_invisible = true;
 				}
 			}
 
@@ -3380,6 +3388,9 @@ MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const 
 	 */
 	inhdef->is_not_null |= newdef->is_not_null;
 
+	/* A child can hide an inherited column */
+	inhdef->is_invisible |= newdef->is_invisible;
+
 	/*
 	 * Check for conflicts related to generated columns.
 	 *
@@ -3544,6 +3555,9 @@ MergeInheritedAttribute(List *inh_columns,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
 				 errmsg("inherited column \"%s\" has a generation conflict",
 						attributeName)));
+
+	/* The column is invisible if any parent says so */
+	prevdef->is_invisible |= newdef->is_invisible;
 
 	/*
 	 * Default and other constraints are handled by the caller.
@@ -4762,6 +4776,8 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_SetExpression:
 			case AT_DropExpression:
 			case AT_SetCompression:
+			case AT_SetVisible:
+			case AT_SetInvisible:
 				cmd_lockmode = AccessExclusiveLock;
 				break;
 
@@ -5084,6 +5100,14 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
 			ATPrepDropExpression(rel, cmd, recurse, recursing, lockmode);
 			pass = AT_PASS_DROP;
+			break;
+		case AT_SetVisible:		/* ALTER COLUMN SET VISIBLE */
+		case AT_SetInvisible:	/* ALTER COLUMN SET INVISIBLE */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE | ATT_FOREIGN_TABLE);
+			ATSimpleRecursion(wqueue, rel, cmd, recurse, lockmode, context);
+			/* No command-specific prep needed */
+			pass = AT_PASS_MISC;
 			break;
 		case AT_SetStatistics:	/* ALTER COLUMN SET STATISTICS */
 			ATSimplePermissions(cmd->subtype, rel,
@@ -5480,6 +5504,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_DropExpression:
 			address = ATExecDropExpression(rel, cmd->name, cmd->missing_ok, lockmode);
+			break;
+		case AT_SetVisible:		/* ALTER COLUMN SET VISIBLE */
+			address = ATExecSetVisibility(rel, cmd->name, false);
+			break;
+		case AT_SetInvisible:	/* ALTER COLUMN SET INVISIBLE */
+			address = ATExecSetVisibility(rel, cmd->name, true);
 			break;
 		case AT_SetStatistics:	/* ALTER COLUMN SET STATISTICS */
 			address = ATExecSetStatistics(rel, cmd->name, cmd->num, cmd->def, lockmode);
@@ -6674,6 +6704,10 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "ALTER COLUMN ... SET EXPRESSION";
 		case AT_DropExpression:
 			return "ALTER COLUMN ... DROP EXPRESSION";
+		case AT_SetVisible:
+			return "ALTER COLUMN ... SET VISIBLE";
+		case AT_SetInvisible:
+			return "ALTER COLUMN ... SET INVISIBLE";
 		case AT_SetStatistics:
 			return "ALTER COLUMN ... SET STATISTICS";
 		case AT_SetOptions:
@@ -9527,6 +9561,53 @@ ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMOD
 	 */
 	RemoveAttrDefault(RelationGetRelid(rel), attnum, DROP_RESTRICT,
 					  false, false);
+
+	ObjectAddressSubSet(address, RelationRelationId,
+						RelationGetRelid(rel), attnum);
+	return address;
+}
+
+/*
+ * ALTER TABLE ALTER COLUMN SET VISIBLE | INVISIBLE
+ *
+ * Return value is the address of the modified column
+ */
+static ObjectAddress
+ATExecSetVisibility(Relation rel, const char *colName, bool invisible)
+{
+	Relation	attrelation;
+	HeapTuple	tuple;
+	Form_pg_attribute attTup;
+	AttrNumber	attnum;
+	ObjectAddress address;
+
+	attrelation = table_open(AttributeRelationId, RowExclusiveLock);
+
+	tuple = SearchSysCacheCopyAttName(RelationGetRelid(rel), colName);
+	if (!HeapTupleIsValid(tuple))
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_COLUMN),
+				 errmsg("column \"%s\" of relation \"%s\" does not exist",
+						colName, RelationGetRelationName(rel))));
+
+	attTup = (Form_pg_attribute) GETSTRUCT(tuple);
+	attnum = attTup->attnum;
+	if (attnum <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot alter system column \"%s\"",
+						colName)));
+
+	if (attTup->attinvisible != invisible)
+	{
+		attTup->attinvisible = invisible;
+		CatalogTupleUpdate(attrelation, &tuple->t_self, tuple);
+		InvokeObjectPostAlterHook(RelationRelationId,
+								  RelationGetRelid(rel), attnum);
+	}
+
+	heap_freetuple(tuple);
+	table_close(attrelation, RowExclusiveLock);
 
 	ObjectAddressSubSet(address, RelationRelationId,
 						RelationGetRelid(rel), attnum);

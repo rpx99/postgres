@@ -135,6 +135,12 @@ get_altertable_subcmdinfo(PG_FUNCTION_ARGS)
 			case AT_DropExpression:
 				strtype = "DROP EXPRESSION";
 				break;
+			case AT_SetVisible:
+				strtype = "SET VISIBLE";
+				break;
+			case AT_SetInvisible:
+				strtype = "SET INVISIBLE";
+				break;
 			case AT_SetStatistics:
 				strtype = "SET STATS";
 				break;

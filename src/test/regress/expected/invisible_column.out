@@ -1,0 +1,390 @@
+--
+-- INVISIBLE columns
+--
+-- An invisible column is left out of "*" and of default column lists, but it
+-- can be used by name like any other column.
+--
+CREATE TABLE inv (a int, b int INVISIBLE DEFAULT 7, c text);
+SELECT attname, attinvisible FROM pg_attribute
+  WHERE attrelid = 'inv'::regclass AND attnum > 0 ORDER BY attnum;
+ attname | attinvisible 
+---------+--------------
+ a       | f
+ b       | t
+ c       | f
+(3 rows)
+
+-- INSERT without a column list
+INSERT INTO inv VALUES (1, 'one');
+INSERT INTO inv VALUES (2, 3, 'two');  -- fail
+ERROR:  INSERT has more expressions than target columns
+LINE 1: INSERT INTO inv VALUES (2, 3, 'two');
+                                      ^
+INSERT INTO inv (a, b, c) VALUES (2, 3, 'two');
+INSERT INTO inv SELECT 3, 'three';
+INSERT INTO inv DEFAULT VALUES;
+-- "*" in all its forms
+SELECT * FROM inv ORDER BY a;
+ a |   c   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+   | 
+(4 rows)
+
+SELECT inv.* FROM inv ORDER BY a;
+ a |   c   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+   | 
+(4 rows)
+
+SELECT (inv).* FROM inv ORDER BY a;
+ a |   c   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+   | 
+(4 rows)
+
+SELECT (x).* FROM (SELECT inv AS x FROM inv OFFSET 0) s ORDER BY 1;
+ a |   c   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+   | 
+(4 rows)
+
+SELECT ROW(inv.*) FROM inv ORDER BY a;
+    row    
+-----------
+ (1,one)
+ (2,two)
+ (3,three)
+ (,)
+(4 rows)
+
+SELECT a, b, c FROM inv WHERE b = 3;
+ a | b |  c  
+---+---+-----
+ 2 | 3 | two
+(1 row)
+
+SELECT * FROM (SELECT a, b FROM inv) s ORDER BY a;
+ a | b 
+---+---
+ 1 | 7
+ 2 | 3
+ 3 | 7
+   | 7
+(4 rows)
+
+SELECT i.*, i.b FROM inv i JOIN inv j ON i.a = j.a ORDER BY i.a;
+ a |   c   | b 
+---+-------+---
+ 1 | one   | 7
+ 2 | two   | 3
+ 3 | three | 7
+(3 rows)
+
+INSERT INTO inv VALUES (5, 'five') RETURNING *;
+ a |  c   
+---+------
+ 5 | five
+(1 row)
+
+UPDATE inv SET b = 8 WHERE a = 5 RETURNING *, b;
+ a |  c   | b 
+---+------+---
+ 5 | five | 8
+(1 row)
+
+DELETE FROM inv WHERE a = 5 RETURNING old.*;
+ a |  c   
+---+------
+ 5 | five
+(1 row)
+
+DELETE FROM inv WHERE a IS NULL;
+-- the row as a whole still has all columns
+SELECT inv FROM inv ORDER BY a;
+     inv     
+-------------
+ (1,7,one)
+ (2,3,two)
+ (3,7,three)
+(3 rows)
+
+SELECT to_json(inv) FROM inv ORDER BY a;
+          to_json          
+---------------------------
+ {"a":1,"b":7,"c":"one"}
+ {"a":2,"b":3,"c":"two"}
+ {"a":3,"b":7,"c":"three"}
+(3 rows)
+
+-- a list of column aliases counts all columns
+SELECT * FROM inv AS i(x, y, z) ORDER BY x;
+ x |   z   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+(3 rows)
+
+SELECT y FROM inv AS i(x, y, z) ORDER BY x;
+ y 
+---
+ 7
+ 3
+ 7
+(3 rows)
+
+-- functions returning the row type
+CREATE FUNCTION inv_f() RETURNS SETOF inv LANGUAGE sql
+  AS 'SELECT inv FROM inv ORDER BY a';
+SELECT * FROM inv_f();
+ a |   c   
+---+-------
+ 1 | one
+ 2 | two
+ 3 | three
+(3 rows)
+
+SELECT * FROM inv_f() WITH ORDINALITY;
+ a |   c   | ordinality 
+---+-------+------------
+ 1 | one   |          1
+ 2 | two   |          2
+ 3 | three |          3
+(3 rows)
+
+SELECT b FROM inv_f();
+ b 
+---
+ 7
+ 3
+ 7
+(3 rows)
+
+DROP FUNCTION inv_f();
+-- joins: NATURAL ignores invisible columns, USING can name them
+CREATE TABLE inv2 (b int, c text, d int);
+INSERT INTO inv2 VALUES (7, 'one', 10), (99, 'three', 30);
+SELECT * FROM inv NATURAL JOIN inv2 ORDER BY a;
+   c   | a | b  | d  
+-------+---+----+----
+ one   | 1 |  7 | 10
+ three | 3 | 99 | 30
+(2 rows)
+
+SELECT * FROM inv2 NATURAL JOIN inv ORDER BY a;
+   c   | b  | d  | a 
+-------+----+----+---
+ one   |  7 | 10 | 1
+ three | 99 | 30 | 3
+(2 rows)
+
+SELECT * FROM inv JOIN inv2 USING (b) ORDER BY a;
+ b | a |   c   |  c  | d  
+---+---+-------+-----+----
+ 7 | 1 | one   | one | 10
+ 7 | 3 | three | one | 10
+(2 rows)
+
+SELECT * FROM inv2 JOIN inv USING (b) ORDER BY a;
+ b |  c  | d  | a |   c   
+---+-----+----+---+-------
+ 7 | one | 10 | 1 | one
+ 7 | one | 10 | 3 | three
+(2 rows)
+
+SELECT * FROM inv i JOIN inv j USING (b) ORDER BY i.a, j.a;
+ a |   c   | a |   c   
+---+-------+---+-------
+ 1 | one   | 1 | one
+ 1 | one   | 3 | three
+ 2 | two   | 2 | two
+ 3 | three | 1 | one
+ 3 | three | 3 | three
+(5 rows)
+
+SELECT * FROM inv i FULL JOIN inv j USING (b) ORDER BY i.a, j.a;
+ b | a |   c   | a |   c   
+---+---+-------+---+-------
+ 7 | 1 | one   | 1 | one
+ 7 | 1 | one   | 3 | three
+ 3 | 2 | two   | 2 | two
+ 7 | 3 | three | 1 | one
+ 7 | 3 | three | 3 | three
+(5 rows)
+
+DROP TABLE inv2;
+-- views
+CREATE VIEW inv_v AS SELECT * FROM inv;
+CREATE VIEW inv_v2 AS SELECT *, b FROM inv;
+SELECT pg_get_viewdef('inv_v'), pg_get_viewdef('inv_v2');
+ pg_get_viewdef | pg_get_viewdef 
+----------------+----------------
+  SELECT a,    +|  SELECT a,    +
+     c         +|     c,        +
+    FROM inv;   |     b         +
+                |    FROM inv;
+(1 row)
+
+SELECT * FROM inv_v2 ORDER BY a;
+ a |   c   | b 
+---+-------+---
+ 1 | one   | 7
+ 2 | two   | 3
+ 3 | three | 7
+(3 rows)
+
+DROP VIEW inv_v, inv_v2;
+-- COPY
+COPY inv TO stdout;
+1	one
+2	two
+3	three
+COPY inv (a, b, c) TO stdout;
+1	7	one
+2	3	two
+3	7	three
+COPY inv FROM stdin;
+SELECT a, b, c FROM inv WHERE a = 6;
+ a | b |  c  
+---+---+-----
+ 6 | 7 | six
+(1 row)
+
+-- MERGE
+MERGE INTO inv USING (VALUES (8, 'eight')) v(a, c) ON inv.a = v.a
+  WHEN NOT MATCHED THEN INSERT VALUES (v.a, v.c) RETURNING inv.*, inv.b;
+ a |   c   | b 
+---+-------+---
+ 8 | eight | 7
+(1 row)
+
+-- ALTER TABLE
+ALTER TABLE inv ALTER COLUMN b SET VISIBLE;
+SELECT * FROM inv WHERE a = 1;
+ a | b |  c  
+---+---+-----
+ 1 | 7 | one
+(1 row)
+
+ALTER TABLE inv ALTER b SET INVISIBLE, ALTER c SET INVISIBLE;
+SELECT * FROM inv WHERE a = 1;
+ a 
+---
+ 1
+(1 row)
+
+ALTER TABLE inv ALTER c SET VISIBLE;
+ALTER TABLE inv ADD COLUMN d int DEFAULT 4 INVISIBLE;
+SELECT *, d FROM inv WHERE a = 1;
+ a |  c  | d 
+---+-----+---
+ 1 | one | 4
+(1 row)
+
+ALTER TABLE inv ALTER nope SET INVISIBLE;  -- fail
+ERROR:  column "nope" of relation "inv" does not exist
+ALTER TABLE inv ALTER ctid SET INVISIBLE;  -- fail
+ERROR:  cannot alter system column "ctid"
+CREATE TABLE inv_bad (a int INVISIBLE INVISIBLE);  -- fail
+ERROR:  multiple INVISIBLE clauses specified for column "a" of table "inv_bad"
+LINE 1: CREATE TABLE inv_bad (a int INVISIBLE INVISIBLE);
+                                              ^
+CREATE DOMAIN inv_dom AS int INVISIBLE;  -- fail
+ERROR:  specifying INVISIBLE not supported for domains
+LINE 1: CREATE DOMAIN inv_dom AS int INVISIBLE;
+                                     ^
+CREATE VIEW inv_v AS SELECT 1 AS a;
+ALTER VIEW inv_v ALTER COLUMN a SET INVISIBLE;  -- fail
+ERROR:  ALTER action ALTER COLUMN ... SET INVISIBLE cannot be performed on relation "inv_v"
+DETAIL:  This operation is not supported for views.
+ALTER TABLE inv_v ALTER COLUMN a SET INVISIBLE;  -- fail
+ERROR:  ALTER action ALTER COLUMN ... SET INVISIBLE cannot be performed on relation "inv_v"
+DETAIL:  This operation is not supported for views.
+DROP VIEW inv_v;
+-- cached plans notice the change
+PREPARE inv_p AS SELECT a, c FROM inv WHERE a = 1;
+EXECUTE inv_p;
+ a |  c  
+---+-----
+ 1 | one
+(1 row)
+
+ALTER TABLE inv ALTER a SET INVISIBLE;
+EXECUTE inv_p;
+ a |  c  
+---+-----
+ 1 | one
+(1 row)
+
+ALTER TABLE inv ALTER a SET VISIBLE;
+DEALLOCATE inv_p;
+-- a table can consist of invisible columns only
+CREATE TABLE inv_all (a int INVISIBLE);
+INSERT INTO inv_all DEFAULT VALUES;
+SELECT count(*) FROM (SELECT * FROM inv_all) s;
+ count 
+-------
+     1
+(1 row)
+
+DROP TABLE inv_all;
+-- LIKE, inheritance, partitions, typed tables
+CREATE TABLE inv_like (LIKE inv);
+CREATE TABLE inv_child (c text INVISIBLE, e int) INHERITS (inv);
+NOTICE:  moving and merging column "c" with inherited definition
+DETAIL:  User-specified column moved to the position of the inherited column.
+CREATE TABLE inv_part (a int, b int INVISIBLE, c int) PARTITION BY LIST (a);
+CREATE TABLE inv_part1 PARTITION OF inv_part (c INVISIBLE) FOR VALUES IN (1);
+CREATE TYPE inv_type AS (a int, b int);
+CREATE TABLE inv_typed OF inv_type (b INVISIBLE);
+SELECT attrelid::regclass, string_agg(attname, ', ' ORDER BY attnum)
+  FROM pg_attribute WHERE attinvisible AND attrelid::regclass::text LIKE 'inv%'
+  GROUP BY 1 ORDER BY attrelid::regclass::text;
+ attrelid  | string_agg 
+-----------+------------
+ inv       | b, d
+ inv_child | b, c, d
+ inv_like  | b, d
+ inv_part  | b
+ inv_part1 | b, c
+ inv_typed | b
+(6 rows)
+
+ALTER TABLE inv ALTER b SET VISIBLE;
+ALTER TABLE ONLY inv ALTER d SET VISIBLE;
+SELECT attrelid::regclass, string_agg(attname, ', ' ORDER BY attnum)
+  FROM pg_attribute WHERE attinvisible AND attrelid::regclass::text LIKE 'inv%'
+  GROUP BY 1 ORDER BY attrelid::regclass::text;
+ attrelid  | string_agg 
+-----------+------------
+ inv_child | c, d
+ inv_like  | b, d
+ inv_part  | b
+ inv_part1 | b, c
+ inv_typed | b
+(5 rows)
+
+DROP TABLE inv_like, inv_child, inv_part, inv_typed;
+DROP TYPE inv_type;
+DROP TABLE inv;
+-- the new key words are not reserved
+SELECT 1 AS visible, 2 AS invisible, 3 visible;
+ visible | invisible | visible 
+---------+-----------+---------
+       1 |         2 |       3
+(1 row)
+
+CREATE TABLE visible (visible int, invisible int INVISIBLE);
+DROP TABLE visible;

@@ -954,6 +954,8 @@ equalTupleDescs(TupleDesc tupdesc1, TupleDesc tupdesc2)
 			return false;
 		if (attr1->attgenerated != attr2->attgenerated)
 			return false;
+		if (attr1->attinvisible != attr2->attinvisible)
+			return false;
 		if (attr1->attisdropped != attr2->attisdropped)
 			return false;
 		if (attr1->attislocal != attr2->attislocal)
@@ -1215,6 +1217,7 @@ TupleDescInitEntry(TupleDesc desc,
 	att->atthasmissing = false;
 	att->attidentity = '\0';
 	att->attgenerated = '\0';
+	att->attinvisible = false;
 	att->attisdropped = false;
 	att->attislocal = true;
 	att->attinhcount = 0;
@@ -1278,6 +1281,7 @@ TupleDescInitBuiltinEntry(TupleDesc desc,
 	att->atthasmissing = false;
 	att->attidentity = '\0';
 	att->attgenerated = '\0';
+	att->attinvisible = false;
 	att->attisdropped = false;
 	att->attislocal = true;
 	att->attinhcount = 0;

@@ -1254,11 +1254,15 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 
 				if (l_colname[0] == '\0')
 					continue;	/* ignore dropped columns */
+				if (l_nscolumns[foreach_current_index(lx)].p_invisible)
+					continue;	/* ignore invisible columns */
 
 				foreach(rx, r_colnames)
 				{
 					char	   *r_colname = strVal(lfirst(rx));
 
+					if (r_nscolumns[foreach_current_index(rx)].p_invisible)
+						continue;
 					if (strcmp(l_colname, r_colname) == 0)
 					{
 						m_name = makeString(l_colname);
@@ -1509,6 +1513,18 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 					res_nscolumn->p_varcollid = exprCollation(u_colvar);
 					res_nscolumn->p_varnosyn = j->rtindex;
 					res_nscolumn->p_varattnosyn = res_colindex;
+				}
+
+				/*
+				 * If the merged column was copied from an INVISIBLE column,
+				 * "*" must still show it if the other input's is visible.
+				 */
+				if (res_nscolumn->p_invisible &&
+					!(l_nscolumns[l_index].p_invisible &&
+					  r_nscolumns[r_index].p_invisible))
+				{
+					res_nscolumn->p_dontexpand = false;
+					res_nscolumn->p_invisible = false;
 				}
 			}
 		}

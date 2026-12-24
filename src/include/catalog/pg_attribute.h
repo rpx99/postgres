@@ -136,6 +136,12 @@ CATALOG(pg_attribute,1249,AttributeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(75,
 	/* One of the ATTRIBUTE_GENERATED_* constants below, or '\0' */
 	char		attgenerated BKI_DEFAULT('\0');
 
+	/*
+	 * Is the column left out of "*" expansion and of default column lists? It
+	 * can still be referenced by name.
+	 */
+	bool		attinvisible BKI_DEFAULT(f);
+
 	/* Is dropped (ie, logically invisible) or not */
 	bool		attisdropped BKI_DEFAULT(f);
 

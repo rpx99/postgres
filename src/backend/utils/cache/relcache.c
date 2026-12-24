@@ -3660,6 +3660,7 @@ RelationBuildLocalRelation(const char *relname,
 
 		datt->attidentity = satt->attidentity;
 		datt->attgenerated = satt->attgenerated;
+		datt->attinvisible = satt->attinvisible;
 		datt->attnotnull = satt->attnotnull;
 		has_not_null |= satt->attnotnull;
 		populate_compact_attribute(rel->rd_att, i);

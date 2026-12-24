@@ -762,6 +762,7 @@ typedef struct ColumnDef
 	bool		is_local;		/* column has local (non-inherited) def'n */
 	bool		is_not_null;	/* NOT NULL constraint specified? */
 	bool		is_from_type;	/* column definition came from table type */
+	bool		is_invisible;	/* INVISIBLE specified? */
 	char		storage;		/* attstorage setting, or 0 for default */
 	char	   *storage_name;	/* attstorage setting name or NULL for default */
 	Node	   *raw_default;	/* default value (untransformed parse tree) */
@@ -2449,6 +2450,8 @@ typedef enum AlterTableType
 	AT_SetNotNull,				/* alter column set not null */
 	AT_SetExpression,			/* alter column set expression */
 	AT_DropExpression,			/* alter column drop expression */
+	AT_SetVisible,				/* alter column set visible */
+	AT_SetInvisible,			/* alter column set invisible */
 	AT_SetStatistics,			/* alter column set statistics */
 	AT_SetOptions,				/* alter column set ( options ) */
 	AT_ResetOptions,			/* alter column reset ( options ) */
@@ -2829,6 +2832,7 @@ typedef enum ConstrType			/* types of constraints */
 	CONSTR_DEFAULT,
 	CONSTR_IDENTITY,
 	CONSTR_GENERATED,
+	CONSTR_INVISIBLE,			/* not really a constraint, see ColumnDef */
 	CONSTR_CHECK,
 	CONSTR_PRIMARY,
 	CONSTR_UNIQUE,

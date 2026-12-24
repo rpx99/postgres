@@ -1045,6 +1045,13 @@ DefineDomain(ParseState *pstate, CreateDomainStmt *stmt)
 						 parser_errposition(pstate, constr->location)));
 				break;
 
+			case CONSTR_INVISIBLE:
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("specifying INVISIBLE not supported for domains"),
+						 parser_errposition(pstate, constr->location)));
+				break;
+
 			case CONSTR_ATTR_ENFORCED:
 			case CONSTR_ATTR_NOT_ENFORCED:
 				ereport(ERROR,

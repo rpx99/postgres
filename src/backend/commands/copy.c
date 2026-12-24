@@ -1081,7 +1081,8 @@ CopyGetAttnums(TupleDesc tupDesc, Relation rel, List *attnamelist)
 		{
 			CompactAttribute *attr = TupleDescCompactAttr(tupDesc, i);
 
-			if (attr->attisdropped || attr->attgenerated)
+			if (attr->attisdropped || attr->attgenerated ||
+				TupleDescAttr(tupDesc, i)->attinvisible)
 				continue;
 			attnums = lappend_int(attnums, i + 1);
 		}
