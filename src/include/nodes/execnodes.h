@@ -477,6 +477,9 @@ typedef struct ForPortionOfTarget
 	ExprState  *fpt_rangeExpr;	/* computes the targeted portion */
 	Datum		fpt_range;		/* its value, valid once execution started */
 	FmgrInfo	fpt_withoutPortion; /* SRF for old range - targeted portion */
+	HTAB	   *fpt_updatedRows;	/* rows updated so far; only needed to
+									 * tell them from ones changed by
+									 * data-modifying WITH queries, else NULL */
 	bool		fpt_haveLeftovers;	/* did we insert any temporal leftovers? */
 
 	/* controls transition table population for temporal leftovers */

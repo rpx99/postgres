@@ -456,6 +456,15 @@ UPDATE <replaceable class="parameter">count</replaceable>
    <literal>INSERT</literal> triggers.  This should be considered when
    using <literal>SECURITY DEFINER</literal> trigger functions.
   </para>
+
+  <para>
+   When <literal>FOR PORTION OF</literal> is used together with a
+   <literal>FROM</literal> clause, no more than one source row may match each
+   row to be modified.  Otherwise the command fails with a cardinality
+   violation error, instead of using an arbitrary one of the matching rows.
+   This happens in particular if the source is a temporal table, too, and has
+   several rows for the targeted portion.
+  </para>
  </refsect1>
 
  <refsect1>

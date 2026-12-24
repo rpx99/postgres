@@ -72,6 +72,7 @@
 #include "storage/lmgr.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
+#include "utils/hsearch.h"
 #include "utils/injection_point.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
@@ -129,6 +130,15 @@ typedef struct ModifyTableContext
 } ModifyTableContext;
 
 /*
+ * Hash key for tables of rows that a command has changed.
+ */
+typedef struct ChangedRowKey
+{
+	Oid			relid;
+	ItemPointerData tid;
+} ChangedRowKey;
+
+/*
  * Context struct containing output data specific to UPDATE operations.
  */
 typedef struct UpdateContext
@@ -182,6 +192,9 @@ static void ExecEvalForPortionOfTarget(ModifyTableState *mtstate);
 static void ExecForPortionOfLeftovers(ModifyTableContext *context,
 									  ResultRelInfo *resultRelInfo,
 									  ItemPointer tupleid);
+static void ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
+										   ResultRelInfo *resultRelInfo,
+										   ItemPointer tupleid);
 static TupleTableSlot *ExecPrepareTupleRouting(ModifyTableState *mtstate,
 											   EState *estate,
 											   PartitionTupleRouting *proute,
@@ -211,6 +224,19 @@ static void fireASTriggers(ModifyTableState *node);
 static void ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 								 ResultRelInfo *resultRelInfo);
 
+
+/*
+ * Fill in the hash key for a row.
+ */
+static void
+InitChangedRowKey(ChangedRowKey *key, ResultRelInfo *resultRelInfo,
+				  ItemPointer tupleid)
+{
+	/* no garbage in padding bytes */
+	memset(key, 0, sizeof(ChangedRowKey));
+	key->relid = RelationGetRelid(resultRelInfo->ri_RelationDesc);
+	ItemPointerCopy(tupleid, &key->tid);
+}
 
 /*
  * Verify that the tuples to be produced by INSERT match the
@@ -1484,6 +1510,45 @@ ExecEvalForPortionOfTarget(ModifyTableState *mtstate)
 }
 
 /* ----------------------------------------------------------------
+ *		ExecForPortionOfCheckAmbiguous
+ *
+ *		UPDATE ... FOR PORTION OF found that the current command has already
+ *		changed the target row.  Complain if that is because several source
+ *		rows match it.
+ *
+ *		A plain UPDATE silently uses the first one.  In a temporal table that
+ *		is easy to run into, because the source can have several rows for the
+ *		targeted portion, so we don't leave the result to chance.
+ *
+ *		If instead a data-modifying WITH query changed the row, return, and the
+ *		caller ignores the row, like a plain UPDATE does.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
+							   ResultRelInfo *resultRelInfo,
+							   ItemPointer tupleid)
+{
+	HTAB	   *updatedRows = mtstate->mt_forPortionOfTarget->fpt_updatedRows;
+
+	if (updatedRows)
+	{
+		ChangedRowKey key;
+
+		InitChangedRowKey(&key, resultRelInfo, tupleid);
+		if (hash_search(updatedRows, &key, HASH_FIND, NULL) == NULL)
+			return;
+	}
+
+	ereport(ERROR,
+			(errcode(ERRCODE_CARDINALITY_VIOLATION),
+	/* translator: %s is a SQL command name */
+			 errmsg("%s command cannot affect row a second time",
+					"UPDATE ... FOR PORTION OF"),
+			 errhint("Ensure that not more than one source row matches any one target row.")));
+}
+
+/* ----------------------------------------------------------------
  *		ExecForPortionOfLeftovers
  *
  *		Insert tuples for the untouched portion of a row in a FOR
@@ -1516,6 +1581,15 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 	ReturnSetInfo rsi;
 
 	LOCAL_FCINFO(fcinfo, 2);
+
+	/* Remember the row for ExecForPortionOfCheckAmbiguous. */
+	if (target->fpt_updatedRows)
+	{
+		ChangedRowKey key;
+
+		InitChangedRowKey(&key, resultRelInfo, tupleid);
+		hash_search(target->fpt_updatedRows, &key, HASH_ENTER, NULL);
+	}
 
 	/*
 	 * Get the old pre-UPDATE/DELETE tuple. We will use its range to compute
@@ -1919,8 +1993,18 @@ ExecDelete(ModifyTableContext *context,
 	 * done if it says we are.
 	 */
 	if (!ExecDeletePrologue(context, resultRelInfo, tupleid, oldtuple,
-							epqreturnslot, tmresult))
+							epqreturnslot, &result))
+	{
+		if (tmresult)
+			*tmresult = result;
+		if (result == TM_SelfModified && changingPart &&
+			resultRelInfo->ri_forPortionOf)
+			ExecForPortionOfCheckAmbiguous(context->mtstate, resultRelInfo,
+										   tupleid);
 		return NULL;
+	}
+	if (tmresult)
+		*tmresult = result;
 
 	/* INSTEAD OF ROW DELETE Triggers */
 	if (resultRelInfo->ri_TrigDesc &&
@@ -2010,6 +2094,11 @@ ldelete:
 							(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
 							 errmsg("tuple to be deleted was already modified by an operation triggered by the current command"),
 							 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+
+				/* If this is really an UPDATE, see ExecUpdate */
+				if (changingPart && resultRelInfo->ri_forPortionOf)
+					ExecForPortionOfCheckAmbiguous(context->mtstate, resultRelInfo,
+												   tupleid);
 
 				/* Else, already deleted by self; nothing to do */
 				return NULL;
@@ -2835,8 +2924,14 @@ ExecUpdate(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 * done if it says we are.
 	 */
 	context->tmfd.traversed = false;
-	if (!ExecUpdatePrologue(context, resultRelInfo, tupleid, oldtuple, slot, NULL))
+	if (!ExecUpdatePrologue(context, resultRelInfo, tupleid, oldtuple, slot,
+							&result))
+	{
+		if (result == TM_SelfModified && resultRelInfo->ri_forPortionOf)
+			ExecForPortionOfCheckAmbiguous(context->mtstate, resultRelInfo,
+										   tupleid);
 		return NULL;
+	}
 
 	/*
 	 * If the target tuple was concurrently updated, the trigger code will
@@ -2943,6 +3038,10 @@ redo_act:
 							(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
 							 errmsg("tuple to be updated was already modified by an operation triggered by the current command"),
 							 errhint("Consider using an AFTER trigger instead of a BEFORE trigger to propagate changes to other rows.")));
+
+				if (resultRelInfo->ri_forPortionOf)
+					ExecForPortionOfCheckAmbiguous(context->mtstate, resultRelInfo,
+												   tupleid);
 
 				/* Else, already updated by self; nothing to do */
 				return NULL;
@@ -5484,6 +5583,17 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 											 &mtstate->ps);
 		fmgr_info(forPortionOf->withoutPortionProc,
 				  &target->fpt_withoutPortion);
+		if (operation == CMD_UPDATE && estate->es_plannedstmt->hasModifyingCTE)
+		{
+			HASHCTL		hash_ctl;
+
+			hash_ctl.keysize = sizeof(ChangedRowKey);
+			hash_ctl.entrysize = sizeof(ChangedRowKey);
+			hash_ctl.hcxt = estate->es_query_cxt;
+			target->fpt_updatedRows =
+				hash_create("FOR PORTION OF updated rows", 256, &hash_ctl,
+							HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+		}
 		mtstate->mt_forPortionOfTarget = target;
 	}
 

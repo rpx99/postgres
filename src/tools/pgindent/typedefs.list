@@ -380,6 +380,7 @@ CCFastEqualFN
 CCHashFN
 CEOUC_WAIT_MODE
 CFuncHashTabEntry
+ChangedRowKey
 CHAR
 CHECKPOINT
 CHKVAL

@@ -2234,4 +2234,22 @@ END $$;
 DROP FUNCTION fpo_plpgsql, fpo_sql;
 DROP TABLE fpo_vars;
 
+-- UPDATE can't choose between several source rows.
+CREATE TABLE fpo_amb (id int, valid_at int4range, name text);
+INSERT INTO fpo_amb VALUES (1, '[1,100)', 'one'), (2, '[1,100)', 'two');
+UPDATE fpo_amb FOR PORTION OF valid_at FROM 10 TO 20 t
+  SET name = s.n FROM (VALUES (1, 'x'), (1, 'y')) s(i, n) WHERE t.id = s.i; -- error
+WITH w AS (DELETE FROM fpo_amb WHERE id = 2)
+UPDATE fpo_amb FOR PORTION OF valid_at FROM 10 TO 20 t
+  SET name = s.n FROM (VALUES (1, 'x'), (1, 'y')) s(i, n) WHERE t.id = s.i; -- error
+-- if a WITH query has changed the row, it is ignored, like in a plain UPDATE
+WITH w AS (UPDATE fpo_amb SET name = 'with' WHERE id = 2 RETURNING id)
+UPDATE fpo_amb FOR PORTION OF valid_at FROM 10 TO 20 t
+  SET name = s.n FROM w, (VALUES (2, 'x'), (2, 'y')) s(i, n) WHERE t.id = s.i AND t.id = w.id;
+-- DELETE doesn't care
+DELETE FROM fpo_amb FOR PORTION OF valid_at FROM 30 TO 40 t
+  USING (VALUES (1, 'x'), (1, 'y')) s(i, n) WHERE t.id = s.i;
+SELECT * FROM fpo_amb ORDER BY id, valid_at;
+DROP TABLE fpo_amb;
+
 RESET datestyle;

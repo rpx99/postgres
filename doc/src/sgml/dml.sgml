@@ -436,6 +436,12 @@ DELETE FROM products
    higher isolation level, or lock the rows as described above, if a table is
    changed in both ways concurrently.
   </para>
+
+  <para>
+   If an <command>UPDATE</command> with <literal>FOR PORTION OF</literal> joins
+   the table to others in a <literal>FROM</literal> clause, each row must have
+   at most one join partner, else the command fails.
+  </para>
  </sect1>
 
  <sect1 id="dml-returning">
