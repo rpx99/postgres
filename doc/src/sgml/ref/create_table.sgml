@@ -24,6 +24,7 @@ PostgreSQL documentation
 CREATE [ <replaceable>persistence_mode</replaceable> ] TABLE [ IF NOT EXISTS ] <replaceable class="parameter">table_name</replaceable> ( [
   { <replaceable class="parameter">column_name</replaceable> <replaceable class="parameter">data_type</replaceable> [ <replaceable>column_storage</replaceable> ] [ <replaceable>column_compression</replaceable> ] [ COLLATE <replaceable class="parameter">collation</replaceable> ] [ <replaceable>column_constraint</replaceable> [ ... ] ]
     | <replaceable>table_constraint</replaceable>
+    | PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> )
     | LIKE <replaceable>source_table</replaceable> [ <replaceable>like_option</replaceable> ... ] }
     [, ... ]
 ] )
@@ -79,6 +80,7 @@ COMPRESSION <replaceable>compression_method</replaceable>
   DEFAULT <replaceable>default_expr</replaceable> |
   GENERATED ALWAYS AS ( <replaceable>generation_expr</replaceable> ) [ STORED | VIRTUAL ] |
   GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [ ( <replaceable>sequence_options</replaceable> ) ] |
+  INVISIBLE |
   UNIQUE [ NULLS [ NOT ] DISTINCT ] <replaceable class="parameter">index_parameters</replaceable> |
   PRIMARY KEY <replaceable class="parameter">index_parameters</replaceable> |
   REFERENCES <replaceable class="parameter">reftable</replaceable> [ ( <replaceable class="parameter">refcolumn</replaceable> ) ] [ MATCH FULL | MATCH PARTIAL | MATCH SIMPLE ]
@@ -656,13 +658,51 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
     </listitem>
    </varlistentry>
 
+   <varlistentry id="sql-createtable-parms-period">
+    <term><literal>PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> )</literal><indexterm><primary>PERIOD FOR</primary></indexterm></term>
+    <listitem>
+     <para>
+      Defines an application-time period, which is stored in two columns of
+      the table: the first one holds its start and the second one its end.
+      The start belongs to the period, the end does not.  See <xref
+      linkend="ddl-periods"/> for how to use it.
+     </para>
+
+     <para>
+      Both columns must have the same type, which can be
+      <type>date</type>, <type>timestamp with time zone</type> or
+      <type>timestamp without time zone</type>, without a precision.  They
+      become <literal>NOT NULL</literal>, and a <literal>CHECK</literal>
+      constraint named <literal><replaceable>period_name</replaceable>_check</literal>
+      makes sure that the start is before the end.
+     </para>
+
+     <para>
+      The period can be used by its name like a column of the matching range
+      type.  In fact, it is a hidden column that is generated from the other
+      two.  So its name must be different from those of all columns.
+     </para>
+
+     <para>
+      A table can have only one application-time period.  Foreign tables and
+      typed tables cannot have any.
+     </para>
+
+     <para>
+      Child tables inherit the period.  All partitions must have the same
+      period as the partitioned table.
+     </para>
+    </listitem>
+   </varlistentry>
+
    <varlistentry id="sql-createtable-parms-like">
     <term><literal>LIKE <replaceable>source_table</replaceable> [ <replaceable>like_option</replaceable> ... ]</literal></term>
     <listitem>
      <para>
       The <literal>LIKE</literal> clause specifies a table from which
       the new table automatically copies all column names, their data types,
-      and their not-null constraints.
+      their not-null constraints, and whether they are
+      <literal>INVISIBLE</literal>.
      </para>
      <para>
       Unlike <literal>INHERITS</literal>, the new table and original table
@@ -677,6 +717,13 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       named columns and constraints.
       If the same name is specified explicitly or in another
       <literal>LIKE</literal> clause, an error is signaled.
+     </para>
+     <para>
+      A period of the original table is copied with <literal>INCLUDING
+      CONSTRAINTS</literal>, <literal>GENERATED</literal>,
+      <literal>INDEXES</literal>, <literal>STATISTICS</literal> or
+      <literal>ALL</literal>, since the properties copied by these can depend
+      on it.  Otherwise only its start and end columns are copied.
      </para>
      <para>
       The optional <replaceable>like_option</replaceable> clauses specify
@@ -1004,6 +1051,21 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       chooses an unused name for the sequence.
       Without <literal>LOGGED</literal> or <literal>UNLOGGED</literal>,
       the sequence will have the same persistence level as the table.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-createtable-parms-invisible">
+    <term><literal>INVISIBLE</literal><indexterm><primary>invisible column</primary></indexterm></term>
+    <listitem>
+     <para>
+      This clause hides the column from commands that don't mention it.  The
+      column is not part of <literal>*</literal> in a <command>SELECT</command>
+      or <literal>RETURNING</literal> list, nor of the default column list of
+      <command>INSERT</command> and <command>COPY</command>, and
+      <literal>NATURAL</literal> joins ignore it.  A command that names the
+      column can use it like any other one.  See <xref
+      linkend="ddl-invisible-columns"/> for details.
      </para>
     </listitem>
    </varlistentry>
@@ -2637,6 +2699,26 @@ CREATE TABLE cities_partdef
     the <quote>self-referencing column</quote>.
     <productname>PostgreSQL</productname> does not support self-referencing
     columns explicitly.
+   </para>
+  </refsect2>
+
+  <refsect2>
+   <title><literal>PERIOD FOR</literal> Clause</title>
+
+   <para>
+    Application-time periods are part of the SQL standard.  Using the name of
+    the period like a range column is a
+    <productname>PostgreSQL</productname> extension.  Periods for
+    <literal>SYSTEM_TIME</literal> are not supported.
+   </para>
+  </refsect2>
+
+  <refsect2>
+   <title><literal>INVISIBLE</literal> Clause</title>
+
+   <para>
+    The <literal>INVISIBLE</literal> clause is a
+    <productname>PostgreSQL</productname> extension.
    </para>
   </refsect2>
 

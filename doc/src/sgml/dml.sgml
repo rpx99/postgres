@@ -436,8 +436,12 @@ DELETE FROM products
   </para>
 
   <para>
-   This protection covers only commands with <literal>FOR PORTION OF</literal>.
-   In <literal>READ COMMITTED</literal> mode, a plain
+   On a table with a <link linkend="ddl-periods">period</link>, this applies to
+   every <command>UPDATE</command>, <command>DELETE</command> and
+   <command>MERGE</command>, even without <literal>FOR PORTION OF</literal>.
+   But on a table that merely has a range or multirange column, this protection
+   covers only commands with <literal>FOR PORTION OF</literal>.
+   There, in <literal>READ COMMITTED</literal> mode, a plain
    <command>UPDATE</command> or <command>DELETE</command> that waits for a
    concurrent command with <literal>FOR PORTION OF</literal> processes at most
    the modified row and overlooks the temporal leftovers.  Use a

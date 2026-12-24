@@ -101,7 +101,10 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
    When <literal>FOR PORTION OF</literal> is used, you must have both the
    <literal>UPDATE</literal> and the <literal>SELECT</literal> privilege on
    the range or multirange column, even though it is not listed in the
-   <literal>SET</literal> clause.  The secondary inserts do
+   <literal>SET</literal> clause.  For a period, you need the
+   <literal>SELECT</literal> privilege on the period, and the
+   <literal>UPDATE</literal> privilege on its start and end columns.  The
+   secondary inserts do
    not require <literal>INSERT</literal> privilege on the table.  (This is
    because conceptually no new information is being added; the inserted rows
    only preserve existing data about the untargeted time period.)  Row-level
@@ -156,7 +159,9 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
     <term><replaceable class="parameter">range_column_name</replaceable></term>
     <listitem>
      <para>
-      The range or multirange column to use when performing a temporal update.
+      The range or multirange column, or the <link
+      linkend="ddl-periods">period</link>, to use when performing a temporal
+      update.
      </para>
     </listitem>
    </varlistentry>

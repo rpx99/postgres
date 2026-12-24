@@ -95,7 +95,8 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
    whose values are read in the <replaceable
    class="parameter">condition</replaceable>.
    When <literal>FOR PORTION OF</literal> is used, you must also have the
-   <literal>SELECT</literal> privilege on the range or multirange column.
+   <literal>SELECT</literal> privilege on the range or multirange column, or
+   on the period.
    The secondary inserts do
    not require <literal>INSERT</literal> privilege on the table.  (This is
    because conceptually no new information is being added; the inserted rows
@@ -152,7 +153,9 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
     <term><replaceable class="parameter">range_column_name</replaceable></term>
     <listitem>
      <para>
-      The range or multirange column to use when performing a temporal delete.
+      The range or multirange column, or the <link
+      linkend="ddl-periods">period</link>, to use when performing a temporal
+      delete.
      </para>
     </listitem>
    </varlistentry>

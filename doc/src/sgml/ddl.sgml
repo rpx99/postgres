@@ -384,7 +384,8 @@ CREATE TABLE people (
    cannot be specified for a generated column, but the keyword
    <literal>DEFAULT</literal> may be specified.  Also, a generated column
    cannot be used in the <literal>FOR PORTION OF</literal> clause of an
-   <command>UPDATE</command> or <command>DELETE</command> command.
+   <command>UPDATE</command> or <command>DELETE</command> command, unless it
+   belongs to a period (see <xref linkend="ddl-periods"/>).
   </para>
 
   <para>
@@ -558,6 +559,93 @@ CREATE TABLE people (
       in the column list of the <command>CREATE PUBLICATION</command> command.
       This is currently only supported for stored generated columns.
       See <xref linkend="logical-replication-gencols"/> for details.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+ </sect1>
+
+ <sect1 id="ddl-invisible-columns">
+  <title>Invisible Columns</title>
+
+  <indexterm zone="ddl-invisible-columns">
+   <primary>invisible column</primary>
+  </indexterm>
+
+  <para>
+   An invisible column is only used by commands that mention it by name.  This
+   allows you to add columns to a table without disturbing applications that
+   use <literal>SELECT *</literal>, or <command>INSERT</command> without a
+   column list.  For example:
+
+<programlisting>
+CREATE TABLE products (
+    product_no integer,
+    name text,
+    changed_by text DEFAULT CURRENT_USER <emphasis>INVISIBLE</emphasis>
+);
+
+INSERT INTO products VALUES (1, 'Cheese');
+
+SELECT * FROM products;
+ product_no |  name
+------------+--------
+          1 | Cheese
+
+SELECT *, changed_by FROM products;
+ product_no |  name  | changed_by
+------------+--------+------------
+          1 | Cheese | alice
+</programlisting>
+
+   To hide an existing column, or show it again, use <literal>ALTER TABLE ...
+   ALTER COLUMN ... SET INVISIBLE</literal> or <literal>SET
+   VISIBLE</literal>.
+  </para>
+
+  <para>
+   Hiding a column is a convenience, not a security feature.  Everyone who has
+   the privilege to read the column can do so.  Note these details:
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      If an invisible column has neither a default value nor allows nulls, an
+      <command>INSERT</command> without a column list fails.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Whole-row values, such as <literal>SELECT p FROM products p</literal> or
+      <varname>NEW</varname> in a trigger function, contain all columns,
+      including invisible ones.  So a function that returns the row type of
+      such a table cannot use <literal>SELECT *</literal> to produce it; use
+      <literal>SELECT p</literal> instead.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A list of column aliases, as in <literal>FROM products AS p (a, b,
+      c)</literal>, applies to all columns, including invisible ones.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      A <literal>NATURAL</literal> join ignores invisible columns.  They can
+      be used in a <literal>USING</literal> clause.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Tables created by <literal>CREATE TABLE AS</literal>, and views, have
+      only visible columns.
+     </para>
+    </listitem>
+    <listitem>
+     <para>
+      Child tables inherit the property when they are created.  It can be
+      changed for a child table alone with <literal>ALTER TABLE ONLY</literal>.
+      The table named in the query decides.
      </para>
     </listitem>
    </itemizedlist>
@@ -1864,6 +1952,77 @@ CREATE TABLE variants (
      action <literal>NO ACTION</literal>, but not <literal>RESTRICT</literal>,
      <literal>CASCADE</literal>, <literal>SET NULL</literal>, or <literal>SET
      DEFAULT</literal>.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-periods">
+    <title>Periods</title>
+
+    <indexterm zone="ddl-periods">
+     <primary>period</primary>
+     <secondary>application time</secondary>
+    </indexterm>
+
+    <para>
+     If you prefer to store the start and the end of the application time in
+     two separate columns, define a <firstterm>period</firstterm> for them, as
+     in the SQL standard:
+
+<programlisting>
+CREATE TABLE products (
+    product_no integer,
+    price numeric,
+    valid_from date,
+    valid_to date,
+    <emphasis>PERIOD FOR valid_at (valid_from, valid_to)</emphasis>,
+    PRIMARY KEY (product_no, valid_at WITHOUT OVERLAPS)
+);
+
+INSERT INTO products VALUES (5, 5.00, '2020-01-01', '2022-01-01');
+</programlisting>
+
+     The start and end columns are ordinary columns that applications read and
+     write.  They can't be null, and the start must be before the end.  For a
+     row that is valid until further notice, use the end
+     <literal>'infinity'</literal>.
+    </para>
+
+    <para>
+     The name of the period can be used wherever a range column can be used: in
+     <literal>WITHOUT OVERLAPS</literal>, in temporal foreign keys, in the
+     <literal>FOR PORTION OF</literal> clause of <command>UPDATE</command> and
+     <command>DELETE</command>, and in expressions:
+
+<programlisting>
+SELECT * FROM products WHERE valid_at @> date '2021-06-01';
+
+UPDATE products
+    FOR PORTION OF valid_at FROM '2021-03-01' TO '2021-06-01'
+    SET price = 6.00
+    WHERE product_no = 5;
+
+SELECT *, valid_at FROM products ORDER BY valid_at;
+ product_no | price | valid_from |  valid_to  |        valid_at
+------------+-------+------------+------------+-------------------------
+          5 |  5.00 | 2020-01-01 | 2021-03-01 | [2020-01-01,2021-03-01)
+          5 |  6.00 | 2021-03-01 | 2021-06-01 | [2021-03-01,2021-06-01)
+          5 |  5.00 | 2021-06-01 | 2022-01-01 | [2021-06-01,2022-01-01)
+</programlisting>
+
+     This works because the period is a stored generated column of a range
+     type.  It is always <link linkend="ddl-invisible-columns">invisible</link>
+     and can't be assigned to.  A command that has <literal>FOR PORTION
+     OF</literal> with a period can't also set its start and end columns.  If
+     it gives the targeted portion as a range in parentheses, that must include
+     its lower bound and exclude its upper bound.  Views need to select the
+     period by name if you want to use it through them.
+    </para>
+
+    <para>
+     On a table with a period, every <command>UPDATE</command>,
+     <command>DELETE</command> and <command>MERGE</command> fails with a
+     serialization error if a row to be changed was concurrently changed, see
+     <xref linkend="dml-application-time-update-delete"/>.
     </para>
    </sect3>
   </sect2>

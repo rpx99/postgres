@@ -2081,6 +2081,18 @@
        updatable, columns in views not necessarily)
       </para></entry>
      </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>is_invisible</structfield> <type>yes_or_no</type>
+      </para>
+      <para>
+       <literal>YES</literal> if the column is
+       <link linkend="ddl-invisible-columns">invisible</link>,
+       <literal>NO</literal> if not (This is a
+       <productname>PostgreSQL</productname> extension)
+      </para></entry>
+     </row>
     </tbody>
    </tgroup>
   </table>
@@ -3727,7 +3739,8 @@ ORDER BY c.ordinal_position;
    The view <literal>key_column_usage</literal> identifies all columns
    in the current database that are restricted by some unique, primary
    key, or foreign key constraint.  Check constraints are not included
-   in this view.  Only those columns are shown that the current user
+   in this view.  For periods see <link
+   linkend="infoschema-key-period-usage"><literal>key_period_usage</literal></link>.  Only those columns are shown that the current user
    has access to, by way of being the owner or having some privilege.
   </para>
 
@@ -3831,6 +3844,100 @@ ORDER BY c.ordinal_position;
        For a foreign-key constraint, ordinal position of the referenced
        column within its unique constraint (count starts at 1);
        otherwise null
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
+ <sect1 id="infoschema-key-period-usage">
+  <title><literal>key_period_usage</literal></title>
+
+  <para>
+   The view <literal>key_period_usage</literal> identifies all periods in the
+   current database that are part of some unique, primary key, or foreign key
+   constraint.  Only those periods are shown that the current user has access
+   to, by way of being the owner of the table or having some privilege on the
+   period.
+  </para>
+
+  <table>
+   <title><structname>key_period_usage</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>constraint_catalog</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the database that contains the constraint (always the current database)
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>constraint_schema</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the schema that contains the constraint
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>constraint_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the constraint
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_catalog</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the database that contains the table (always the current database)
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_schema</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the schema that contains the table that the constraint and the
+       period belong to
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the table that the constraint and the period belong to
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>period_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the period
       </para></entry>
      </row>
     </tbody>
@@ -4164,6 +4271,89 @@ ORDER BY c.ordinal_position;
       <para>
        The default expression of the parameter, or null if none or if the
        function is not owned by a currently enabled role.
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
+ <sect1 id="infoschema-periods">
+  <title><literal>periods</literal></title>
+
+  <para>
+   The view <literal>periods</literal> contains all periods of tables in the
+   current database, see <xref linkend="ddl-periods"/>.  Only those are shown
+   that belong to tables the current user has access to, by way of being the
+   owner or having some privilege.
+  </para>
+
+  <table>
+   <title><structname>periods</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_catalog</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the database that contains the table (always the current database)
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_schema</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the schema that contains the table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>table_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>period_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the period
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>start_column_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the column that holds the start of the period
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>end_column_name</structfield> <type>sql_identifier</type>
+      </para>
+      <para>
+       Name of the column that holds the end of the period
       </para></entry>
      </row>
     </tbody>

@@ -56,6 +56,9 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> RESET ( <replaceable class="parameter">attribute_option</replaceable> [, ... ] )
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET STORAGE { PLAIN | EXTERNAL | EXTENDED | MAIN | DEFAULT }
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET COMPRESSION <replaceable class="parameter">compression_method</replaceable>
+    ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET { VISIBLE | INVISIBLE }
+    ADD PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> )
+    DROP PERIOD FOR <replaceable class="parameter">period_name</replaceable> [ RESTRICT | CASCADE ]
     ADD <replaceable class="parameter">table_constraint</replaceable> [ NOT VALID ]
     ADD <replaceable class="parameter">table_constraint_using_index</replaceable>
     ALTER CONSTRAINT <replaceable class="parameter">constraint_name</replaceable> [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ] [ ENFORCED | NOT ENFORCED ]
@@ -105,6 +108,7 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
   DEFAULT <replaceable>default_expr</replaceable> |
   GENERATED ALWAYS AS ( <replaceable>generation_expr</replaceable> ) [ STORED | VIRTUAL ] |
   GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [ ( <replaceable>sequence_options</replaceable> ) ] |
+  INVISIBLE |
   UNIQUE [ NULLS [ NOT ] DISTINCT ] <replaceable class="parameter">index_parameters</replaceable> |
   PRIMARY KEY <replaceable class="parameter">index_parameters</replaceable> |
   REFERENCES <replaceable class="parameter">reftable</replaceable> [ ( <replaceable class="parameter">refcolumn</replaceable> ) ] [ MATCH FULL | MATCH PARTIAL | MATCH SIMPLE ]
@@ -498,6 +502,45 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       can be <literal>default</literal>, which selects the default behavior of
       consulting the <xref linkend="guc-default-toast-compression"/> setting
       at the time of data insertion to determine the method to use.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-set-visible">
+    <term><literal>SET { VISIBLE | INVISIBLE }</literal></term>
+    <listitem>
+     <para>
+      These forms change whether the column is part of <literal>*</literal> and
+      of default column lists, see <xref linkend="ddl-invisible-columns"/>.
+      Existing views and rules don't change.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-add-period">
+    <term><literal>ADD PERIOD FOR</literal></term>
+    <listitem>
+     <para>
+      This form defines an application-time period that consists of two
+      existing columns.  It works as described for <link
+      linkend="sql-createtable-parms-period"><command>CREATE
+      TABLE</command></link>.  The table is rewritten, because the hidden
+      range column has to be stored.  The command fails if a row has a null
+      value in one of the columns, or if its start is not before its end.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-drop-period">
+    <term><literal>DROP PERIOD FOR</literal></term>
+    <listitem>
+     <para>
+      This form drops a period together with its hidden range column and its
+      <literal>CHECK</literal> constraint.  As when dropping a column, indexes
+      and constraints of the table that involve the period are dropped, too,
+      and you need to say <literal>CASCADE</literal> if anything outside the
+      table depends on it.  The start and end columns remain, and stay
+      <literal>NOT NULL</literal>.
      </para>
     </listitem>
    </varlistentry>
@@ -1067,6 +1110,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       name of an individual column in a table, or the name of a constraint of
       the table.  When renaming a constraint that has an underlying index,
       the index is renamed as well.
+      To rename a period, use its name in <literal>RENAME COLUMN</literal>;
+      its <literal>CHECK</literal> constraint is renamed as well.
       There is no effect on the stored data.
      </para>
     </listitem>

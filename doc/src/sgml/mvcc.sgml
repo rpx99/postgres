@@ -359,7 +359,9 @@
     <command>UPDATE</command> and <command>DELETE</command> with <literal>FOR
     PORTION OF</literal> are an exception: they fail with a serialization
     error if a target row has been concurrently updated or deleted, even in
-    Read Committed mode.  See <xref
+    Read Committed mode.  On tables with a <link
+    linkend="ddl-periods">period</link>, every <command>UPDATE</command>,
+    <command>DELETE</command> and <command>MERGE</command> does so.  See <xref
     linkend="dml-application-time-update-delete"/>.  The same is true for
     <command>INSERT</command> with <literal>ON OVERLAP REPLACE</literal> or
     <literal>ON OVERLAP FILL</literal> if there is an overlapping row that is
