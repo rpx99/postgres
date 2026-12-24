@@ -1964,4 +1964,74 @@ SELECT * FROM fpo_explain ORDER BY valid_at;
 
 DROP TABLE fpo_explain;
 
+-- FOR PORTION OF on views with rules is rejected, since the rule's action
+-- knows nothing about the clause and would change or delete whole rows.
+CREATE TABLE fpo_viewrule (id int, valid_at int4range, name text);
+INSERT INTO fpo_viewrule VALUES (1, '[1,100)', 'one'), (2, '[1,100)', 'two');
+CREATE VIEW fpo_viewrule_v AS SELECT * FROM fpo_viewrule;
+CREATE RULE fpo_viewrule_upd AS ON UPDATE TO fpo_viewrule_v
+  DO INSTEAD UPDATE fpo_viewrule SET name = NEW.name WHERE id = OLD.id;
+CREATE RULE fpo_viewrule_del AS ON DELETE TO fpo_viewrule_v
+  DO INSTEAD DELETE FROM fpo_viewrule WHERE id = OLD.id;
+UPDATE fpo_viewrule_v FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x' WHERE id = 1; -- error
+DELETE FROM fpo_viewrule_v FOR PORTION OF valid_at FROM 10 TO 20 WHERE id = 1; -- error
+SELECT * FROM fpo_viewrule ORDER BY id, valid_at;
+-- the same commands without the clause still work
+UPDATE fpo_viewrule_v SET name = 'uno' WHERE id = 1;
+SELECT * FROM fpo_viewrule ORDER BY id, valid_at;
+-- DO INSTEAD NOTHING
+CREATE OR REPLACE RULE fpo_viewrule_upd AS ON UPDATE TO fpo_viewrule_v DO INSTEAD NOTHING;
+UPDATE fpo_viewrule_v FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x' WHERE id = 1; -- error
+-- conditional DO INSTEAD
+CREATE OR REPLACE RULE fpo_viewrule_upd AS ON UPDATE TO fpo_viewrule_v
+  WHERE OLD.id = 1 DO INSTEAD NOTHING;
+UPDATE fpo_viewrule_v FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x' WHERE id = 1; -- error
+-- DO ALSO: the action would also run for rows outside the portion
+CREATE TABLE fpo_viewrule_log (id int, valid_at int4range);
+CREATE OR REPLACE RULE fpo_viewrule_upd AS ON UPDATE TO fpo_viewrule_v
+  DO ALSO INSERT INTO fpo_viewrule_log VALUES (OLD.id, NEW.valid_at);
+UPDATE fpo_viewrule_v FOR PORTION OF valid_at FROM 200 TO 300 SET name = 'x'; -- error
+SELECT * FROM fpo_viewrule_log;
+-- a rule on the view under the view is found, too
+CREATE VIEW fpo_viewrule_v2 AS SELECT * FROM fpo_viewrule_v;
+DELETE FROM fpo_viewrule_v2 FOR PORTION OF valid_at FROM 10 TO 20 WHERE id = 1; -- error
+SELECT * FROM fpo_viewrule ORDER BY id, valid_at;
+DROP TABLE fpo_viewrule_log CASCADE;
+DROP TABLE fpo_viewrule CASCADE;
+
+-- A default GiST operator class declared for a concrete range type
+CREATE TYPE fpo_oprange AS RANGE (subtype = int4);
+CREATE FUNCTION fpo_oprange_overlaps(fpo_oprange, fpo_oprange) RETURNS bool
+  LANGUAGE internal IMMUTABLE STRICT AS 'range_overlaps';
+CREATE OPERATOR && (LEFTARG = fpo_oprange, RIGHTARG = fpo_oprange,
+  FUNCTION = fpo_oprange_overlaps, COMMUTATOR = &&);
+CREATE OPERATOR CLASS fpo_oprange_ops DEFAULT FOR TYPE fpo_oprange USING gist AS
+  OPERATOR 3 &&,
+  FUNCTION 1 range_gist_consistent(internal, anyrange, smallint, oid, internal),
+  FUNCTION 2 range_gist_union(internal, internal),
+  FUNCTION 5 range_gist_penalty(internal, internal, internal),
+  FUNCTION 6 range_gist_picksplit(internal, internal),
+  FUNCTION 7 range_gist_same(anyrange, anyrange, internal),
+  FUNCTION 12 ("any", "any") gist_translate_cmptype_common(int);
+CREATE TABLE fpo_opclass (id int, valid_at fpo_oprange, name text);
+INSERT INTO fpo_opclass VALUES (1, '[1,100)', 'one');
+UPDATE fpo_opclass FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x';
+DELETE FROM fpo_opclass FOR PORTION OF valid_at FROM 30 TO 40;
+SELECT * FROM fpo_opclass ORDER BY valid_at;
+DROP TABLE fpo_opclass;
+DROP OPERATOR CLASS fpo_oprange_ops USING gist;
+DROP OPERATOR && (fpo_oprange, fpo_oprange);
+DROP FUNCTION fpo_oprange_overlaps;
+DROP TYPE fpo_oprange;
+
+-- A view may show the range column under two names.
+CREATE TABLE fpo_twice (id int, valid_at int4range, name text);
+INSERT INTO fpo_twice VALUES (1, '[1,100)', 'one');
+CREATE VIEW fpo_twice_v AS SELECT id, valid_at, valid_at AS valid_at2, name FROM fpo_twice;
+UPDATE fpo_twice_v FOR PORTION OF valid_at FROM 10 TO 20 SET valid_at = '[1,2)'; -- error
+UPDATE fpo_twice_v FOR PORTION OF valid_at FROM 10 TO 20 SET valid_at2 = '[1,2)'; -- error
+UPDATE fpo_twice_v FOR PORTION OF valid_at2 FROM 10 TO 20 SET name = 'x';
+SELECT * FROM fpo_twice ORDER BY valid_at;
+DROP TABLE fpo_twice CASCADE;
+
 RESET datestyle;

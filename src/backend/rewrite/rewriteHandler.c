@@ -4301,6 +4301,27 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 					ListCell   *tl;
 
 					/*
+					 * The parser already refuses to assign to the range
+					 * column, but through a view that shows it under another
+					 * name we only notice here.
+					 */
+					foreach(tl, parsetree->forPortionOf->rangeTargetList)
+					{
+						TargetEntry *range_tle = (TargetEntry *) lfirst(tl);
+
+						foreach_node(TargetEntry, set_tle, parsetree->targetList)
+						{
+							if (!set_tle->resjunk &&
+								set_tle->resno == range_tle->resno)
+								ereport(ERROR,
+										(errcode(ERRCODE_SYNTAX_ERROR),
+										 errmsg("cannot update column \"%s\" because it is used in FOR PORTION OF",
+												NameStr(TupleDescAttr(rt_entry_relation->rd_att,
+																	  range_tle->resno - 1)->attname))));
+						}
+					}
+
+					/*
 					 * Add qual: UPDATE FOR PORTION OF should be limited to
 					 * rows that overlap the target range.
 					 */
@@ -4398,6 +4419,24 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 									&instead,
 									&returning,
 									&qual_product);
+
+		/*
+		 * A rule action knows nothing about FOR PORTION OF.  On a view, we
+		 * haven't even restricted the query to the matching rows yet (see
+		 * above), so the action would affect whole rows, and perhaps rows
+		 * that don't overlap the targeted portion.  Refuse that rather than
+		 * silently ignore the clause.
+		 */
+		if (parsetree->forPortionOf &&
+			rt_entry_relation->rd_rel->relkind == RELKIND_VIEW &&
+			(instead || qual_product != NULL || product_queries != NIL))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 event == CMD_UPDATE ?
+					 errmsg("views with ON UPDATE rules do not support FOR PORTION OF") :
+					 errmsg("views with ON DELETE rules do not support FOR PORTION OF"),
+					 errdetail("View \"%s\" has such a rule.",
+							   RelationGetRelationName(rt_entry_relation))));
 
 		/*
 		 * If we have a VALUES RTE with any remaining untouched DEFAULT items,
