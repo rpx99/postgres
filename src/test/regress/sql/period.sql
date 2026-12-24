@@ -262,4 +262,41 @@ CREATE FOREIGN TABLE per_ft (a date, b date) SERVER per_srv;
 ALTER FOREIGN TABLE per_ft ADD PERIOD FOR p (a, b);  -- fail
 DROP FOREIGN DATA WRAPPER per_fdw CASCADE;
 
+-- the range column comes where the period was written
+CREATE TABLE per_pos (x int, PERIOD FOR p (a, b), a date, y int, b date);
+CREATE TABLE per_pos2 (z int, LIKE per_pos INCLUDING ALL, z2 int);
+SELECT attrelid::regclass, string_agg(attname, ', ' ORDER BY attnum) FROM pg_attribute
+  WHERE attrelid IN ('per_pos'::regclass, 'per_pos2'::regclass) AND attnum > 0 GROUP BY 1 ORDER BY 1::text;
+DROP TABLE per_pos, per_pos2;
+
 DROP VIEW period_cat;
+
+-- keep some tables, so that pg_dump and pg_upgrade are tested with them
+CREATE TABLE per_keep (id int4range, gone int, a date, "Valid At" text, b date,
+  PERIOD FOR "The Period" (a, b), note text COLLATE "C" DEFAULT 'x' INVISIBLE, extra int,
+  PRIMARY KEY (id, "The Period" WITHOUT OVERLAPS));
+ALTER TABLE per_keep DROP COLUMN gone;
+COMMENT ON COLUMN per_keep."The Period" IS 'comment of the period';
+COMMENT ON CONSTRAINT "The Period_check" ON per_keep IS 'comment of the constraint';
+INSERT INTO per_keep (id, a, b, note) VALUES ('[1,1]', '2020-01-01', '2021-01-01', 'hidden');
+UPDATE per_keep FOR PORTION OF "The Period" FROM '2020-03-01' TO '2020-04-01' SET extra = 1;
+CREATE TABLE per_keep_ref (r int4range, "from" date, "to" date, PERIOD FOR p ("from", "to"),
+  FOREIGN KEY (r, PERIOD p) REFERENCES per_keep (id, PERIOD "The Period"));
+INSERT INTO per_keep_ref VALUES ('[1,1]', '2020-02-01', '2020-05-01');
+-- whole rows depend on the order of the columns
+CREATE TABLE per_keep_row (r per_keep);
+INSERT INTO per_keep_row SELECT per_keep FROM per_keep;
+CREATE TABLE per_keep_inh (a timestamptz, b timestamptz, h1 int INVISIBLE, h2 int INVISIBLE, h3 int,
+  PERIOD FOR p (a, b));
+CREATE TABLE per_keep_inh1 (own int, h2 int) INHERITS (per_keep_inh);
+CREATE TABLE per_keep_inh2 (a timestamptz, b timestamptz, h1 int, h2 int, h3 int, PERIOD FOR p (a, b), own int);
+ALTER TABLE per_keep_inh2 INHERIT per_keep_inh;
+ALTER TABLE ONLY per_keep_inh1 ALTER COLUMN h1 SET VISIBLE, ALTER COLUMN h2 SET VISIBLE,
+  ALTER COLUMN h3 SET INVISIBLE;
+INSERT INTO per_keep_inh1 (a, b, own) VALUES ('2020-01-01', '2021-01-01', 1);
+CREATE TABLE per_keep_part (id int, a timestamp, PERIOD FOR p (a, b), b timestamp, h int INVISIBLE)
+  PARTITION BY LIST (id);
+CREATE TABLE per_keep_part1 PARTITION OF per_keep_part FOR VALUES IN (1);
+CREATE TABLE per_keep_part2 (h int, b timestamp, PERIOD FOR p (a, b), a timestamp, id int);
+ALTER TABLE per_keep_part ATTACH PARTITION per_keep_part2 FOR VALUES IN (2);
+INSERT INTO per_keep_part (id, a, b, h) VALUES (1, '2020-01-01', '2021-01-01', 1), (2, '2020-01-01', 'infinity', 2);

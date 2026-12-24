@@ -1157,6 +1157,41 @@ my %tests = (
 		},
 	},
 
+	'CREATE TABLE test_table_period' => {
+		create_sql => 'CREATE TABLE dump_test.test_table_period (
+							col1 int4range,
+							valid_from date,
+							valid_to date,
+							PERIOD FOR valid_time (valid_from, valid_to),
+							hidden int INVISIBLE,
+							CONSTRAINT test_table_period_pkey
+								PRIMARY KEY (col1, valid_time WITHOUT OVERLAPS));',
+		regexp => qr/^
+			\QCREATE TABLE dump_test.test_table_period (\E\n
+			\s+\Qcol1 int4range NOT NULL,\E\n
+			\s+\Qvalid_from date NOT NULL,\E\n
+			\s+\Qvalid_to date NOT NULL,\E\n
+			\s+\QPERIOD FOR valid_time (valid_from, valid_to),\E\n
+			\s+\Qhidden integer INVISIBLE\E\n
+			\Q);\E\n
+			/xm,
+		like => {
+			%full_runs, %dump_test_schema_runs, section_pre_data => 1,
+		},
+		unlike => {
+			binary_upgrade => 1,
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
+	'ALTER TABLE test_table_period ADD PERIOD (binary upgrade)' => {
+		regexp => qr/^
+			\QALTER TABLE ONLY dump_test.test_table_period ADD PERIOD FOR valid_time (valid_from, valid_to);\E
+			/xm,
+		like => { binary_upgrade => 1, },
+	},
+
 	'CONSTRAINT PRIMARY KEY / WITHOUT OVERLAPS' => {
 		create_sql => 'CREATE TABLE dump_test.test_table_tpk (
 							col1 int4range,

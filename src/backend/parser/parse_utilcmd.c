@@ -83,6 +83,8 @@ typedef struct
 	bool		isalter;		/* true if altering existing table */
 	List	   *columns;		/* ColumnDef items */
 	List	   *periods;		/* PeriodDef items */
+	List	   *periodpositions;	/* for each of them, the number of columns
+									 * before it (an integer list) */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
 	List	   *fkconstraints;	/* FOREIGN KEY constraints */
@@ -256,6 +258,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.isalter = false;
 	cxt.columns = NIL;
 	cxt.periods = NIL;
+	cxt.periodpositions = NIL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;
@@ -305,6 +308,8 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 
 			case T_PeriodDef:
 				cxt.periods = lappend(cxt.periods, element);
+				cxt.periodpositions = lappend_int(cxt.periodpositions,
+												  list_length(cxt.columns));
 				break;
 
 			default:
@@ -1228,9 +1233,15 @@ transformPeriods(CreateStmtContext *cxt)
 						 parser_errposition(cxt->pstate, period->location)));
 		}
 
-		cxt->columns = lappend(cxt->columns,
-							   makePeriodRangeColumn(cxt->pstate, period,
-													 typids, typmods));
+		/*
+		 * Put the range column where the period was written.  This isn't
+		 * visible usually, but it lets pg_dump preserve the column order.
+		 */
+		cxt->columns = list_insert_nth(cxt->columns,
+									   list_nth_int(cxt->periodpositions,
+													foreach_current_index(period)),
+									   makePeriodRangeColumn(cxt->pstate, period,
+															 typids, typmods));
 		cxt->nnconstraints = lappend(cxt->nnconstraints,
 									 makeNotNullConstraint(makeString(period->startcolname)));
 		cxt->nnconstraints = lappend(cxt->nnconstraints,
@@ -1508,16 +1519,6 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 
 	/* If there is a period, copy that rather than its hidden range column */
 	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
-	if (has_period && likeCopiesPeriod(table_like_clause))
-	{
-		PeriodDef  *def = makeNode(PeriodDef);
-
-		def->periodname = pstrdup(NameStr(period.pername));
-		def->startcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perstart - 1)->attname));
-		def->endcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perend - 1)->attname));
-		def->location = table_like_clause->relation->location;
-		cxt->periods = lappend(cxt->periods, def);
-	}
 
 	/*
 	 * Insert the copied attributes into the cxt for the new table definition.
@@ -1538,12 +1539,25 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			continue;
 
 		/*
-		 * Ignore the hidden column of a period, except for its comment.
+		 * If this is the hidden column of a period, copy the period instead,
+		 * and the column's comment.
 		 */
 		if (has_period && parent_attno == period.perrange)
 		{
 			if (likeCopiesPeriod(table_like_clause))
+			{
+				PeriodDef  *perdef = makeNode(PeriodDef);
+
+				perdef->periodname = pstrdup(NameStr(period.pername));
+				perdef->startcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perstart - 1)->attname));
+				perdef->endcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, period.perend - 1)->attname));
+				perdef->location = table_like_clause->relation->location;
+				cxt->periods = lappend(cxt->periods, perdef);
+				cxt->periodpositions = lappend_int(cxt->periodpositions,
+												   list_length(cxt->columns));
+
 				copyColumnComment(cxt, table_like_clause, attribute);
+			}
 			continue;
 		}
 
@@ -3965,6 +3979,7 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 	cxt.isalter = true;
 	cxt.columns = NIL;
 	cxt.periods = NIL;
+	cxt.periodpositions = NIL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;

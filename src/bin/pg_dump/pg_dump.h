@@ -363,6 +363,7 @@ typedef struct _tableInfo
 	int		   *attlen;			/* attribute length, used by binary_upgrade */
 	char	   *attalign;		/* attribute align, used by binary_upgrade */
 	bool	   *attislocal;		/* true if attr has local definition */
+	bool	   *attinvisible;	/* true if attr is INVISIBLE */
 	char	  **attoptions;		/* per-attribute options */
 	uint64	   *attversion;		/* per-attribute row-type version (or 0);
 								 * restored only in binary-upgrade mode */
@@ -380,6 +381,7 @@ typedef struct _tableInfo
 	bool	   *notnull_islocal;	/* true if NOT NULL has local definition */
 	struct _attrDefInfo **attrdefs; /* DEFAULT expressions */
 	struct _constraintInfo *checkexprs; /* CHECK constraints */
+	struct _periodInfo *period; /* application-time period, or NULL */
 	struct _relStatsInfo *stats;	/* only set for matviews */
 	bool		needs_override; /* has GENERATED ALWAYS AS IDENTITY */
 	char	   *amname;			/* relation access method */
@@ -400,6 +402,19 @@ typedef struct _tableAttachInfo
 	TableInfo  *parentTbl;		/* link to partitioned table */
 	TableInfo  *partitionTbl;	/* link to partition */
 } TableAttachInfo;
+
+/*
+ * A PERIOD is dumped as part of its table.  CREATE TABLE ... PERIOD FOR
+ * creates the hidden range column and the CHECK constraint, too.
+ */
+typedef struct _periodInfo
+{
+	char	   *pername;		/* name of the period and its range column */
+	int			perstart;		/* attnum of the start column */
+	int			perend;			/* attnum of the end column */
+	int			perrange;		/* attnum of the range column */
+	Oid			percheck;		/* OID of the CHECK constraint */
+} PeriodInfo;
 
 typedef struct _attrDefInfo
 {

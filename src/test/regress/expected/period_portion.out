@@ -1,6 +1,8 @@
 -- FOR PORTION OF and INSERT ... ON OVERLAP on a PERIOD
 SET datestyle TO ISO, YMD;
 SET timezone TO 'UTC';
+CREATE SCHEMA period_portion;
+SET search_path TO period_portion, public;
 CREATE FUNCTION may(a int) RETURNS date LANGUAGE sql IMMUTABLE AS
 $$ SELECT date '2026-05-01' + a - 1 $$;
 --
@@ -212,8 +214,8 @@ UPDATE pp FOR PORTION OF valid_at FROM '2026-05-05' TO '2026-05-08' SET rate = 1
   WHERE id = '[1,1]';
                                                                                QUERY PLAN                                                                                
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Update on public.pp
-   ->  Index Scan using pp_pkey on public.pp
+ Update on period_portion.pp
+   ->  Index Scan using pp_pkey on period_portion.pp
          Output: 1, lower(range_intersect(valid_at, '[2026-05-05,2026-05-08)'::daterange)), upper(range_intersect(valid_at, '[2026-05-05,2026-05-08)'::daterange)), ctid
          Index Cond: ((pp.id = '[1,2)'::int4range) AND (pp.valid_at && '[2026-05-05,2026-05-08)'::daterange))
 (4 rows)
@@ -397,14 +399,14 @@ SELECT pp_f(may(1), may(2));
 (1 row)
 
 SELECT pg_get_functiondef('pp_f'::regproc);
-                   pg_get_functiondef                    
----------------------------------------------------------
- CREATE OR REPLACE FUNCTION public.pp_f(date, date)     +
-  RETURNS void                                          +
-  LANGUAGE sql                                          +
- BEGIN ATOMIC                                           +
-  UPDATE pp FOR PORTION OF p FROM $1 TO $2 SET rate = 6;+
- END                                                    +
+                     pg_get_functiondef                     
+------------------------------------------------------------
+ CREATE OR REPLACE FUNCTION period_portion.pp_f(date, date)+
+  RETURNS void                                             +
+  LANGUAGE sql                                             +
+ BEGIN ATOMIC                                              +
+  UPDATE pp FOR PORTION OF p FROM $1 TO $2 SET rate = 6;   +
+ END                                                       +
  
 (1 row)
 
@@ -419,6 +421,7 @@ DROP FUNCTION pp_f;
 -- Privileges: the start and end columns are updated, the period is read
 --
 CREATE ROLE regress_pp_user;
+GRANT USAGE ON SCHEMA period_portion TO regress_pp_user;
 GRANT SELECT ON pp TO regress_pp_user;
 GRANT UPDATE (rate, p) ON pp TO regress_pp_user;
 SET ROLE regress_pp_user;
@@ -574,3 +577,4 @@ SELECT *, p FROM pp1 ORDER BY a;
 DROP TABLE pp, pp1;
 DROP FUNCTION pp_show(int);
 DROP FUNCTION may(int);
+DROP SCHEMA period_portion;

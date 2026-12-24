@@ -2,6 +2,8 @@
 
 SET datestyle TO ISO, YMD;
 SET timezone TO 'UTC';
+CREATE SCHEMA period_portion;
+SET search_path TO period_portion, public;
 
 CREATE FUNCTION may(a int) RETURNS date LANGUAGE sql IMMUTABLE AS
 $$ SELECT date '2026-05-01' + a - 1 $$;
@@ -236,6 +238,7 @@ DROP FUNCTION pp_f;
 -- Privileges: the start and end columns are updated, the period is read
 --
 CREATE ROLE regress_pp_user;
+GRANT USAGE ON SCHEMA period_portion TO regress_pp_user;
 GRANT SELECT ON pp TO regress_pp_user;
 GRANT UPDATE (rate, p) ON pp TO regress_pp_user;
 SET ROLE regress_pp_user;
@@ -321,3 +324,4 @@ DROP TABLE pp, pp1;
 
 DROP FUNCTION pp_show(int);
 DROP FUNCTION may(int);
+DROP SCHEMA period_portion;

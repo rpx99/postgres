@@ -388,3 +388,7 @@ SELECT 1 AS visible, 2 AS invisible, 3 visible;
 
 CREATE TABLE visible (visible int, invisible int INVISIBLE);
 DROP TABLE visible;
+-- keep some tables, so that pg_dump and pg_upgrade are tested with them
+CREATE TYPE inv_keep_type AS (a int, b int, c int);
+CREATE TABLE inv_keep_typed OF inv_keep_type (b INVISIBLE, c WITH OPTIONS DEFAULT 5 INVISIBLE);
+INSERT INTO inv_keep_typed (a, b) VALUES (1, 2);

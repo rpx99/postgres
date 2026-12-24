@@ -128,12 +128,14 @@ test: rowtypes_alter
 # The stats test resets stats, so nothing else needing stats access can be in
 # this group.
 # ----------
-test: partition_join partition_prune reloptions hash_part indexing partition_aggregate partition_info tuplesort explain memoize stats predicate numa eager_aggregate planner_est attribute_version invisible_column period period_portion
+test: partition_join partition_prune reloptions hash_part indexing partition_aggregate partition_info tuplesort explain memoize stats predicate numa eager_aggregate planner_est attribute_version invisible_column period
 
 # ----------
 # Another group of parallel tests (compression)
+#
+# period_portion can't be in the same group as period, which lists all periods.
 # ----------
-test: compression compression_lz4 compression_pglz cluster
+test: compression compression_lz4 compression_pglz cluster period_portion
 
 # event_trigger depends on create_am and cannot run concurrently with
 # any test that runs DDL

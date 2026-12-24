@@ -355,6 +355,11 @@ static void getTableData(DumpOptions *dopt, TableInfo *tblinfo, int numTables, c
 static void makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo);
 static void buildMatViewRefreshDependencies(Archive *fout);
 static void getTableDataFKConstraints(void);
+static void getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
+					   const char *tbloids);
+static void appendPeriodDefinition(PQExpBuffer buf, const TableInfo *tbinfo);
+static bool columnCreatedInvisible(const DumpOptions *dopt,
+								   const TableInfo *tbinfo, int colno);
 static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
 								  TableInfo *tbinfo, int j,
 								  int i_notnull_name,
@@ -2549,6 +2554,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	PGresult   *res;
 	int			nfields,
 				i;
+	bool		column_inserts = dopt->column_inserts;
 	int			rows_per_statement = dopt->dump_inserts;
 	int			rows_this_statement = 0;
 
@@ -2562,15 +2568,23 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	 * INSERTs without column names, we have to emit DEFAULT rather than the
 	 * actual column value --- but we can save a few cycles by fetching nulls
 	 * rather than the uninteresting-to-us value.
+	 *
+	 * INSERT without column names ignores INVISIBLE columns, so if there are
+	 * any, we need the names in any case.
 	 */
 	attgenerated = pg_malloc_array(char, tbinfo->numatts);
 	appendPQExpBufferStr(q, "DECLARE _pg_dump_cursor CURSOR FOR SELECT ");
 	nfields = 0;
 	for (i = 0; i < tbinfo->numatts; i++)
 	{
+		if (!tbinfo->attisdropped[i] && tbinfo->attinvisible[i])
+			column_inserts = true;
+	}
+	for (i = 0; i < tbinfo->numatts; i++)
+	{
 		if (tbinfo->attisdropped[i])
 			continue;
-		if (tbinfo->attgenerated[i] && dopt->column_inserts)
+		if (tbinfo->attgenerated[i] && column_inserts)
 			continue;
 		if (nfields > 0)
 			appendPQExpBufferStr(q, ", ");
@@ -2638,7 +2652,7 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 			else
 			{
 				/* append the list of column names if required */
-				if (dopt->column_inserts)
+				if (column_inserts)
 				{
 					appendPQExpBufferChar(insertStmt, '(');
 					for (int field = 0; field < nfields; field++)
@@ -9346,6 +9360,56 @@ getTransforms(Archive *fout)
 }
 
 /*
+ * getPeriods
+ *	  get information about the application-time periods of the given tables
+ *
+ * tbloids is an array literal of the tables' OIDs.
+ */
+static void
+getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
+		   const char *tbloids)
+{
+	PQExpBuffer q = createPQExpBuffer();
+	PGresult   *res;
+	int			curtblindx = -1;
+
+	appendPQExpBuffer(q,
+					  "SELECT p.perrelid, p.pername, p.perstart, p.perend, "
+					  "p.perrange, p.percheck\n"
+					  "FROM unnest('%s'::pg_catalog.oid[]) AS src(tbloid)\n"
+					  "JOIN pg_catalog.pg_period p ON (src.tbloid = p.perrelid)\n"
+					  "WHERE p.pertype = 'a'\n"
+					  "ORDER BY p.perrelid",
+					  tbloids);
+	res = ExecuteSqlQuery(fout, q->data, PGRES_TUPLES_OK);
+
+	for (int i = 0; i < PQntuples(res); i++)
+	{
+		Oid			perrelid = atooid(PQgetvalue(res, i, 0));
+		PeriodInfo *period = pg_malloc_object(PeriodInfo);
+
+		/* We rely on tblinfo[] being in OID order */
+		while (++curtblindx < numTables)
+		{
+			if (tblinfo[curtblindx].dobj.catId.oid == perrelid)
+				break;
+		}
+		if (curtblindx >= numTables)
+			pg_fatal("unrecognized table OID %u", perrelid);
+
+		period->pername = pg_strdup(PQgetvalue(res, i, 1));
+		period->perstart = atoi(PQgetvalue(res, i, 2));
+		period->perend = atoi(PQgetvalue(res, i, 3));
+		period->perrange = atoi(PQgetvalue(res, i, 4));
+		period->percheck = atooid(PQgetvalue(res, i, 5));
+		tblinfo[curtblindx].period = period;
+	}
+
+	PQclear(res);
+	destroyPQExpBuffer(q);
+}
+
+/*
  * getTableAttrs -
  *	  for each interesting table, read info about its attributes
  *	  (names, types, default values, CHECK constraints, etc)
@@ -9376,6 +9440,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_attlen;
 	int			i_attalign;
 	int			i_attislocal;
+	int			i_attinvisible;
 	int			i_notnull_name;
 	int			i_notnull_comment;
 	int			i_notnull_noinherit;
@@ -9388,6 +9453,21 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_attfdwoptions;
 	int			i_attmissingval;
 	int			i_atthasdef;
+	bool		has_periods = false;
+
+	/*
+	 * Servers of the same major version might lack INVISIBLE columns and
+	 * periods, so the version number isn't sufficient to know.
+	 */
+	if (fout->remoteVersion >= 190000)
+	{
+		res = ExecuteSqlQueryForSingleRow(fout,
+										  "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+										  "WHERE attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass "
+										  "AND attname = 'attinvisible')");
+		has_periods = (PQgetvalue(res, 0, 0)[0] == 't');
+		PQclear(res);
+	}
 
 	/*
 	 * We want to perform just one query against pg_attribute, and then just
@@ -9556,6 +9636,13 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		appendPQExpBufferStr(q,
 							 "NULL AS attmissingval,\n");
 
+	if (has_periods)
+		appendPQExpBufferStr(q,
+							 "a.attinvisible,\n");
+	else
+		appendPQExpBufferStr(q,
+							 "false AS attinvisible,\n");
+
 	if (fout->remoteVersion >= 120000)
 		appendPQExpBufferStr(q,
 							 "a.attgenerated\n");
@@ -9616,6 +9703,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_attlen = PQfnumber(res, "attlen");
 	i_attalign = PQfnumber(res, "attalign");
 	i_attislocal = PQfnumber(res, "attislocal");
+	i_attinvisible = PQfnumber(res, "attinvisible");
 	i_notnull_name = PQfnumber(res, "notnull_name");
 	i_notnull_comment = PQfnumber(res, "notnull_comment");
 	i_notnull_invalidoid = PQfnumber(res, "notnull_invalidoid");
@@ -9628,6 +9716,10 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_attfdwoptions = PQfnumber(res, "attfdwoptions");
 	i_attmissingval = PQfnumber(res, "attmissingval");
 	i_atthasdef = PQfnumber(res, "atthasdef");
+
+	/* Get info about periods, while we have the OIDs of all tables */
+	if (has_periods)
+		getPeriods(fout, tblinfo, numTables, tbloids->data);
 
 	/* Within the next loop, we'll accumulate OIDs of tables with defaults */
 	resetPQExpBuffer(tbloids);
@@ -9684,6 +9776,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		tbinfo->attlen = pg_malloc_array(int, numatts);
 		tbinfo->attalign = pg_malloc_array(char, numatts);
 		tbinfo->attislocal = pg_malloc_array(bool, numatts);
+		tbinfo->attinvisible = pg_malloc_array(bool, numatts);
 		tbinfo->attoptions = pg_malloc_array(char *, numatts);
 		tbinfo->attversion = pg_malloc_array(uint64, numatts);
 		tbinfo->attcollation = pg_malloc_array(Oid, numatts);
@@ -9720,6 +9813,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			tbinfo->attlen[j] = atoi(PQgetvalue(res, r, i_attlen));
 			tbinfo->attalign[j] = *(PQgetvalue(res, r, i_attalign));
 			tbinfo->attislocal[j] = (PQgetvalue(res, r, i_attislocal)[0] == 't');
+			tbinfo->attinvisible[j] = (PQgetvalue(res, r, i_attinvisible)[0] == 't');
 
 			/* Handle not-null constraint name and flags */
 			determineNotNullFlags(fout, res, r,
@@ -17354,6 +17448,63 @@ createDummyViewAsClause(Archive *fout, const TableInfo *tbinfo)
 }
 
 /*
+ * appendPeriodDefinition
+ *	  Append the PERIOD FOR clause for the period of a table
+ */
+static void
+appendPeriodDefinition(PQExpBuffer buf, const TableInfo *tbinfo)
+{
+	const PeriodInfo *period = tbinfo->period;
+
+	/* use separate calls, since fmtId() returns a static buffer */
+	appendPQExpBuffer(buf, "PERIOD FOR %s ", fmtId(period->pername));
+	appendPQExpBuffer(buf, "(%s, ", fmtId(tbinfo->attnames[period->perstart - 1]));
+	appendPQExpBuffer(buf, "%s)", fmtId(tbinfo->attnames[period->perend - 1]));
+}
+
+/*
+ * columnCreatedInvisible
+ *	  Will our CREATE TABLE command make the given column (zero-based) INVISIBLE?
+ */
+static bool
+columnCreatedInvisible(const DumpOptions *dopt, const TableInfo *tbinfo,
+					   int colno)
+{
+	/* Only tables can have such columns */
+	if (tbinfo->relkind != RELKIND_RELATION &&
+		tbinfo->relkind != RELKIND_PARTITIONED_TABLE &&
+		tbinfo->relkind != RELKIND_FOREIGN_TABLE)
+		return tbinfo->attinvisible[colno];
+
+	/* In binary-upgrade mode, the range column of a period isn't special */
+	if (tbinfo->period && colno + 1 == tbinfo->period->perrange &&
+		!dopt->binary_upgrade)
+		return true;
+
+	if (shouldPrintColumn(dopt, tbinfo, colno) && tbinfo->attinvisible[colno])
+		return true;
+
+	/* We attach partitions, or for binary upgrade any child, only later */
+	if (tbinfo->ispartition || dopt->binary_upgrade)
+		return false;
+
+	/* A child gets it from any parent */
+	for (int i = 0; i < tbinfo->numParents; i++)
+	{
+		const TableInfo *parent = tbinfo->parents[i];
+
+		for (int j = 0; j < parent->numatts; j++)
+		{
+			if (!parent->attisdropped[j] && parent->attinvisible[j] &&
+				strcmp(parent->attnames[j], tbinfo->attnames[colno]) == 0)
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/*
  * dumpTableSchema
  *	  write the declaration (not data) of one user-defined table or view
  */
@@ -17551,6 +17702,25 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					bool		print_notnull;
 
 					/*
+					 * Dump a period in place of its range column.  But for
+					 * binary upgrade we need full control of the columns, so
+					 * then we'll dump the range column like any other one,
+					 * and turn it into a period below.
+					 */
+					if (tbinfo->period && j + 1 == tbinfo->period->perrange &&
+						!dopt->binary_upgrade)
+					{
+						if (actual_atts == 0)
+							appendPQExpBufferStr(q, " (");
+						else
+							appendPQExpBufferChar(q, ',');
+						appendPQExpBufferStr(q, "\n    ");
+						appendPeriodDefinition(q, tbinfo);
+						actual_atts++;
+						continue;
+					}
+
+					/*
 					 * Default value --- suppress if to be printed separately
 					 * or not at all.
 					 */
@@ -17574,6 +17744,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					 */
 					if (OidIsValid(tbinfo->reloftype) &&
 						!print_default && !print_notnull &&
+						!tbinfo->attinvisible[j] &&
 						!dopt->binary_upgrade)
 						continue;
 
@@ -17647,6 +17818,9 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 							appendPQExpBuffer(q, " COLLATE %s",
 											  fmtQualifiedDumpable(coll));
 					}
+
+					if (tbinfo->attinvisible[j])
+						appendPQExpBufferStr(q, " INVISIBLE");
 				}
 
 				/*
@@ -17662,7 +17836,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 				if (!shouldPrintColumn(dopt, tbinfo, j) &&
 					!tbinfo->attisdropped[j] &&
 					tbinfo->notnull_constrs[j] != NULL &&
-					tbinfo->notnull_islocal[j])
+					tbinfo->notnull_islocal[j] &&
+					!(tbinfo->period && j + 1 == tbinfo->period->perrange))
 				{
 					/* Format properly if not first attr */
 					if (actual_atts == 0)
@@ -17690,6 +17865,9 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			 * they're not defined locally, because the ALTER TABLE ATTACH
 			 * PARTITION that we'll emit later expects the constraint to be
 			 * there.  (No need to fix conislocal: ATTACH PARTITION does that)
+			 *
+			 * The constraint of a period comes with it, except for binary
+			 * upgrade.
 			 */
 			for (j = 0; j < tbinfo->ncheck; j++)
 			{
@@ -17697,6 +17875,10 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 
 				if (constr->separate ||
 					(!constr->conislocal && !tbinfo->ispartition))
+					continue;
+
+				if (tbinfo->period && !dopt->binary_upgrade &&
+					constr->dobj.catId.oid == tbinfo->period->percheck)
 					continue;
 
 				if (actual_atts == 0)
@@ -18037,6 +18219,18 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 				appendBinaryPQExpBuffer(q, extra->data, extra->len);
 			}
 
+			/*
+			 * The range column of a period and its constraint are there now.
+			 * In binary upgrade mode, this just records the period.
+			 */
+			if (tbinfo->period)
+			{
+				appendPQExpBufferStr(q, "\n-- For binary upgrade, set up period this way.\n");
+				appendPQExpBuffer(q, "ALTER TABLE ONLY %s ADD ", qualrelname);
+				appendPeriodDefinition(q, tbinfo);
+				appendPQExpBufferStr(q, ";\n");
+			}
+
 			if (numParents > 0 && !tbinfo->ispartition)
 			{
 				appendPQExpBufferStr(q, "\n-- For binary upgrade, set up inheritance this way.\n");
@@ -18121,6 +18315,16 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			/* None of this applies to dropped columns */
 			if (tbinfo->attisdropped[j])
 				continue;
+
+			/*
+			 * Fix the visibility of the column, if it isn't what CREATE TABLE
+			 * made of it.
+			 */
+			if (tbinfo->attinvisible[j] != columnCreatedInvisible(dopt, tbinfo, j))
+				appendPQExpBuffer(q, "ALTER %sTABLE ONLY %s ALTER COLUMN %s SET %s;\n",
+								  foreign, qualrelname,
+								  fmtId(tbinfo->attnames[j]),
+								  tbinfo->attinvisible[j] ? "INVISIBLE" : "VISIBLE");
 
 			/*
 			 * Dump per-column statistics information. We only issue an ALTER
