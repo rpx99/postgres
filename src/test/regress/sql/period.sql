@@ -299,4 +299,19 @@ CREATE TABLE per_keep_part (id int, a timestamp, PERIOD FOR p (a, b), b timestam
 CREATE TABLE per_keep_part1 PARTITION OF per_keep_part FOR VALUES IN (1);
 CREATE TABLE per_keep_part2 (h int, b timestamp, PERIOD FOR p (a, b), a timestamp, id int);
 ALTER TABLE per_keep_part ATTACH PARTITION per_keep_part2 FOR VALUES IN (2);
+\d per_keep
+\d per_keep_inh2
+\d per_keep_part
+SELECT table_name, period_name, start_column_name, end_column_name
+  FROM information_schema.periods WHERE table_name LIKE 'per\_keep%' ORDER BY 1;
+SELECT constraint_name, table_name, period_name
+  FROM information_schema.key_period_usage WHERE table_name LIKE 'per\_keep%' ORDER BY 1;
+SELECT constraint_name, column_name, ordinal_position
+  FROM information_schema.key_column_usage WHERE table_name LIKE 'per\_keep%' ORDER BY 1, 3;
+SELECT column_name, ordinal_position, is_nullable, is_generated, is_invisible
+  FROM information_schema.columns WHERE table_name = 'per_keep' ORDER BY 2;
+SELECT column_name, dependent_column
+  FROM information_schema.column_column_usage WHERE table_name = 'per_keep';
+SELECT column_name, constraint_name
+  FROM information_schema.constraint_column_usage WHERE table_name = 'per_keep' ORDER BY 1, 2;
 INSERT INTO per_keep_part (id, a, b, h) VALUES (1, '2020-01-01', '2021-01-01', 1), (2, '2020-01-01', 'infinity', 2);

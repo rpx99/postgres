@@ -682,4 +682,118 @@ CREATE TABLE per_keep_part (id int, a timestamp, PERIOD FOR p (a, b), b timestam
 CREATE TABLE per_keep_part1 PARTITION OF per_keep_part FOR VALUES IN (1);
 CREATE TABLE per_keep_part2 (h int, b timestamp, PERIOD FOR p (a, b), a timestamp, id int);
 ALTER TABLE per_keep_part ATTACH PARTITION per_keep_part2 FOR VALUES IN (2);
+\d per_keep
+                 Table "public.per_keep"
+  Column  |   Type    | Collation | Nullable |  Default  
+----------+-----------+-----------+----------+-----------
+ id       | int4range |           | not null | 
+ a        | date      |           | not null | 
+ Valid At | text      |           |          | 
+ b        | date      |           | not null | 
+ note     | text      | C         |          | 'x'::text
+ extra    | integer   |           |          | 
+Indexes:
+    "per_keep_pkey" PRIMARY KEY (id, "The Period" WITHOUT OVERLAPS)
+Periods:
+    PERIOD FOR "The Period" (a, b)
+Invisible columns: note
+Check constraints:
+    "The Period_check" CHECK (a < b)
+Referenced by:
+    TABLE "per_keep_ref" CONSTRAINT "per_keep_ref_r_p_fkey" FOREIGN KEY (r, PERIOD p) REFERENCES per_keep(id, PERIOD "The Period")
+
+\d per_keep_inh2
+                    Table "public.per_keep_inh2"
+ Column |           Type           | Collation | Nullable | Default 
+--------+--------------------------+-----------+----------+---------
+ a      | timestamp with time zone |           | not null | 
+ b      | timestamp with time zone |           | not null | 
+ h1     | integer                  |           |          | 
+ h2     | integer                  |           |          | 
+ h3     | integer                  |           |          | 
+ own    | integer                  |           |          | 
+Periods:
+    PERIOD FOR p (a, b)
+Check constraints:
+    "p_check" CHECK (a < b)
+Inherits:
+    per_keep_inh
+
+\d per_keep_part
+               Partitioned table "public.per_keep_part"
+ Column |            Type             | Collation | Nullable | Default 
+--------+-----------------------------+-----------+----------+---------
+ id     | integer                     |           |          | 
+ a      | timestamp without time zone |           | not null | 
+ b      | timestamp without time zone |           | not null | 
+ h      | integer                     |           |          | 
+Partition key: LIST (id)
+Periods:
+    PERIOD FOR p (a, b)
+Invisible columns: h
+Check constraints:
+    "p_check" CHECK (a < b)
+Number of partitions: 2 (Use \d+ to list them.)
+
+SELECT table_name, period_name, start_column_name, end_column_name
+  FROM information_schema.periods WHERE table_name LIKE 'per\_keep%' ORDER BY 1;
+   table_name   | period_name | start_column_name | end_column_name 
+----------------+-------------+-------------------+-----------------
+ per_keep       | The Period  | a                 | b
+ per_keep_inh   | p           | a                 | b
+ per_keep_inh1  | p           | a                 | b
+ per_keep_inh2  | p           | a                 | b
+ per_keep_part  | p           | a                 | b
+ per_keep_part1 | p           | a                 | b
+ per_keep_part2 | p           | a                 | b
+ per_keep_ref   | p           | from              | to
+(8 rows)
+
+SELECT constraint_name, table_name, period_name
+  FROM information_schema.key_period_usage WHERE table_name LIKE 'per\_keep%' ORDER BY 1;
+    constraint_name    |  table_name  | period_name 
+-----------------------+--------------+-------------
+ per_keep_pkey         | per_keep     | The Period
+ per_keep_ref_r_p_fkey | per_keep_ref | p
+(2 rows)
+
+SELECT constraint_name, column_name, ordinal_position
+  FROM information_schema.key_column_usage WHERE table_name LIKE 'per\_keep%' ORDER BY 1, 3;
+    constraint_name    | column_name | ordinal_position 
+-----------------------+-------------+------------------
+ per_keep_pkey         | id          |                1
+ per_keep_ref_r_p_fkey | r           |                1
+(2 rows)
+
+SELECT column_name, ordinal_position, is_nullable, is_generated, is_invisible
+  FROM information_schema.columns WHERE table_name = 'per_keep' ORDER BY 2;
+ column_name | ordinal_position | is_nullable | is_generated | is_invisible 
+-------------+------------------+-------------+--------------+--------------
+ id          |                1 | NO          | NEVER        | NO
+ a           |                3 | NO          | NEVER        | NO
+ Valid At    |                4 | YES         | NEVER        | NO
+ b           |                5 | NO          | NEVER        | NO
+ note        |                7 | YES         | NEVER        | YES
+ extra       |                8 | YES         | NEVER        | NO
+(6 rows)
+
+SELECT column_name, dependent_column
+  FROM information_schema.column_column_usage WHERE table_name = 'per_keep';
+ column_name | dependent_column 
+-------------+------------------
+(0 rows)
+
+SELECT column_name, constraint_name
+  FROM information_schema.constraint_column_usage WHERE table_name = 'per_keep' ORDER BY 1, 2;
+ column_name |    constraint_name    
+-------------+-----------------------
+ a           | The Period_check
+ a           | per_keep_a_not_null
+ b           | The Period_check
+ b           | per_keep_b_not_null
+ id          | per_keep_id_not_null
+ id          | per_keep_pkey
+ id          | per_keep_ref_r_p_fkey
+(7 rows)
+
 INSERT INTO per_keep_part (id, a, b, h) VALUES (1, '2020-01-01', '2021-01-01', 1), (2, '2020-01-01', 'infinity', 2);

@@ -521,6 +521,9 @@ CREATE VIEW column_column_usage AS
           AND d.refobjid = ac.attrelid
           AND d.refobjsubid = ac.attnum
           AND ad.attgenerated <> ''
+          -- a period is not a column that depends on its start and end
+          AND NOT EXISTS (SELECT 1 FROM pg_period p
+                          WHERE p.perrelid = ad.attrelid AND p.perrange = ad.attnum)
           AND pg_has_role(c.relowner, 'USAGE');
 
 GRANT SELECT ON column_column_usage TO PUBLIC;
@@ -765,7 +768,10 @@ CREATE VIEW columns AS
            CAST(CASE WHEN c.relkind IN ('r', 'p') OR
                           (c.relkind IN ('v', 'f') AND
                            pg_column_is_updatable(c.oid, a.attnum, false))
-                THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_updatable
+                THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_updatable,
+
+           -- PostgreSQL extension
+           CAST(CASE WHEN a.attinvisible THEN 'YES' ELSE 'NO' END AS yes_or_no) AS is_invisible
 
     FROM (pg_attribute a LEFT JOIN pg_attrdef ad ON attrelid = adrelid AND attnum = adnum)
          JOIN (pg_class c JOIN pg_namespace nc ON (c.relnamespace = nc.oid)) ON a.attrelid = c.oid
@@ -781,6 +787,10 @@ CREATE VIEW columns AS
 
           AND a.attnum > 0 AND NOT a.attisdropped
           AND c.relkind IN ('r', 'v', 'f', 'p')
+
+          -- the range column of a period is not a column, see PERIODS
+          AND NOT EXISTS (SELECT 1 FROM pg_period p
+                          WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)
 
           AND (pg_has_role(c.relowner, 'USAGE')
                OR has_column_privilege(c.oid, a.attnum,
@@ -832,6 +842,8 @@ CREATE VIEW constraint_column_usage AS
             AND c.contype = 'n'
             AND r.relkind in ('r', 'p')
             AND not a.attisdropped
+            AND NOT EXISTS (SELECT 1 FROM pg_period p
+                            WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)
 
         UNION ALL
 
@@ -847,6 +859,8 @@ CREATE VIEW constraint_column_usage AS
             AND NOT a.attisdropped
             AND c.contype IN ('p', 'u', 'f')
             AND r.relkind IN ('r', 'p')
+            AND NOT EXISTS (SELECT 1 FROM pg_period p
+                            WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)
 
       ) AS x (tblschema, tblname, tblowner, colname, cstrschema, cstrname)
 
@@ -1104,6 +1118,9 @@ CREATE VIEW key_column_usage AS
     WHERE ss.roid = a.attrelid
           AND a.attnum = (ss.x).x
           AND NOT a.attisdropped
+          -- for periods see KEY_PERIOD_USAGE
+          AND NOT EXISTS (SELECT 1 FROM pg_period p
+                          WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)
           AND (pg_has_role(relowner, 'USAGE')
                OR has_column_privilege(roid, a.attnum,
                                        'SELECT, INSERT, UPDATE, REFERENCES'));
@@ -1116,7 +1133,27 @@ GRANT SELECT ON key_column_usage TO PUBLIC;
  * KEY_PERIOD_USAGE view
  */
 
--- feature not supported
+CREATE VIEW key_period_usage AS
+    SELECT CAST(current_database() AS sql_identifier) AS constraint_catalog,
+           CAST(nc.nspname AS sql_identifier) AS constraint_schema,
+           CAST(con.conname AS sql_identifier) AS constraint_name,
+           CAST(current_database() AS sql_identifier) AS table_catalog,
+           CAST(nr.nspname AS sql_identifier) AS table_schema,
+           CAST(r.relname AS sql_identifier) AS table_name,
+           CAST(p.pername AS sql_identifier) AS period_name
+    FROM pg_period p
+         JOIN pg_class r ON r.oid = p.perrelid
+         JOIN pg_namespace nr ON nr.oid = r.relnamespace
+         JOIN pg_constraint con ON con.conrelid = p.perrelid AND p.perrange = ANY (con.conkey)
+         JOIN pg_namespace nc ON nc.oid = con.connamespace
+    WHERE con.contype IN ('p', 'u', 'f')
+          AND r.relkind IN ('r', 'p')
+          AND (NOT pg_is_other_temp_schema(nr.oid))
+          AND (pg_has_role(r.relowner, 'USAGE')
+               OR has_column_privilege(r.oid, p.perrange,
+                                       'SELECT, INSERT, UPDATE, REFERENCES'));
+
+GRANT SELECT ON key_period_usage TO PUBLIC;
 
 
 /*
@@ -1207,7 +1244,24 @@ GRANT SELECT ON parameters TO PUBLIC;
  * PERIODS view
  */
 
--- feature not supported
+CREATE VIEW periods AS
+    SELECT CAST(current_database() AS sql_identifier) AS table_catalog,
+           CAST(nc.nspname AS sql_identifier) AS table_schema,
+           CAST(c.relname AS sql_identifier) AS table_name,
+           CAST(p.pername AS sql_identifier) AS period_name,
+           CAST(s.attname AS sql_identifier) AS start_column_name,
+           CAST(e.attname AS sql_identifier) AS end_column_name
+    FROM pg_period p
+         JOIN pg_class c ON c.oid = p.perrelid
+         JOIN pg_namespace nc ON nc.oid = c.relnamespace
+         JOIN pg_attribute s ON s.attrelid = p.perrelid AND s.attnum = p.perstart
+         JOIN pg_attribute e ON e.attrelid = p.perrelid AND e.attnum = p.perend
+    WHERE (NOT pg_is_other_temp_schema(nc.oid))
+          AND (pg_has_role(c.relowner, 'USAGE')
+               OR has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+               OR has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'));
+
+GRANT SELECT ON periods TO PUBLIC;
 
 
 /*

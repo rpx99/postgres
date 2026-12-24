@@ -1594,6 +1594,7 @@ describeOneTableDetails(const char *schemaname,
 	printTableOpt myopt = pset.popt.topt;
 	printTableContent cont;
 	bool		printTableInitialized = false;
+	bool		has_periods = false;
 	int			i;
 	char	   *view_def = NULL;
 	char	   *headers[12];
@@ -1928,6 +1929,28 @@ describeOneTableDetails(const char *schemaname,
 		goto error_return;		/* not an error, just return early */
 	}
 
+	/*
+	 * Servers of the same major version might lack INVISIBLE columns and
+	 * periods, so the version number isn't sufficient to know.
+	 */
+	if (pset.sversion >= 190000 &&
+		(tableinfo.relkind == RELKIND_RELATION ||
+		 tableinfo.relkind == RELKIND_FOREIGN_TABLE ||
+		 tableinfo.relkind == RELKIND_PARTITIONED_TABLE))
+	{
+		addQueryComment(&buf, "Check if the server has invisible columns and periods");
+		appendPQExpBufferStr(&buf,
+							 "SELECT 1 FROM pg_catalog.pg_attribute\n"
+							 "WHERE attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass"
+							 " AND attname = 'attinvisible';");
+		res = PSQLexec(buf.data);
+		if (!res)
+			goto error_return;
+		has_periods = PQntuples(res) > 0;
+		PQclear(res);
+		res = NULL;
+	}
+
 	/* Identify whether we should print collation, nullable, default vals */
 	if (tableinfo.relkind == RELKIND_RELATION ||
 		tableinfo.relkind == RELKIND_VIEW ||
@@ -2044,6 +2067,11 @@ describeOneTableDetails(const char *schemaname,
 
 	appendPQExpBufferStr(&buf, "\nFROM pg_catalog.pg_attribute a");
 	appendPQExpBuffer(&buf, "\nWHERE a.attrelid = '%s' AND a.attnum > 0 AND NOT a.attisdropped", oid);
+	/* The range column of a period is shown as part of the footer */
+	if (has_periods)
+		appendPQExpBufferStr(&buf,
+							 "\n  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_period p"
+							 " WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)");
 	appendPQExpBufferStr(&buf, "\nORDER BY a.attnum;");
 
 	res = PSQLexec(buf.data);
@@ -2577,6 +2605,46 @@ describeOneTableDetails(const char *schemaname,
 										  atooid(PQgetvalue(result, i, 11)),
 										  false);
 				}
+			}
+			PQclear(result);
+		}
+
+		/* print the period, and other invisible columns */
+		if (has_periods)
+		{
+			addQueryComment(&buf, "Get periods and invisible columns of this table");
+			appendPQExpBuffer(&buf,
+							  "SELECT true, pg_catalog.format('PERIOD FOR %%I (%%I, %%I)', p.pername, s.attname, e.attname)\n"
+							  "FROM pg_catalog.pg_period p\n"
+							  "  JOIN pg_catalog.pg_attribute s ON (s.attrelid = p.perrelid AND s.attnum = p.perstart)\n"
+							  "  JOIN pg_catalog.pg_attribute e ON (e.attrelid = p.perrelid AND e.attnum = p.perend)\n"
+							  "WHERE p.perrelid = '%s'\n"
+							  "UNION ALL\n"
+							  "SELECT false, pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' ORDER BY a.attnum)\n"
+							  "FROM pg_catalog.pg_attribute a\n"
+							  "WHERE a.attrelid = '%s' AND a.attinvisible AND a.attnum > 0 AND NOT a.attisdropped\n"
+							  "  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_period p"
+							  " WHERE p.perrelid = a.attrelid AND p.perrange = a.attnum)\n"
+							  "HAVING pg_catalog.count(*) > 0\n"
+							  "ORDER BY 1 DESC, 2;",
+							  oid, oid);
+			result = PSQLexec(buf.data);
+			if (!result)
+				goto error_return;
+			tuples = PQntuples(result);
+
+			for (i = 0; i < tuples; i++)
+			{
+				if (strcmp(PQgetvalue(result, i, 0), "t") == 0)
+				{
+					if (i == 0)
+						printTableAddFooter(&cont, _("Periods:"));
+					printfPQExpBuffer(&buf, "    %s", PQgetvalue(result, i, 1));
+				}
+				else
+					printfPQExpBuffer(&buf, _("Invisible columns: %s"),
+									  PQgetvalue(result, i, 1));
+				printTableAddFooter(&cont, buf.data);
 			}
 			PQclear(result);
 		}

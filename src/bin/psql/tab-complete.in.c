@@ -2816,11 +2816,18 @@ match_previous_words(int pattern_id,
 		 * make sure to keep this list and the MatchAnyExcept() below in sync
 		 */
 		COMPLETE_WITH("COLUMN", "CONSTRAINT", "CHECK (", "NOT NULL", "UNIQUE",
-					  "PRIMARY KEY", "EXCLUDE", "FOREIGN KEY");
+					  "PRIMARY KEY", "EXCLUDE", "FOREIGN KEY", "PERIOD FOR");
 	}
+	/* ALTER TABLE xxx ADD PERIOD FOR yyy */
+	else if (Matches("ALTER", "TABLE", MatchAny, "ADD", "PERIOD"))
+		COMPLETE_WITH("FOR");
+	else if (Matches("ALTER", "TABLE", MatchAny, "ADD", "PERIOD", "FOR", MatchAny))
+		COMPLETE_WITH("(");
+	else if (Matches("ALTER", "TABLE", MatchAny, "ADD", "PERIOD", "FOR", MatchAny, "("))
+		COMPLETE_WITH_ATTR(prev6_wd);
 	/* ALTER TABLE xxx ADD [COLUMN] yyy */
 	else if (Matches("ALTER", "TABLE", MatchAny, "ADD", "COLUMN", MatchAny) ||
-			 Matches("ALTER", "TABLE", MatchAny, "ADD", MatchAnyExcept("COLUMN|CONSTRAINT|CHECK|UNIQUE|PRIMARY|NOT|EXCLUDE|FOREIGN")))
+			 Matches("ALTER", "TABLE", MatchAny, "ADD", MatchAnyExcept("COLUMN|CONSTRAINT|CHECK|UNIQUE|PRIMARY|NOT|EXCLUDE|FOREIGN|PERIOD")))
 		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_datatypes);
 	/* ALTER TABLE xxx ADD CONSTRAINT yyy */
 	else if (Matches("ALTER", "TABLE", MatchAny, "ADD", "CONSTRAINT", MatchAny))
@@ -2931,7 +2938,12 @@ match_previous_words(int pattern_id,
 
 	/* If we have ALTER TABLE <sth> DROP, provide COLUMN or CONSTRAINT */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP"))
-		COMPLETE_WITH("COLUMN", "CONSTRAINT");
+		COMPLETE_WITH("COLUMN", "CONSTRAINT", "PERIOD FOR");
+	/* ALTER TABLE <sth> DROP PERIOD FOR <period> */
+	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "PERIOD"))
+		COMPLETE_WITH("FOR");
+	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "PERIOD", "FOR"))
+		COMPLETE_WITH_ATTR(prev4_wd);
 	/* If we have ALTER TABLE <sth> DROP COLUMN, provide list of columns */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "COLUMN"))
 		COMPLETE_WITH_ATTR(prev3_wd);
@@ -2968,8 +2980,8 @@ match_previous_words(int pattern_id,
 	/* ALTER TABLE ALTER [COLUMN] <foo> SET */
 	else if (Matches("ALTER", "TABLE", MatchAny, "ALTER", "COLUMN", MatchAny, "SET") ||
 			 Matches("ALTER", "TABLE", MatchAny, "ALTER", MatchAny, "SET"))
-		COMPLETE_WITH("(", "COMPRESSION", "DATA TYPE", "DEFAULT", "EXPRESSION", "GENERATED", "NOT NULL",
-					  "STATISTICS", "STORAGE",
+		COMPLETE_WITH("(", "COMPRESSION", "DATA TYPE", "DEFAULT", "EXPRESSION", "GENERATED", "INVISIBLE",
+					  "NOT NULL", "STATISTICS", "STORAGE", "VISIBLE",
 		/* a subset of ALTER SEQUENCE options */
 					  "INCREMENT", "MINVALUE", "MAXVALUE", "START", "NO", "CACHE", "CYCLE");
 	/* ALTER TABLE ALTER [COLUMN] <foo> SET ( */
