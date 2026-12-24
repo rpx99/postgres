@@ -396,41 +396,34 @@ DELETE FROM products
   </para>
 
   <para>
-   In <literal>READ COMMITTED</literal> mode, temporal updates and deletes can
-   yield unexpected results when they concurrently touch the same row.  It is
-   possible to lose all or part of the second update or delete.  The scenario
-   is illustrated in <xref linkend="temporal-isolation-figure"/>.  Session 2
-   searches for rows to change, and it finds one that Session 1 has already
-   modified.  It waits for Session 1 to commit. Then it re-checks whether the
-   row still matches its search criteria (including the start/end times
-   targeted by <literal>FOR PORTION OF</literal>).  Session 1 may have changed
-   those times so that they no longer qualify.
+   A command with <literal>FOR PORTION OF</literal> fails with a serialization
+   error (<literal>SQLSTATE</literal> <literal>40001</literal>) if another
+   transaction updates or deletes one of its target rows after the command has
+   started and then commits.  Unlike for other commands, this happens even in
+   <literal>READ COMMITTED</literal> mode.  The other transaction might have
+   split the row into temporal leftovers, which the waiting command cannot
+   see, so continuing could silently lose changes.  Applications should be
+   prepared to retry the transaction, as described in <xref
+   linkend="mvcc-serialization-failure-handling"/>.  If the other transaction
+   rolls back, the command proceeds normally.
   </para>
 
   <para>
-   In addition, the temporal leftovers inserted by Session 1 are not visible
-   within Session 2's transaction, because they are not yet committed.
-   Therefore there is nothing for Session 2 to update/delete: neither the
-   modified row nor the leftovers.  The portion of history that Session 2
-   intended to change is not affected.
+   In <literal>READ COMMITTED</literal> mode, most such failures can be avoided
+   by first running a <literal>SELECT FOR UPDATE</literal> matching the same
+   criteria (including the targeted portion of application time).  The update
+   or delete then starts only after the lock is held, and sees the leftovers
+   of transactions that have committed in the meantime.
   </para>
 
-  <figure id="temporal-isolation-figure">
-   <title>Temporal Isolation Example</title>
-   <mediaobject>
-    <imageobject>
-     <imagedata fileref="images/temporal-isolation.svg" format="SVG" width="35%"/>
-    </imageobject>
-   </mediaobject>
-  </figure>
-
   <para>
-   To solve these problems, precede every temporal update/delete with a
-   <literal>SELECT FOR UPDATE</literal> matching the same criteria (including
-   the targeted portion of application time).  That way the actual
-   update/delete doesn't begin until the lock is held, and all concurrent
-   leftovers will be visible.  In higher transaction isolation levels, this
-   lock is not required.
+   This protection covers only commands with <literal>FOR PORTION OF</literal>.
+   In <literal>READ COMMITTED</literal> mode, a plain
+   <command>UPDATE</command> or <command>DELETE</command> that waits for a
+   concurrent command with <literal>FOR PORTION OF</literal> processes at most
+   the modified row and overlooks the temporal leftovers.  Use a
+   higher isolation level, or lock the rows as described above, if a table is
+   changed in both ways concurrently.
   </para>
  </sect1>
 

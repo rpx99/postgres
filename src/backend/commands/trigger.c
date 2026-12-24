@@ -3393,6 +3393,7 @@ GetTupleForTrigger(EState *estate,
 		TM_Result	test;
 		TM_FailureData tmfd;
 		int			lockflags = 0;
+		bool		follow_updates;
 
 		*epqslot = NULL;
 
@@ -3400,9 +3401,18 @@ GetTupleForTrigger(EState *estate,
 		Assert(epqstate != NULL);
 
 		/*
+		 * In READ COMMITTED mode we follow the update chain to the latest
+		 * version of the tuple, except for UPDATE/DELETE FOR PORTION OF.
+		 * That must fail instead, because it could miss temporal leftovers
+		 * of a concurrent command; see ExecUpdate and ExecDelete.
+		 */
+		follow_updates = !IsolationUsesXactSnapshot() &&
+			relinfo->ri_forPortionOf == NULL;
+
+		/*
 		 * lock tuple for update
 		 */
-		if (!IsolationUsesXactSnapshot())
+		if (follow_updates)
 			lockflags |= TUPLE_LOCK_FLAG_FIND_LAST_VERSION;
 		test = table_tuple_lock(relation, tid, estate->es_snapshot, oldslot,
 								estate->es_output_cid,
@@ -3471,7 +3481,7 @@ GetTupleForTrigger(EState *estate,
 				break;
 
 			case TM_Updated:
-				if (IsolationUsesXactSnapshot())
+				if (!follow_updates)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent update")));
@@ -3479,7 +3489,7 @@ GetTupleForTrigger(EState *estate,
 				break;
 
 			case TM_Deleted:
-				if (IsolationUsesXactSnapshot())
+				if (!follow_updates)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));

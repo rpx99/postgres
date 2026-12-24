@@ -1462,13 +1462,11 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 	 * untouched parts of history, and if necessary we will insert copies with
 	 * truncated start/end times.
 	 *
-	 * We have already locked the tuple in ExecUpdate/ExecDelete, and it has
-	 * passed EvalPlanQual. This ensures that concurrent updates in READ
-	 * COMMITTED can't insert conflicting temporal leftovers.
-	 *
-	 * It does *not* protect against concurrent update/deletes overlooking
-	 * each others' leftovers though. See our isolation tests for details
-	 * about that and a viable workaround.
+	 * ExecUpdate/ExecDelete have already updated or deleted the tuple, and
+	 * they (or the BEFORE ROW trigger code) raise a serialization failure if
+	 * it was concurrently modified, even in READ COMMITTED mode. So the tuple
+	 * is the version our snapshot saw, and no other transaction can have
+	 * split it into leftovers that we would overlook.
 	 */
 	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc, tupleid, SnapshotAny, oldtupleSlot))
 		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
@@ -1998,7 +1996,15 @@ ldelete:
 					TupleTableSlot *inputslot;
 					TupleTableSlot *epqslot;
 
-					if (IsolationUsesXactSnapshot())
+					/*
+					 * FOR PORTION OF can't follow the update chain, even in
+					 * READ COMMITTED mode.  If the other command also had FOR
+					 * PORTION OF, parts of the row now live in temporal
+					 * leftovers that are not chained to it, and we would
+					 * silently miss them.
+					 */
+					if (IsolationUsesXactSnapshot() ||
+						resultRelInfo->ri_forPortionOf != NULL)
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
@@ -2088,7 +2094,9 @@ ldelete:
 				}
 
 			case TM_Deleted:
-				if (IsolationUsesXactSnapshot())
+				/* As above, the row may live on in leftovers we cannot see */
+				if (IsolationUsesXactSnapshot() ||
+					resultRelInfo->ri_forPortionOf != NULL)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
@@ -2907,7 +2915,15 @@ redo_act:
 					TupleTableSlot *inputslot;
 					TupleTableSlot *epqslot;
 
-					if (IsolationUsesXactSnapshot())
+					/*
+					 * FOR PORTION OF can't follow the update chain, even in
+					 * READ COMMITTED mode.  If the other command also had FOR
+					 * PORTION OF, parts of the row now live in temporal
+					 * leftovers that are not chained to it, and we would
+					 * silently miss them.
+					 */
+					if (IsolationUsesXactSnapshot() ||
+						resultRelInfo->ri_forPortionOf != NULL)
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
@@ -2998,7 +3014,9 @@ redo_act:
 				break;
 
 			case TM_Deleted:
-				if (IsolationUsesXactSnapshot())
+				/* As above, the row may live on in leftovers we cannot see */
+				if (IsolationUsesXactSnapshot() ||
+					resultRelInfo->ri_forPortionOf != NULL)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
