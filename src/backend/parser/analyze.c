@@ -680,6 +680,7 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	ListCell   *attnos;
 	ListCell   *lc;
 	bool		requiresUpdatePerm;
+	bool		requiresDeletePerm;
 	AclMode		targetPerms;
 
 	/* There can't be any outer WITH to worry about */
@@ -705,6 +706,10 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 						  (stmt->onConflictClause->action == ONCONFLICT_UPDATE ||
 						   (stmt->onConflictClause->action == ONCONFLICT_SELECT &&
 							stmt->onConflictClause->lockStrength != LCS_NONE)));
+
+	/* ON OVERLAP REPLACE deletes existing rows, or parts of them. */
+	requiresDeletePerm = (stmt->onConflictClause &&
+						  stmt->onConflictClause->action == ONCONFLICT_OVERLAP_REPLACE);
 
 	/*
 	 * We have three cases to deal with: DEFAULT VALUES (selectStmt == NULL),
@@ -756,6 +761,8 @@ transformInsertStmt(ParseState *pstate, InsertStmt *stmt)
 	targetPerms = ACL_INSERT;
 	if (requiresUpdatePerm)
 		targetPerms |= ACL_UPDATE;
+	if (requiresDeletePerm)
+		targetPerms |= ACL_DELETE;
 	qry->resultRelation = setTargetTable(pstate, stmt->relation,
 										 false, false, targetPerms);
 
@@ -1265,7 +1272,7 @@ transformOnConflictClause(ParseState *pstate,
 														 exclRelIndex);
 	}
 
-	/* Process the arbiter clause, ON CONFLICT ON (...) */
+	/* Process the arbiter clause, ON CONFLICT ON (...); not in ON OVERLAP */
 	transformOnConflictArbiter(pstate, onConflictClause, &arbiterElems,
 							   &arbiterWhere, &arbiterConstraint);
 
@@ -1298,7 +1305,10 @@ transformOnConflictClause(ParseState *pstate,
 		pstate->p_namespace = list_delete_last(pstate->p_namespace);
 	}
 
-	/* Finally, build ON CONFLICT DO [NOTHING | SELECT | UPDATE] expression */
+	/*
+	 * Finally, build ON CONFLICT DO [NOTHING | SELECT | UPDATE] or ON OVERLAP
+	 * expression
+	 */
 	result = makeNode(OnConflictExpr);
 
 	result->action = onConflictClause->action;

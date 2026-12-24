@@ -1846,6 +1846,7 @@ NumericVar
 OAuthValidatorCallbacks
 OAuthValidatorModuleInit
 OM_uint32
+OnOverlapState
 OP
 OSAPerGroupState
 OSAPerQueryState
@@ -2493,6 +2494,7 @@ RBTOrderControl
 RBTree
 RBTreeIterator
 REPARSE_JUNCTION_DATA_BUFFER
+ReplacedRow
 RIX
 RI_CompareHashEntry
 RI_CompareKey

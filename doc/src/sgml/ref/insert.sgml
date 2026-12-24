@@ -25,7 +25,8 @@ PostgreSQL documentation
 INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replaceable class="parameter">alias</replaceable> ] [ ( <replaceable class="parameter">column_name</replaceable> [, ...] ) ]
     [ OVERRIDING { SYSTEM | USER } VALUE ]
     { DEFAULT VALUES | VALUES ( { <replaceable class="parameter">expression</replaceable> | DEFAULT } [, ...] ) [, ...] | <replaceable class="parameter">query</replaceable> }
-    [ ON CONFLICT [ <replaceable class="parameter">conflict_target</replaceable> ] <replaceable class="parameter">conflict_action</replaceable> ]
+    [ ON CONFLICT [ <replaceable class="parameter">conflict_target</replaceable> ] <replaceable class="parameter">conflict_action</replaceable> |
+      ON OVERLAP { ERROR | REPLACE | FILL } ]
     [ RETURNING [ WITH ( { OLD | NEW } AS <replaceable class="parameter">output_alias</replaceable> [, ...] ) ]
                 { * | <replaceable class="parameter">output_expression</replaceable> [ [ AS ] <replaceable class="parameter">output_name</replaceable> ] } [, ...] ]
 
@@ -111,6 +112,8 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
    If <literal>ON CONFLICT DO SELECT FOR UPDATE/SHARE</literal> is used,
    <literal>UPDATE</literal> privilege is required on at least one
    column, in addition to <literal>SELECT</literal> privilege.
+   If <literal>ON OVERLAP REPLACE</literal> is present,
+   <literal>DELETE</literal> privilege on the table is required.
   </para>
 
   <para>
@@ -639,6 +642,107 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
    </tip>
 
   </refsect2>
+
+  <refsect2 id="sql-on-overlap" xreflabel="ON OVERLAP Clause">
+   <title><literal>ON OVERLAP</literal> Clause</title>
+   <indexterm zone="sql-insert">
+    <primary>ON OVERLAP</primary>
+   </indexterm>
+
+   <para>
+    The optional <literal>ON OVERLAP</literal> clause is for tables with an
+    application-time primary key or unique constraint, that is, one defined
+    with <literal>WITHOUT OVERLAPS</literal> (see <xref
+    linkend="ddl-application-time"/>).  It says what to do if the application
+    time of a row proposed for insertion overlaps that of existing rows with
+    the same key.  It cannot be combined with <literal>ON CONFLICT</literal>.
+   </para>
+
+   <variablelist>
+    <varlistentry>
+     <term><literal>ERROR</literal></term>
+     <listitem>
+      <para>
+       Raise an exclusion violation error.  This is also what happens
+       without the clause, except that <literal>ON OVERLAP ERROR</literal>
+       makes sure that the table has a suitable constraint.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>REPLACE</literal></term>
+     <listitem>
+      <para>
+       The new row replaces existing data within its application time.
+       Existing rows that it overlaps are deleted, and <glossterm
+       linkend="glossary-temporal-leftovers">temporal leftovers</glossterm>
+       are inserted to preserve their data outside the application time of
+       the new rows.  If the rows proposed for insertion overlap each other,
+       the command fails with a cardinality violation error, because it would
+       not be clear which one should win.
+      </para>
+     </listitem>
+    </varlistentry>
+
+    <varlistentry>
+     <term><literal>FILL</literal></term>
+     <listitem>
+      <para>
+       Existing rows stay as they are, and the new row is inserted only for
+       the parts of its application time that no existing row covers.  That
+       can result in no row, one row, or several rows.  Parts filled by the
+       command itself count as covered as well, so if the rows proposed for
+       insertion overlap each other, the first one wins.  Use an
+       <literal>ORDER BY</literal> clause in the <replaceable
+       class="parameter">query</replaceable> to control which one that is.
+      </para>
+     </listitem>
+    </varlistentry>
+   </variablelist>
+
+   <para>
+    If the primary key of the table uses <literal>WITHOUT OVERLAPS</literal>,
+    it determines which rows have the same key.  Otherwise, the table must
+    have exactly one unique constraint with <literal>WITHOUT
+    OVERLAPS</literal>, and that is used.  Violations of any other constraint
+    are errors.  Rows with a null value in a key column don't overlap
+    anything.  <literal>REPLACE</literal> and <literal>FILL</literal> are not
+    supported if the application-time column is a generated column.
+   </para>
+
+   <para>
+    Both <literal>REPLACE</literal> and <literal>FILL</literal> evaluate the
+    values to be inserted, and fire <literal>BEFORE INSERT</literal> row-level
+    triggers, once for each row proposed for insertion.  <literal>AFTER
+    INSERT</literal> row-level triggers fire for each row actually inserted.
+    See <xref linkend="trigger-definition"/> for more about triggers.  The
+    command is not supported on tables that have an <literal>INSERT</literal>
+    rule or, in the case of <literal>REPLACE</literal>, a
+    <literal>DELETE</literal> rule.
+   </para>
+
+   <para>
+    <literal>REPLACE</literal> and <literal>FILL</literal> decide what to do
+    based on the rows that are visible to the command.  If they encounter an
+    overlapping row that is not, or if a row to be replaced has been
+    concurrently updated or deleted, they fail with a serialization error at
+    any isolation level, and the transaction should be retried.  A row that
+    another transaction is still inserting makes them wait first.
+   </para>
+
+   <note>
+    <para>
+     In the Read Committed and Repeatable Read isolation levels, a concurrent
+     <command>DELETE</command> or <command>UPDATE</command> with <literal>FOR
+     PORTION OF</literal> doesn't notice rows that <literal>FILL</literal>
+     has just inserted next to the ones it modifies.  So the combined result
+     of the two commands can be one that neither order of execution would
+     have produced.  Use the Serializable isolation level for all
+     transactions involved if this matters.
+    </para>
+   </note>
+  </refsect2>
  </refsect1>
 
  <refsect1>
@@ -651,7 +755,12 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
 INSERT <replaceable>oid</replaceable> <replaceable class="parameter">count</replaceable>
 </screen>
    The <replaceable class="parameter">count</replaceable> is the number of
-   rows inserted, updated, or selected for return.  <replaceable>oid</replaceable> is always 0 (it
+   rows inserted, updated, or selected for return.
+   With <literal>ON OVERLAP REPLACE</literal>, neither the deleted rows nor
+   <glossterm linkend="glossary-temporal-leftovers">temporal
+   leftovers</glossterm> are included.  With <literal>ON OVERLAP
+   FILL</literal>, each inserted part counts as a row.
+   <replaceable>oid</replaceable> is always 0 (it
    used to be the <acronym>OID</acronym> assigned to the inserted row if
    <replaceable>count</replaceable> was exactly one and the target table was
    declared <literal>WITH OIDS</literal> and 0 otherwise, but creating a table
@@ -663,6 +772,8 @@ INSERT <replaceable>oid</replaceable> <replaceable class="parameter">count</repl
    clause, the result will be similar to that of a <command>SELECT</command>
    statement containing the columns and values defined in the
    <literal>RETURNING</literal> list, computed over the row(s) affected by the command.
+   These are the same rows that <replaceable class="parameter">count</replaceable>
+   includes.
   </para>
  </refsect1>
 
@@ -881,6 +992,24 @@ INSERT INTO distributors (did, dname) VALUES (13, 'Advanced Systems')
 INSERT INTO distributors (did, dname) VALUES (10, 'Conrad International')
     ON CONFLICT (did) WHERE is_active DO NOTHING;
 </programlisting></para>
+  <para>
+   Insert a price for a period, replacing whatever prices are recorded for
+   that period so far, but keeping those before and after it.  This assumes
+   that the table has a primary key <literal>(product_no, valid_at WITHOUT
+   OVERLAPS)</literal>:
+<programlisting>
+INSERT INTO products (product_no, price, valid_at)
+    VALUES (5, 12.00, '[2023-09-01,2025-03-01)')
+    ON OVERLAP REPLACE;
+</programlisting>
+   Insert the price only for those parts of the period that have none yet:
+<programlisting>
+INSERT INTO products (product_no, price, valid_at)
+    VALUES (5, 12.00, '[2023-09-01,2025-03-01)')
+    ON OVERLAP FILL
+    RETURNING *;
+</programlisting>
+  </para>
  </refsect1>
 
  <refsect1>
@@ -891,7 +1020,8 @@ INSERT INTO distributors (did, dname) VALUES (10, 'Conrad International')
    the <literal>RETURNING</literal> clause is a
    <productname>PostgreSQL</productname> extension, as is the ability
    to use <literal>WITH</literal> with <command>INSERT</command>, and the ability to
-   specify an alternative action with <literal>ON CONFLICT</literal>.
+   specify an alternative action with <literal>ON CONFLICT</literal> or
+   <literal>ON OVERLAP</literal>.
    Also, the case in
    which a column name list is omitted, but not all the columns are
    filled from the <literal>VALUES</literal> clause or <replaceable>query</replaceable>,

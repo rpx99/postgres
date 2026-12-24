@@ -394,6 +394,50 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	}
 
 	/*
+	 * INSERT ... ON OVERLAP REPLACE deletes the existing rows in the way.
+	 * Enforce the USING clauses of the DELETE policies using WCOs, so that we
+	 * raise an error if such a row cannot be deleted.  As above, include the
+	 * SELECT policies if SELECT rights are required.  Any leftovers are
+	 * checked like the new row.  The WCO kind is the one that MERGE uses for
+	 * the same purpose.
+	 */
+	if (commandType == CMD_INSERT && rt_index == root->resultRelation &&
+		root->onConflict &&
+		root->onConflict->action == ONCONFLICT_OVERLAP_REPLACE)
+	{
+		List	   *delete_permissive_policies;
+		List	   *delete_restrictive_policies;
+
+		get_policies_for_relation(rel, CMD_DELETE, user_id,
+								  &delete_permissive_policies,
+								  &delete_restrictive_policies);
+		add_with_check_options(rel, rt_index,
+							   WCO_RLS_MERGE_DELETE_CHECK,
+							   delete_permissive_policies,
+							   delete_restrictive_policies,
+							   withCheckOptions,
+							   hasSubLinks,
+							   true);
+
+		if (perminfo->requiredPerms & ACL_SELECT)
+		{
+			List	   *select_permissive_policies;
+			List	   *select_restrictive_policies;
+
+			get_policies_for_relation(rel, CMD_SELECT, user_id,
+									  &select_permissive_policies,
+									  &select_restrictive_policies);
+			add_with_check_options(rel, rt_index,
+								   WCO_RLS_MERGE_DELETE_CHECK,
+								   select_permissive_policies,
+								   select_restrictive_policies,
+								   withCheckOptions,
+								   hasSubLinks,
+								   true);
+		}
+	}
+
+	/*
 	 * UPDATE/DELETE FOR PORTION OF may insert leftover rows to preserve the
 	 * portions of the old row not covered by the target range.  Those hidden
 	 * inserts go through ExecInsert(), so they need the same INSERT RLS WITH

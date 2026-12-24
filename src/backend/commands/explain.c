@@ -4859,7 +4859,14 @@ show_modifytable_info(ModifyTableState *mtstate, List *ancestors,
 		idxNames = lappend(idxNames, indexname);
 	}
 
-	if (node->onConflictAction != ONCONFLICT_NONE)
+	if (IsOnOverlapAction(node->onConflictAction))
+	{
+		ExplainPropertyText("Overlap Resolution",
+							node->onConflictAction == ONCONFLICT_OVERLAP_REPLACE ?
+							"REPLACE" : "FILL", es);
+		ExplainPropertyList("Overlap Arbiter Indexes", idxNames, es);
+	}
+	else if (node->onConflictAction != ONCONFLICT_NONE)
 	{
 		const char *resolution = NULL;
 

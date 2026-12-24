@@ -26,6 +26,7 @@
 #include "access/transam.h"
 #include "access/xlog.h"
 #include "catalog/catalog.h"
+#include "catalog/dependency.h"
 #include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/pg_am.h"
@@ -780,6 +781,81 @@ find_relation_notnullatts(PlannerInfo *root, Oid relid)
 }
 
 /*
+ * find_overlap_constraint -
+ *	  Find the WITHOUT OVERLAPS constraint that INSERT ... ON OVERLAP refers to.
+ *
+ * This is the primary key, if it is one.  Otherwise there must be exactly one
+ * UNIQUE constraint WITHOUT OVERLAPS.
+ */
+static Oid
+find_overlap_constraint(Relation relation, List *indexRelList,
+						OnConflictAction action)
+{
+	Oid			result = InvalidOid;
+	Relation	resultIndex = NULL;
+	bool		ambiguous = false;
+
+	foreach_ptr(RelationData, idxRel, indexRelList)
+	{
+		Form_pg_index idxForm = idxRel->rd_index;
+		Oid			constraint;
+
+		/* Only WITHOUT OVERLAPS makes an index both unique and exclusion */
+		if (!idxForm->indisexclusion || !idxForm->indisunique)
+			continue;
+
+		/* Ignore the transient indexes of REINDEX CONCURRENTLY */
+		constraint = get_index_constraint(idxForm->indexrelid);
+		if (!OidIsValid(constraint))
+			continue;
+
+		if (idxForm->indisprimary)
+		{
+			result = constraint;
+			resultIndex = idxRel;
+			ambiguous = false;
+			break;
+		}
+		if (OidIsValid(result))
+			ambiguous = true;
+		result = constraint;
+		resultIndex = idxRel;
+	}
+
+	if (!OidIsValid(result))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+				 errmsg("ON OVERLAP requires a PRIMARY KEY or UNIQUE constraint WITHOUT OVERLAPS on relation \"%s\"",
+						RelationGetRelationName(relation))));
+	if (ambiguous)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+				 errmsg("ON OVERLAP is ambiguous for relation \"%s\"",
+						RelationGetRelationName(relation)),
+				 errdetail("The table has several UNIQUE constraints WITHOUT OVERLAPS, but none of them is the primary key.")));
+
+	/*
+	 * REPLACE and FILL have to write the range column, which is not possible
+	 * if it is generated.
+	 */
+	if (action != ONCONFLICT_OVERLAP_ERROR)
+	{
+		int			natts = resultIndex->rd_index->indnkeyatts;
+		AttrNumber	attno = resultIndex->rd_index->indkey.values[natts - 1];
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(relation),
+											  attno - 1);
+
+		if (att->attgenerated)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot use generated column \"%s\" in ON OVERLAP",
+							NameStr(att->attname))));
+	}
+
+	return result;
+}
+
+/*
  * infer_arbiter_indexes -
  *	  Determine the unique indexes used to arbitrate speculative insertion.
  *
@@ -817,6 +893,7 @@ infer_arbiter_indexes(PlannerInfo *root)
 	Relation	relation,
 				indexRelFromConstraint = NULL;
 	Oid			indexOidFromConstraint = InvalidOid;
+	Oid			constraint = onconflict->constraint;
 	List	   *indexList;
 	List	   *indexRelList = NIL;
 
@@ -835,7 +912,8 @@ infer_arbiter_indexes(PlannerInfo *root)
 	 * have caught that already).
 	 */
 	if (onconflict->arbiterElems == NIL &&
-		onconflict->constraint == InvalidOid)
+		onconflict->constraint == InvalidOid &&
+		!IsOnOverlapAction(onconflict->action))
 		return NIL;
 
 	/*
@@ -898,18 +976,23 @@ infer_arbiter_indexes(PlannerInfo *root)
 		indexRelList = lappend(indexRelList, idxRel);
 	}
 
+	/* ON OVERLAP implies the table's WITHOUT OVERLAPS constraint. */
+	if (IsOnOverlapAction(onconflict->action))
+		constraint = find_overlap_constraint(relation, indexRelList,
+											 onconflict->action);
+
 	/*
 	 * If a constraint was named in the command, look up its index.  We don't
 	 * return it immediately because we need some additional sanity checks,
 	 * and also because we need to include other indexes as arbiters to
 	 * account for REINDEX CONCURRENTLY processing it.
 	 */
-	if (onconflict->constraint != InvalidOid)
+	if (constraint != InvalidOid)
 	{
 		/* we cannot also have an explicit list of elements, per grammar */
 		Assert(onconflict->arbiterElems == NIL);
 
-		indexOidFromConstraint = get_constraint_index(onconflict->constraint);
+		indexOidFromConstraint = get_constraint_index(constraint);
 		if (indexOidFromConstraint == InvalidOid)
 			ereport(ERROR,
 					(errcode(ERRCODE_WRONG_OBJECT_TYPE),

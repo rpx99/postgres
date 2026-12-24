@@ -54,9 +54,12 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/sysattr.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
+#include "catalog/pg_index.h"
+#include "catalog/pg_type.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
 #include "executor/executor.h"
@@ -72,11 +75,14 @@
 #include "storage/lmgr.h"
 #include "utils/builtins.h"
 #include "utils/datum.h"
+#include "utils/fmgroids.h"
 #include "utils/hsearch.h"
 #include "utils/injection_point.h"
+#include "utils/lsyscache.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
+#include "utils/syscache.h"
 
 
 typedef struct MTTargetRelLookup
@@ -105,9 +111,17 @@ typedef struct ModifyTableContext
 
 	/*
 	 * True while ExecInsert() is inserting a temporal leftover on behalf of
-	 * UPDATE/DELETE ... FOR PORTION OF, as opposed to a new row.
+	 * UPDATE/DELETE ... FOR PORTION OF or INSERT ... ON OVERLAP REPLACE, as
+	 * opposed to a new row.
 	 */
 	bool		insertingLeftover;
+
+	/*
+	 * True while ExecInsert() is inserting a piece of a row on behalf of
+	 * INSERT ... ON OVERLAP FILL.  Such a piece has already been routed, and
+	 * the BEFORE ROW triggers have seen the whole row.
+	 */
+	bool		insertingPiece;
 
 	/*
 	 * Information about the changes that were made concurrently to a tuple
@@ -137,6 +151,17 @@ typedef struct ChangedRowKey
 	Oid			relid;
 	ItemPointerData tid;
 } ChangedRowKey;
+
+/*
+ * A row that INSERT ... ON OVERLAP REPLACE has deleted, and the parts of its
+ * range that no new row has covered so far.
+ */
+typedef struct ReplacedRow
+{
+	ChangedRowKey key;			/* hash key; must be first */
+	ResultRelInfo *relinfo;
+	List	   *remaining;		/* list of range Datums */
+} ReplacedRow;
 
 /*
  * Context struct containing output data specific to UPDATE operations.
@@ -192,9 +217,42 @@ static void ExecEvalForPortionOfTarget(ModifyTableState *mtstate);
 static void ExecForPortionOfLeftovers(ModifyTableContext *context,
 									  ResultRelInfo *resultRelInfo,
 									  ItemPointer tupleid);
+static List *ExecRangeWithoutPortion(ModifyTableState *mtstate,
+									 FmgrInfo *withoutPortion,
+									 Datum range, Datum portion);
+static void ExecInsertLeftover(ModifyTableContext *context,
+							   ResultRelInfo *resultRelInfo,
+							   TupleTableSlot *oldtupleSlot, Datum leftover);
+static void ExecInitOnOverlap(ModifyTableState *mtstate, EState *estate);
+static void ExecReplaceOverlaps(ModifyTableContext *context,
+								ResultRelInfo *resultRelInfo,
+								TupleTableSlot *slot);
+static void ExecInsertReplaceLeftovers(ModifyTableContext *context);
+static bool ExecPrepareFill(ModifyTableContext *context,
+							ResultRelInfo *resultRelInfo,
+							TupleTableSlot *slot);
+static TupleTableSlot *ExecInsertNextPiece(ModifyTableContext *context,
+										   bool canSetTag);
+static void ExecCheckNoOverlaps(ModifyTableContext *context,
+								ResultRelInfo *resultRelInfo,
+								TupleTableSlot *slot);
+pg_noreturn static void ExecOverlapConflict(ModifyTableContext *context,
+											ResultRelInfo *resultRelInfo,
+											TupleTableSlot *slot,
+											TupleTableSlot *existing);
 static void ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
 										   ResultRelInfo *resultRelInfo,
 										   ItemPointer tupleid);
+static TupleTableSlot *ExecDelete(ModifyTableContext *context,
+								  ResultRelInfo *resultRelInfo,
+								  ItemPointer tupleid,
+								  HeapTuple oldtuple,
+								  bool processReturning,
+								  bool changingPart,
+								  bool canSetTag,
+								  TM_Result *tmresult,
+								  bool *tupleDeleted,
+								  TupleTableSlot **epqreturnslot);
 static TupleTableSlot *ExecPrepareTupleRouting(ModifyTableState *mtstate,
 											   EState *estate,
 											   PartitionTupleRouting *proute,
@@ -923,11 +981,15 @@ ExecInsert(ModifyTableContext *context,
 	PartitionTupleRouting *proute = mtstate->mt_partition_tuple_routing;
 	MemoryContext oldContext;
 
+	/* Temporal leftovers don't overlap anything, they are ordinary inserts */
+	if (context->insertingLeftover)
+		onconflict = ONCONFLICT_NONE;
+
 	/*
 	 * If the input result relation is a partitioned table, find the leaf
 	 * partition to insert the tuple into.
 	 */
-	if (proute)
+	if (proute && !context->insertingPiece)
 	{
 		ResultRelInfo *partRelInfo;
 
@@ -948,7 +1010,7 @@ ExecInsert(ModifyTableContext *context,
 	 */
 	if (resultRelationDesc->rd_rel->relhasindex &&
 		resultRelInfo->ri_IndexRelationDescs == NULL)
-		ExecOpenIndices(resultRelInfo, onconflict != ONCONFLICT_NONE);
+		ExecOpenIndices(resultRelInfo, node->onConflictAction != ONCONFLICT_NONE);
 
 	/*
 	 * BEFORE ROW INSERT Triggers.
@@ -958,9 +1020,13 @@ ExecInsert(ModifyTableContext *context,
 	 * violations before firing these triggers, because they can change the
 	 * values to insert.  Also, they can run arbitrary user-defined code with
 	 * side-effects that we can't cancel by just not inserting the tuple.
+	 *
+	 * For the same reasons, INSERT ... ON OVERLAP FILL fires them once for
+	 * the proposed row, before breaking it into pieces.
 	 */
 	if (resultRelInfo->ri_TrigDesc &&
-		resultRelInfo->ri_TrigDesc->trig_insert_before_row)
+		resultRelInfo->ri_TrigDesc->trig_insert_before_row &&
+		!context->insertingPiece)
 	{
 		/* Flush any pending inserts, so rows are visible to the triggers */
 		if (estate->es_insert_pending_result_relations != NIL)
@@ -975,6 +1041,9 @@ ExecInsert(ModifyTableContext *context,
 			if (context->insertingLeftover)
 				ereport(ERROR,
 						(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
+						 mtstate->mt_onOverlap ?
+						 errmsg("BEFORE INSERT trigger on relation \"%s\" suppressed a temporal leftover of ON OVERLAP REPLACE",
+								RelationGetRelationName(resultRelationDesc)) :
 						 errmsg("BEFORE INSERT trigger on relation \"%s\" suppressed a temporal leftover of FOR PORTION OF",
 								RelationGetRelationName(resultRelationDesc)),
 						 errdetail("Without this row, data outside the targeted portion would be lost.")));
@@ -1131,6 +1200,18 @@ ExecInsert(ModifyTableContext *context,
 									   CMD_INSERT);
 
 		/*
+		 * If this is INSERT ... ON OVERLAP FILL, find out which parts of the
+		 * new row's range are free.  Unless it's all of it, we insert each
+		 * part as a row of its own.  ExecModifyTable will come back for the
+		 * second and later ones.  Everything below applies to each of these
+		 * rows, not to the proposed one.
+		 */
+		if (onconflict == ONCONFLICT_OVERLAP_FILL &&
+			!context->insertingPiece &&
+			ExecPrepareFill(context, resultRelInfo, slot))
+			return ExecInsertNextPiece(context, canSetTag);
+
+		/*
 		 * Check any RLS WITH CHECK policies.
 		 *
 		 * Normally we should check INSERT policies. But if the insert is the
@@ -1182,7 +1263,7 @@ ExecInsert(ModifyTableContext *context,
 			uint32		specToken;
 			ItemPointerData conflictTid;
 			ItemPointerData invalidItemPtr;
-			bool		specConflict;
+			bool		specConflict = false;
 			List	   *arbiterIndexes;
 
 			ItemPointerSetInvalid(&invalidItemPtr);
@@ -1203,10 +1284,24 @@ ExecInsert(ModifyTableContext *context,
 			 */
 	vlock:
 			CHECK_FOR_INTERRUPTS();
-			specConflict = false;
-			if (!ExecCheckIndexConstraints(resultRelInfo, slot, estate,
-										   &conflictTid, &invalidItemPtr,
-										   arbiterIndexes))
+			if (onconflict == ONCONFLICT_OVERLAP_REPLACE)
+			{
+				/* Get the existing rows out of the way, or fail */
+				ExecReplaceOverlaps(context, resultRelInfo, slot);
+			}
+			else if (onconflict == ONCONFLICT_OVERLAP_FILL)
+			{
+				/*
+				 * We already know that the range is free.  If that turned out
+				 * to be wrong, somebody else was faster, so fail unless they
+				 * aborted in the meantime.
+				 */
+				if (specConflict)
+					ExecCheckNoOverlaps(context, resultRelInfo, slot);
+			}
+			else if (!ExecCheckIndexConstraints(resultRelInfo, slot, estate,
+												&conflictTid, &invalidItemPtr,
+												arbiterIndexes))
 			{
 				/* committed conflict tuple found */
 				if (onconflict == ONCONFLICT_UPDATE)
@@ -1277,6 +1372,7 @@ ExecInsert(ModifyTableContext *context,
 			 * waiting for the whole transaction to complete.
 			 */
 			INJECTION_POINT("exec-insert-before-insert-speculative", NULL);
+			specConflict = false;
 			specToken = SpeculativeInsertionLockAcquire(GetCurrentTransactionId());
 
 			/* insert the tuple, with the speculative token */
@@ -1345,7 +1441,8 @@ ExecInsert(ModifyTableContext *context,
 	 * Pass the original unconverted tuple in 'tcs_original_insert_tuple', if
 	 * any, to allow the ExecAR* functions to save some work.
 	 */
-	insert_capture = context->insertingLeftover ?
+	insert_capture =
+		(context->insertingLeftover && mtstate->mt_forPortionOfTarget) ?
 		mtstate->mt_forPortionOfTarget->fpt_transition_capture :
 		mtstate->mt_transition_capture;
 	if (insert_capture)
@@ -1510,6 +1607,234 @@ ExecEvalForPortionOfTarget(ModifyTableState *mtstate)
 }
 
 /* ----------------------------------------------------------------
+ *		ExecForPortionOfLeftovers
+ *
+ *		Insert tuples for the untouched portion of a row in a FOR
+ *		PORTION OF UPDATE/DELETE
+ *
+ *		The INSERT triggers for these rows belong to the same command as the
+ *		UPDATE or DELETE itself.  So statement-level triggers are fired only
+ *		once and, as for any other command, on the table named in it.  AFTER
+ *		triggers run when the command is done.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecForPortionOfLeftovers(ModifyTableContext *context,
+						  ResultRelInfo *resultRelInfo,
+						  ItemPointer tupleid)
+{
+	ModifyTableState *mtstate = context->mtstate;
+	ModifyTable *node = (ModifyTable *) mtstate->ps.plan;
+	ForPortionOfExpr *forPortionOf = (ForPortionOfExpr *) node->forPortionOf;
+	ForPortionOfTarget *target = mtstate->mt_forPortionOfTarget;
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	TupleTableSlot *oldtupleSlot = fpoState->fp_Existing;
+	List	   *leftovers;
+
+	/* Remember the row for ExecForPortionOfCheckAmbiguous. */
+	if (target->fpt_updatedRows)
+	{
+		ChangedRowKey key;
+
+		InitChangedRowKey(&key, resultRelInfo, tupleid);
+		hash_search(target->fpt_updatedRows, &key, HASH_ENTER, NULL);
+	}
+
+	/*
+	 * Get the old pre-UPDATE/DELETE tuple. We will use its range to compute
+	 * untouched parts of history, and if necessary we will insert copies with
+	 * truncated start/end times.
+	 *
+	 * ExecUpdate/ExecDelete have already updated or deleted the tuple, and
+	 * they (or the BEFORE ROW trigger code) raise a serialization failure if
+	 * it was concurrently modified, even in READ COMMITTED mode. So the tuple
+	 * is the version our snapshot saw, and no other transaction can have
+	 * split it into leftovers that we would overlook.
+	 */
+	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc, tupleid, SnapshotAny, oldtupleSlot))
+		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
+
+	slot_getallattrs(oldtupleSlot);
+
+	/* Get the old range of the record being updated/deleted. */
+	if (oldtupleSlot->tts_isnull[fpoState->fp_rangeAttno - 1])
+		elog(ERROR, "found a NULL range in a temporal table");
+
+	/* Get the ranges to the left/right of the targeted range. */
+	leftovers =
+		ExecRangeWithoutPortion(mtstate, &target->fpt_withoutPortion,
+								oldtupleSlot->tts_values[fpoState->fp_rangeAttno - 1],
+								target->fpt_range);
+
+	foreach_ptr(void, ptr, leftovers)
+	{
+		Datum		leftover = PointerGetDatum(ptr);
+
+		/*
+		 * Does the new Datum violate domain checks? Row-level CHECK
+		 * constraints are validated by ExecInsert, so we don't need to do
+		 * anything here for those.
+		 */
+		if (forPortionOf->isDomain)
+			domain_check(leftover, false, forPortionOf->rangeVar->vartype, NULL, NULL);
+
+		/* The first time we get here, fire BEFORE STATEMENT triggers. */
+		if (!target->fpt_haveLeftovers)
+		{
+			ExecBSInsertTriggers(context->estate, mtstate->rootResultRelInfo);
+			target->fpt_haveLeftovers = true;
+		}
+
+		ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
+	}
+
+	list_free_deep(leftovers);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecRangeWithoutPortion
+ *
+ *		Compute what remains of a range (or multirange) without the given
+ *		portion, as a list of palloc'd Datums.
+ *
+ *		We call a SETOF support function and return as many values as it gives
+ *		us.  Although rangetypes have 0/1/2 leftovers, multiranges have 0/1,
+ *		and other types may have more.
+ * ----------------------------------------------------------------
+ */
+static List *
+ExecRangeWithoutPortion(ModifyTableState *mtstate, FmgrInfo *withoutPortion,
+						Datum range, Datum portion)
+{
+	List	   *result = NIL;
+	PgStat_FunctionCallUsage fcusage;
+	ReturnSetInfo rsi;
+
+	LOCAL_FCINFO(fcinfo, 2);
+
+	rsi.type = T_ReturnSetInfo;
+	rsi.econtext = mtstate->ps.ps_ExprContext;
+	rsi.expectedDesc = NULL;
+	rsi.allowedModes = (int) (SFRM_ValuePerCall);
+	rsi.returnMode = SFRM_ValuePerCall;
+	/* isDone is filled below */
+	rsi.setResult = NULL;
+	rsi.setDesc = NULL;
+
+	InitFunctionCallInfoData(*fcinfo, withoutPortion, 2,
+							 InvalidOid, NULL, (Node *) &rsi);
+	fcinfo->args[0].value = range;
+	fcinfo->args[0].isnull = false;
+	fcinfo->args[1].value = portion;
+	fcinfo->args[1].isnull = false;
+
+	while (true)
+	{
+		Datum		remainder;
+
+		/* Call the function one time */
+		pgstat_init_function_usage(fcinfo, &fcusage);
+
+		fcinfo->isnull = false;
+		rsi.isDone = ExprSingleResult;
+		remainder = FunctionCallInvoke(fcinfo);
+
+		pgstat_end_function_usage(&fcusage,
+								  rsi.isDone != ExprMultipleResult);
+
+		if (rsi.returnMode != SFRM_ValuePerCall)
+			elog(ERROR, "without_portion function violated function call protocol");
+
+		/* Are we done? */
+		if (rsi.isDone == ExprEndResult)
+			break;
+
+		if (fcinfo->isnull)
+			elog(ERROR, "got a null from without_portion function");
+
+		/* Ranges and multiranges are varlenas */
+		result = lappend(result,
+						 DatumGetPointer(datumCopy(remainder, false, -1)));
+	}
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecInsertLeftover
+ *
+ *		Insert a copy of an updated or deleted row, with the given range.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecInsertLeftover(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+				   TupleTableSlot *oldtupleSlot, Datum leftover)
+{
+	ModifyTableState *mtstate = context->mtstate;
+	ResultRelInfo *rootRelInfo = mtstate->rootResultRelInfo;
+	TupleTableSlot *leftoverSlot = resultRelInfo->ri_forPortionOf->fp_Leftover;
+	ResultRelInfo *insertRelInfo;
+	AttrNumber	leftoverAttno;
+	TupleConversionMap *map = NULL;
+
+	/*
+	 * For partitioned tables, we must read leftovers with the tuple
+	 * descriptor of the child table, but insert into the root table to enable
+	 * tuple routing. So leftoverSlot is configured with the root's tuple
+	 * descriptor. But for traditional table inheritance, we don't need tuple
+	 * routing and just insert directly into the child table to preserve
+	 * child-specific columns. In that case, leftoverSlot uses the child's
+	 * (resultRelInfo) tuple descriptor.
+	 */
+	if (rootRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+	{
+		map = ExecGetChildToRootMap(resultRelInfo);
+		insertRelInfo = rootRelInfo;
+	}
+	else
+		insertRelInfo = resultRelInfo;
+	leftoverAttno = insertRelInfo->ri_forPortionOf->fp_rangeAttno;
+
+	/*
+	 * Make a copy of the old row, and overwrite the range column.  Only
+	 * partitioned targets need conversion to the root table's format, because
+	 * they reinsert through the root relation for tuple routing.
+	 *
+	 * We have to do this for each leftover, because ExecInsert might pass
+	 * leftoverSlot to BEFORE ROW INSERT triggers, which can modify the slot
+	 * contents.
+	 */
+	slot_getallattrs(oldtupleSlot);
+	if (map != NULL)
+		execute_attr_map_slot(map->attrMap, oldtupleSlot, leftoverSlot);
+	else
+	{
+		int			natts = oldtupleSlot->tts_tupleDescriptor->natts;
+
+		Assert(leftoverSlot->tts_tupleDescriptor->natts == natts);
+		ExecClearTuple(leftoverSlot);
+		memcpy(leftoverSlot->tts_values, oldtupleSlot->tts_values,
+			   natts * sizeof(Datum));
+		memcpy(leftoverSlot->tts_isnull, oldtupleSlot->tts_isnull,
+			   natts * sizeof(bool));
+		ExecStoreVirtualTuple(leftoverSlot);
+	}
+	leftoverSlot->tts_values[leftoverAttno - 1] = leftover;
+	leftoverSlot->tts_isnull[leftoverAttno - 1] = false;
+
+	/*
+	 * The standard says that inserting leftovers skips insert permission
+	 * checks.
+	 *
+	 * We have to make sure that the inserts don't add to the ROW_COUNT
+	 * diagnostic or the command tag, so we pass false for canSetTag.
+	 */
+	context->insertingLeftover = true;
+	ExecInsert(context, insertRelInfo, leftoverSlot, false, NULL, NULL);
+	context->insertingLeftover = false;
+}
+
+/* ----------------------------------------------------------------
  *		ExecForPortionOfCheckAmbiguous
  *
  *		UPDATE ... FOR PORTION OF found that the current command has already
@@ -1549,190 +1874,412 @@ ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
 }
 
 /* ----------------------------------------------------------------
- *		ExecForPortionOfLeftovers
+ *		ExecReplaceOverlaps
  *
- *		Insert tuples for the untouched portion of a row in a FOR
- *		PORTION OF UPDATE/DELETE
+ *		For INSERT ... ON OVERLAP REPLACE, make room for the row in the slot
+ *		by deleting the rows that it overlaps.
  *
- *		The INSERT triggers for these rows belong to the same command as the
- *		UPDATE or DELETE itself.  So statement-level triggers are fired only
- *		once and, as for any other command, on the table named in it.  AFTER
- *		triggers run when the command is done.
+ *		We insert what is left of them at the end of the command, because
+ *		another source row may want to replace a part of that too, and we
+ *		could not delete a row inserted by the same command.
+ *
+ *		This can be called again for the same row, if somebody else inserted
+ *		an overlapping row in the meantime.
  * ----------------------------------------------------------------
  */
 static void
-ExecForPortionOfLeftovers(ModifyTableContext *context,
-						  ResultRelInfo *resultRelInfo,
-						  ItemPointer tupleid)
+ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+					TupleTableSlot *slot)
 {
 	ModifyTableState *mtstate = context->mtstate;
-	ModifyTable *node = (ModifyTable *) mtstate->ps.plan;
-	ForPortionOfExpr *forPortionOf = (ForPortionOfExpr *) node->forPortionOf;
-	ForPortionOfTarget *target = mtstate->mt_forPortionOfTarget;
-	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
-	TupleTableSlot *oldtupleSlot = fpoState->fp_Existing;
-	TupleTableSlot *leftoverSlot = fpoState->fp_Leftover;
-	ResultRelInfo *rootRelInfo = mtstate->rootResultRelInfo;
-	ResultRelInfo *insertRelInfo;
-	AttrNumber	leftoverAttno;
-	TupleConversionMap *map = NULL;
-	Datum		oldRange;
-	PgStat_FunctionCallUsage fcusage;
-	ReturnSetInfo rsi;
+	EState	   *estate = context->estate;
+	OnOverlapState *overlap = mtstate->mt_onOverlap;
+	ForPortionOfState *fpoState;
+	TupleTableSlot *existing;
+	Datum		newRange;
+	bool		isnull;
+	List	   *tids;
 
-	LOCAL_FCINFO(fcinfo, 2);
+	/*
+	 * Apart from providing slots, this makes ExecDelete() and the trigger
+	 * code raise a serialization failure if a row was concurrently modified,
+	 * for the same reasons as in FOR PORTION OF.
+	 */
+	if (!resultRelInfo->ri_forPortionOf)
+		ExecInitForPortionOf(mtstate, estate, resultRelInfo);
+	fpoState = resultRelInfo->ri_forPortionOf;
+	existing = fpoState->fp_Existing;
 
-	/* Remember the row for ExecForPortionOfCheckAmbiguous. */
-	if (target->fpt_updatedRows)
+	/* A null range doesn't overlap anything */
+	newRange = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
+	if (isnull)
+		return;
+
+	/*
+	 * Look at the rows that were there when the command started.  This
+	 * includes those we have deleted on behalf of another source row.
+	 */
+	tids = ExecFindOverlaps(resultRelInfo, slot, estate, estate->es_snapshot);
+	foreach_ptr(ItemPointerData, tid, tids)
 	{
 		ChangedRowKey key;
+		ReplacedRow *row;
+		MemoryContext oldcxt;
+		List	   *remaining = NIL;
 
-		InitChangedRowKey(&key, resultRelInfo, tupleid);
-		hash_search(target->fpt_updatedRows, &key, HASH_ENTER, NULL);
-	}
+		InitChangedRowKey(&key, resultRelInfo, tid);
 
-	/*
-	 * Get the old pre-UPDATE/DELETE tuple. We will use its range to compute
-	 * untouched parts of history, and if necessary we will insert copies with
-	 * truncated start/end times.
-	 *
-	 * ExecUpdate/ExecDelete have already updated or deleted the tuple, and
-	 * they (or the BEFORE ROW trigger code) raise a serialization failure if
-	 * it was concurrently modified, even in READ COMMITTED mode. So the tuple
-	 * is the version our snapshot saw, and no other transaction can have
-	 * split it into leftovers that we would overlook.
-	 */
-	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc, tupleid, SnapshotAny, oldtupleSlot))
-		elog(ERROR, "failed to fetch tuple for FOR PORTION OF");
-
-	slot_getallattrs(oldtupleSlot);
-
-	/* Get the old range of the record being updated/deleted. */
-	if (oldtupleSlot->tts_isnull[fpoState->fp_rangeAttno - 1])
-		elog(ERROR, "found a NULL range in a temporal table");
-	oldRange = oldtupleSlot->tts_values[fpoState->fp_rangeAttno - 1];
-
-	/*
-	 * For partitioned tables, we must read leftovers with the tuple
-	 * descriptor of the child table, but insert into the root table to enable
-	 * tuple routing. So leftoverSlot is configured with the root's tuple
-	 * descriptor. But for traditional table inheritance, we don't need tuple
-	 * routing and just insert directly into the child table to preserve
-	 * child-specific columns. In that case, leftoverSlot uses the child's
-	 * (resultRelInfo) tuple descriptor.
-	 */
-	if (rootRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
-	{
-		map = ExecGetChildToRootMap(resultRelInfo);
-		insertRelInfo = rootRelInfo;
-	}
-	else
-		insertRelInfo = resultRelInfo;
-	leftoverAttno = insertRelInfo->ri_forPortionOf->fp_rangeAttno;
-
-	/*
-	 * Get the ranges to the left/right of the targeted range. We call a SETOF
-	 * support function and insert as many temporal leftovers as it gives us.
-	 * Although rangetypes have 0/1/2 leftovers, multiranges have 0/1, and
-	 * other types may have more.
-	 */
-	rsi.type = T_ReturnSetInfo;
-	rsi.econtext = mtstate->ps.ps_ExprContext;
-	rsi.expectedDesc = NULL;
-	rsi.allowedModes = (int) (SFRM_ValuePerCall);
-	rsi.returnMode = SFRM_ValuePerCall;
-	/* isDone is filled below */
-	rsi.setResult = NULL;
-	rsi.setDesc = NULL;
-
-	InitFunctionCallInfoData(*fcinfo, &target->fpt_withoutPortion, 2,
-							 InvalidOid, NULL, (Node *) &rsi);
-	fcinfo->args[0].value = oldRange;
-	fcinfo->args[0].isnull = false;
-	fcinfo->args[1].value = target->fpt_range;
-	fcinfo->args[1].isnull = false;
-
-	/*
-	 * Insert a leftover for each value returned by the without_portion helper
-	 * function
-	 */
-	while (true)
-	{
-		Datum		leftover;
-
-		/* Call the function one time */
-		pgstat_init_function_usage(fcinfo, &fcusage);
-
-		fcinfo->isnull = false;
-		rsi.isDone = ExprSingleResult;
-		leftover = FunctionCallInvoke(fcinfo);
-
-		pgstat_end_function_usage(&fcusage,
-								  rsi.isDone != ExprMultipleResult);
-
-		if (rsi.returnMode != SFRM_ValuePerCall)
-			elog(ERROR, "without_portion function violated function call protocol");
-
-		/* Are we done? */
-		if (rsi.isDone == ExprEndResult)
-			break;
-
-		if (fcinfo->isnull)
-			elog(ERROR, "got a null from without_portion function");
-
-		/*
-		 * Does the new Datum violate domain checks? Row-level CHECK
-		 * constraints are validated by ExecInsert, so we don't need to do
-		 * anything here for those.
-		 */
-		if (forPortionOf->isDomain)
-			domain_check(leftover, false, forPortionOf->rangeVar->vartype, NULL, NULL);
-
-		/* The first time we get here, fire BEFORE STATEMENT triggers. */
-		if (!target->fpt_haveLeftovers)
+		row = hash_search(overlap->oo_replacedHash, &key, HASH_FIND, NULL);
+		if (row == NULL)
 		{
-			ExecBSInsertTriggers(context->estate, rootRelInfo);
-			target->fpt_haveLeftovers = true;
+			Datum		oldRange;
+			bool		deleted;
+
+			if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+											   tid, SnapshotAny, existing))
+				elog(ERROR, "failed to fetch tuple for ON OVERLAP");
+
+			/* Are we allowed to delete it?  See ExecOnConflictUpdate() */
+			if (resultRelInfo->ri_WithCheckOptions != NIL)
+			{
+				ExecWithCheckOptions(WCO_RLS_MERGE_DELETE_CHECK, resultRelInfo,
+									 existing, estate);
+				ExecWithCheckOptions(WCO_VIEW_CONFLICT_CHECK, resultRelInfo,
+									 existing, estate);
+			}
+
+			ExecDelete(context, resultRelInfo, tid, NULL,
+					   false,	/* processReturning */
+					   false,	/* changingPart */
+					   false,	/* canSetTag */
+					   NULL, &deleted, NULL);
+
+			/*
+			 * If a trigger prevented that, the row is still in the way, and
+			 * we will notice below.
+			 */
+			if (!deleted)
+				continue;
+
+			row = hash_search(overlap->oo_replacedHash, &key, HASH_ENTER, NULL);
+			row->relinfo = resultRelInfo;
+
+			oldRange = slot_getattr(existing, fpoState->fp_rangeAttno, &isnull);
+			Assert(!isnull);
+
+			oldcxt = MemoryContextSwitchTo(overlap->oo_cxt);
+			row->remaining =
+				list_make1(DatumGetPointer(datumCopy(oldRange, false, -1)));
+			overlap->oo_replacedList = lappend(overlap->oo_replacedList, row);
+			MemoryContextSwitchTo(oldcxt);
 		}
 
-		/*
-		 * Make a copy of the pre-UPDATE row, and overwrite the range column.
-		 * Only partitioned targets need conversion to the root table's
-		 * format, because they reinsert through the root relation for tuple
-		 * routing.
-		 *
-		 * We have to do this for each leftover, because ExecInsert might pass
-		 * leftoverSlot to BEFORE ROW INSERT triggers, which can modify the
-		 * slot contents.
-		 */
-		if (map != NULL)
-			execute_attr_map_slot(map->attrMap, oldtupleSlot, leftoverSlot);
-		else
-		{
-			int			natts = oldtupleSlot->tts_tupleDescriptor->natts;
-
-			Assert(leftoverSlot->tts_tupleDescriptor->natts == natts);
-			ExecClearTuple(leftoverSlot);
-			memcpy(leftoverSlot->tts_values, oldtupleSlot->tts_values,
-				   natts * sizeof(Datum));
-			memcpy(leftoverSlot->tts_isnull, oldtupleSlot->tts_isnull,
-				   natts * sizeof(bool));
-			ExecStoreVirtualTuple(leftoverSlot);
-		}
-		leftoverSlot->tts_values[leftoverAttno - 1] = leftover;
-		leftoverSlot->tts_isnull[leftoverAttno - 1] = false;
-
-		/*
-		 * The standard says that inserting leftovers skips insert permission
-		 * checks.
-		 *
-		 * We have to make sure that the inserts don't add to the ROW_COUNT
-		 * diagnostic or the command tag, so we pass false for canSetTag.
-		 */
-		context->insertingLeftover = true;
-		ExecInsert(context, insertRelInfo, leftoverSlot, false, NULL, NULL);
-		context->insertingLeftover = false;
+		/* The new row takes its part of what we have left so far */
+		oldcxt = MemoryContextSwitchTo(overlap->oo_cxt);
+		foreach_ptr(void, part, row->remaining)
+			remaining = list_concat(remaining,
+									ExecRangeWithoutPortion(mtstate,
+															&overlap->oo_withoutPortion,
+															PointerGetDatum(part),
+															newRange));
+		list_free_deep(row->remaining);
+		row->remaining = remaining;
+		MemoryContextSwitchTo(oldcxt);
 	}
+	list_free_deep(tids);
+
+	/* Now nothing should be in the way any more */
+	ExecCheckNoOverlaps(context, resultRelInfo, slot);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecInsertReplaceLeftovers
+ *
+ *		At the end of INSERT ... ON OVERLAP REPLACE, insert what is left of
+ *		the deleted rows.
+ *
+ *		As for FOR PORTION OF, these rows fire INSERT triggers, but don't
+ *		appear in the row count or in RETURNING.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecInsertReplaceLeftovers(ModifyTableContext *context)
+{
+	OnOverlapState *overlap = context->mtstate->mt_onOverlap;
+
+	foreach_ptr(ReplacedRow, row, overlap->oo_replacedList)
+	{
+		ResultRelInfo *resultRelInfo = row->relinfo;
+		TupleTableSlot *existing = resultRelInfo->ri_forPortionOf->fp_Existing;
+
+		if (row->remaining == NIL)
+			continue;
+
+		CHECK_FOR_INTERRUPTS();
+
+		if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+										   &row->key.tid, SnapshotAny, existing))
+			elog(ERROR, "failed to fetch tuple for ON OVERLAP");
+
+		foreach_ptr(void, part, row->remaining)
+		{
+			Datum		leftover = PointerGetDatum(part);
+
+			ResetPerTupleExprContext(context->estate);
+
+			if (OidIsValid(overlap->oo_rangeDomain))
+				domain_check(leftover, false, overlap->oo_rangeDomain, NULL, NULL);
+
+			ExecInsertLeftover(context, resultRelInfo, existing, leftover);
+		}
+	}
+
+	overlap->oo_replacedList = NIL;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecPrepareFill
+ *
+ *		For INSERT ... ON OVERLAP FILL, find out which parts of the range of
+ *		the row in the slot are free.
+ *
+ *		Returns false if the row does not overlap anything, so that it can be
+ *		inserted as it is.  Otherwise ExecInsertNextPiece() will return one
+ *		row for each of the free parts.
+ * ----------------------------------------------------------------
+ */
+static bool
+ExecPrepareFill(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+				TupleTableSlot *slot)
+{
+	ModifyTableState *mtstate = context->mtstate;
+	EState	   *estate = context->estate;
+	Relation	relation = resultRelInfo->ri_RelationDesc;
+	OnOverlapState *overlap = mtstate->mt_onOverlap;
+	ForPortionOfState *fpoState;
+	TupleTableSlot *existing;
+	MemoryContext oldcxt;
+	Datum		range;
+	bool		isnull;
+	List	   *pieces;
+	List	   *tids;
+
+	Assert(overlap->oo_pieces == NIL);
+
+	if (!resultRelInfo->ri_forPortionOf)
+		ExecInitForPortionOf(mtstate, estate, resultRelInfo);
+	fpoState = resultRelInfo->ri_forPortionOf;
+	existing = fpoState->fp_Existing;
+
+	/*
+	 * SSI doesn't notice the reads of the dirty snapshot that we use below.
+	 * So read the same rows, and the gaps between them, with the query
+	 * snapshot too.  We don't need the result.
+	 */
+	if (IsolationIsSerializable())
+		list_free_deep(ExecFindOverlaps(resultRelInfo, slot, estate,
+										estate->es_snapshot));
+
+	tids = ExecFindOverlaps(resultRelInfo, slot, estate, NULL);
+	if (tids == NIL)
+		return false;
+
+	range = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
+	Assert(!isnull);
+
+	oldcxt = MemoryContextSwitchTo(overlap->oo_cxt);
+	pieces = list_make1(DatumGetPointer(datumCopy(range, false, -1)));
+
+	foreach_ptr(ItemPointerData, tid, tids)
+	{
+		List	   *remaining = NIL;
+		Datum		oldRange;
+
+		if (!table_tuple_fetch_row_version(relation, tid, SnapshotAny, existing))
+			elog(ERROR, "failed to fetch tuple for ON OVERLAP");
+
+		/*
+		 * We can only fit the new row to rows that we can see, or that we
+		 * have inserted ourselves.  If FILL has several source rows for the
+		 * same days, the first one wins.
+		 */
+		if (!TransactionIdIsCurrentTransactionId(DatumGetTransactionId(slot_getsysattr(existing,
+																					   MinTransactionIdAttributeNumber,
+																					   &isnull))) &&
+			!table_tuple_satisfies_snapshot(relation, existing,
+											estate->es_snapshot))
+			ExecOverlapConflict(context, resultRelInfo, slot, existing);
+
+		oldRange = slot_getattr(existing, fpoState->fp_rangeAttno, &isnull);
+		Assert(!isnull);
+
+		foreach_ptr(void, piece, pieces)
+			remaining = list_concat(remaining,
+									ExecRangeWithoutPortion(mtstate,
+															&overlap->oo_withoutPortion,
+															PointerGetDatum(piece),
+															oldRange));
+		list_free_deep(pieces);
+		pieces = remaining;
+	}
+	MemoryContextSwitchTo(oldcxt);
+	list_free_deep(tids);
+
+	overlap->oo_pieces = pieces;
+	overlap->oo_pieceRel = resultRelInfo;
+	overlap->oo_piecePlanSlot = context->planSlot;
+
+	/* Remember the row, since the slot might be reused */
+	if (pieces != NIL)
+	{
+		if (fpoState->fp_Proposed == NULL)
+		{
+			fpoState->fp_Proposed = table_slot_create(relation,
+													  &estate->es_tupleTable);
+			fpoState->fp_Piece = table_slot_create(relation,
+												   &estate->es_tupleTable);
+		}
+		ExecCopySlot(fpoState->fp_Proposed, slot);
+	}
+
+	return true;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecInsertNextPiece
+ *
+ *		Insert the next of the pieces found by ExecPrepareFill(), if any.
+ *
+ *		Returns RETURNING result if any, otherwise NULL.
+ * ----------------------------------------------------------------
+ */
+static TupleTableSlot *
+ExecInsertNextPiece(ModifyTableContext *context, bool canSetTag)
+{
+	OnOverlapState *overlap = context->mtstate->mt_onOverlap;
+	ResultRelInfo *resultRelInfo = overlap->oo_pieceRel;
+	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
+	TupleTableSlot *proposed = fpoState->fp_Proposed;
+	TupleTableSlot *pieceSlot = fpoState->fp_Piece;
+	TupleTableSlot *result;
+	int			natts = RelationGetDescr(resultRelInfo->ri_RelationDesc)->natts;
+	void	   *piece;
+
+	if (overlap->oo_pieces == NIL)
+		return NULL;
+
+	piece = linitial(overlap->oo_pieces);
+	overlap->oo_pieces = list_delete_first(overlap->oo_pieces);
+
+	if (OidIsValid(overlap->oo_rangeDomain))
+		domain_check(PointerGetDatum(piece), false, overlap->oo_rangeDomain,
+					 NULL, NULL);
+
+	slot_getallattrs(proposed);
+	ExecClearTuple(pieceSlot);
+	memcpy(pieceSlot->tts_values, proposed->tts_values, natts * sizeof(Datum));
+	memcpy(pieceSlot->tts_isnull, proposed->tts_isnull, natts * sizeof(bool));
+	pieceSlot->tts_values[fpoState->fp_rangeAttno - 1] = PointerGetDatum(piece);
+	ExecStoreVirtualTuple(pieceSlot);
+	ExecMaterializeSlot(pieceSlot);
+	pfree(piece);
+
+	context->planSlot = overlap->oo_piecePlanSlot;
+	context->insertingPiece = true;
+	result = ExecInsert(context, resultRelInfo, pieceSlot, canSetTag,
+						NULL, NULL);
+	context->insertingPiece = false;
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecCheckNoOverlaps
+ *
+ *		For INSERT ... ON OVERLAP, raise an error if any row is in the way of
+ *		the one in the slot.  If that depends on another transaction, wait
+ *		for it.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecCheckNoOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+					TupleTableSlot *slot)
+{
+	TupleTableSlot *existing = resultRelInfo->ri_forPortionOf->fp_Existing;
+	List	   *tids;
+
+	tids = ExecFindOverlaps(resultRelInfo, slot, context->estate, NULL);
+	if (tids == NIL)
+		return;
+
+	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+									   linitial(tids), SnapshotAny, existing))
+		elog(ERROR, "failed to fetch tuple for ON OVERLAP");
+
+	ExecOverlapConflict(context, resultRelInfo, slot, existing);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecOverlapConflict
+ *
+ *		Raise the right error for an existing row that INSERT ... ON OVERLAP
+ *		cannot deal with.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecOverlapConflict(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+					TupleTableSlot *slot, TupleTableSlot *existing)
+{
+	ModifyTable *node = (ModifyTable *) context->mtstate->ps.plan;
+	EState	   *estate = context->estate;
+	TransactionId xmin;
+	CommandId	cmin;
+	bool		isnull;
+
+	xmin = DatumGetTransactionId(slot_getsysattr(existing,
+												 MinTransactionIdAttributeNumber,
+												 &isnull));
+	Assert(!isnull);
+
+	if (TransactionIdIsCurrentTransactionId(xmin))
+	{
+		cmin = DatumGetCommandId(slot_getsysattr(existing,
+												 MinCommandIdAttributeNumber,
+												 &isnull));
+		Assert(!isnull);
+
+		/*
+		 * If this command has inserted it, the source rows overlap each
+		 * other.  The result would depend on their order, so don't guess.
+		 */
+		if (node->onConflictAction == ONCONFLICT_OVERLAP_REPLACE &&
+			cmin == estate->es_output_cid)
+			ereport(ERROR,
+					(errcode(ERRCODE_CARDINALITY_VIOLATION),
+			/* translator: %s is a SQL command name */
+					 errmsg("%s command cannot affect row a second time",
+							"INSERT ... ON OVERLAP REPLACE"),
+					 errhint("Ensure that no rows proposed for insertion within the same command overlap each other.")));
+	}
+	else if (!table_tuple_satisfies_snapshot(resultRelInfo->ri_RelationDesc,
+											 existing, estate->es_snapshot))
+	{
+		/*
+		 * Another transaction has inserted the row after we have taken our
+		 * snapshot.  Even in READ COMMITTED mode, we don't want to overwrite
+		 * or evade a change that the command couldn't know about.
+		 */
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent insert of an overlapping row")));
+	}
+
+	/*
+	 * Otherwise a trigger has inserted the row, or prevented us from deleting
+	 * it, so this is a plain constraint violation.
+	 */
+	ExecReportOverlap(resultRelInfo, slot, existing, estate);
+	pg_unreachable();
 }
 
 /* ----------------------------------------------------------------
@@ -1918,7 +2465,9 @@ ExecDeleteEpilogue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 * if there is one. We need to do this separately for DELETE and INSERT
 	 * because they happen on different tables.
 	 */
-	transition_capture = mtstate->mt_transition_capture;
+	transition_capture = mtstate->operation == CMD_INSERT ?
+		mtstate->mt_oc_transition_capture :
+		mtstate->mt_transition_capture;
 	if (transition_capture && changingPart)
 	{
 		if (transition_capture->tcs_update_old_table)
@@ -4731,6 +5280,8 @@ fireBSTriggers(ModifyTableState *node)
 			if (plan->onConflictAction == ONCONFLICT_UPDATE)
 				ExecBSUpdateTriggers(node->ps.state,
 									 resultRelInfo);
+			if (plan->onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
+				ExecBSDeleteTriggers(node->ps.state, resultRelInfo);
 			break;
 		case CMD_UPDATE:
 			ExecBSUpdateTriggers(node->ps.state, resultRelInfo);
@@ -4767,6 +5318,9 @@ fireASTriggers(ModifyTableState *node)
 			if (plan->onConflictAction == ONCONFLICT_UPDATE)
 				ExecASUpdateTriggers(node->ps.state,
 									 resultRelInfo,
+									 node->mt_oc_transition_capture);
+			if (plan->onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
+				ExecASDeleteTriggers(node->ps.state, resultRelInfo,
 									 node->mt_oc_transition_capture);
 			ExecASInsertTriggers(node->ps.state, resultRelInfo,
 								 node->mt_transition_capture);
@@ -4823,6 +5377,12 @@ ExecSetupTransitionCaptureState(ModifyTableState *mtstate, EState *estate)
 			MakeTransitionCaptureState(targetRelInfo->ri_TrigDesc,
 									   RelationGetRelid(targetRelInfo->ri_RelationDesc),
 									   CMD_UPDATE);
+	if (plan->operation == CMD_INSERT &&
+		plan->onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
+		mtstate->mt_oc_transition_capture =
+			MakeTransitionCaptureState(targetRelInfo->ri_TrigDesc,
+									   RelationGetRelid(targetRelInfo->ri_RelationDesc),
+									   CMD_DELETE);
 	if (mtstate->mt_forPortionOfTarget)
 		mtstate->mt_forPortionOfTarget->fpt_transition_capture =
 			MakeTransitionCaptureState(targetRelInfo->ri_TrigDesc,
@@ -4964,6 +5524,7 @@ ExecModifyTable(PlanState *pstate)
 	context.epqstate = &node->mt_epqstate;
 	context.estate = estate;
 	context.insertingLeftover = false;
+	context.insertingPiece = false;
 
 	/*
 	 * Fetch rows from subplan, and execute the required table modification
@@ -5010,6 +5571,20 @@ ExecModifyTable(PlanState *pstate)
 				return slot;
 
 			continue;			/* continue with the next tuple */
+		}
+
+		/*
+		 * If INSERT ... ON OVERLAP FILL has broken the last source row into
+		 * pieces, insert the remaining ones first.
+		 */
+		if (node->mt_onOverlap && node->mt_onOverlap->oo_pieces != NIL)
+		{
+			context.cpDeletedSlot = NULL;
+			slot = ExecInsertNextPiece(&context, node->canSetTag);
+			if (slot)
+				return slot;
+
+			continue;
 		}
 
 		/* Fetch the next row from subplan */
@@ -5328,6 +5903,12 @@ ExecModifyTable(PlanState *pstate)
 	 */
 	if (estate->es_insert_pending_result_relations != NIL)
 		ExecPendingInserts(estate);
+
+	/*
+	 * Insert what INSERT ... ON OVERLAP REPLACE has left of existing rows.
+	 */
+	if (node->mt_onOverlap)
+		ExecInsertReplaceLeftovers(&context);
 
 	/*
 	 * We're done, but fire AFTER STATEMENT triggers before exiting.
@@ -5910,6 +6491,10 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 		}
 	}
 
+	/* Likewise for ON OVERLAP { REPLACE | FILL }. */
+	if (IsOnOverlapAction(node->onConflictAction))
+		ExecInitOnOverlap(mtstate, estate);
+
 	/*
 	 * If needed, initialize the per-relation state for FOR PORTION OF.
 	 */
@@ -6254,4 +6839,74 @@ ExecInitForPortionOf(ModifyTableState *mtstate, EState *estate,
 	resultRelInfo->ri_forPortionOf = leafState;
 
 	MemoryContextSwitchTo(oldcxt);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecInitOnOverlap
+ *
+ *		Initializes the state for INSERT ... ON OVERLAP { REPLACE | FILL }.
+ * ----------------------------------------------------------------
+ */
+static void
+ExecInitOnOverlap(ModifyTableState *mtstate, EState *estate)
+{
+	ModifyTable *node = (ModifyTable *) mtstate->ps.plan;
+	ResultRelInfo *rootRelInfo = mtstate->rootResultRelInfo;
+	Relation	rel = rootRelInfo->ri_RelationDesc;
+	OnOverlapState *overlap = palloc0_object(OnOverlapState);
+	ForPortionOfState *fpoState = makeNode(ForPortionOfState);
+	HeapTuple	tuple;
+	Form_pg_index index;
+	Oid			rangetype;
+	Oid			basetype;
+	HASHCTL		hash_ctl;
+
+	/* The range is the last key column of the constraint. */
+	tuple = SearchSysCache1(INDEXRELID,
+							ObjectIdGetDatum(linitial_oid(node->arbiterIndexes)));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for index %u",
+			 linitial_oid(node->arbiterIndexes));
+	index = (Form_pg_index) GETSTRUCT(tuple);
+	fpoState->fp_rangeAttno = index->indkey.values[index->indnkeyatts - 1];
+	ReleaseSysCache(tuple);
+
+	/*
+	 * Partitions make their own state from this one when they are first used,
+	 * see ExecInitForPortionOf().
+	 */
+	fpoState->fp_Existing = table_slot_create(rel, &estate->es_tupleTable);
+	fpoState->fp_Leftover = ExecInitExtraTupleSlot(estate,
+												   RelationGetDescr(rel),
+												   &TTSOpsVirtual);
+	rootRelInfo->ri_forPortionOf = fpoState;
+
+	rangetype = TupleDescAttr(RelationGetDescr(rel),
+							  fpoState->fp_rangeAttno - 1)->atttypid;
+	basetype = getBaseType(rangetype);
+	if (basetype != rangetype)
+		overlap->oo_rangeDomain = rangetype;
+	fmgr_info(type_is_multirange(basetype) ?
+			  F_MULTIRANGE_MINUS_MULTI : F_RANGE_MINUS_MULTI,
+			  &overlap->oo_withoutPortion);
+
+	overlap->oo_cxt = AllocSetContextCreate(CurrentMemoryContext,
+											"ON OVERLAP",
+											ALLOCSET_DEFAULT_SIZES);
+
+	if (node->onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
+	{
+		hash_ctl.keysize = sizeof(ChangedRowKey);
+		hash_ctl.entrysize = sizeof(ReplacedRow);
+		hash_ctl.hcxt = overlap->oo_cxt;
+		overlap->oo_replacedHash =
+			hash_create("ON OVERLAP REPLACE rows", 256, &hash_ctl,
+						HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+	}
+
+	/* We need an econtext to call set-returning functions. */
+	if (mtstate->ps.ps_ExprContext == NULL)
+		ExecAssignExprContext(estate, &mtstate->ps);
+
+	mtstate->mt_onOverlap = overlap;
 }

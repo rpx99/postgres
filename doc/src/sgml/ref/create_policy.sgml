@@ -628,6 +628,14 @@ CREATE POLICY <replaceable class="parameter">name</replaceable> ON <replaceable 
        <entry>&mdash;</entry>
       </row>
       <row>
+       <entry><command>INSERT ... ON OVERLAP REPLACE</command></entry>
+       <entry>Check existing row</entry>
+       <entry>Check new row &amp; temporal leftovers</entry>
+       <entry>&mdash;</entry>
+       <entry>&mdash;</entry>
+       <entry>Check existing row</entry>
+      </row>
+      <row>
        <entry><command>MERGE</command></entry>
        <entry>Filter source &amp; target rows</entry>
        <entry>&mdash;</entry>

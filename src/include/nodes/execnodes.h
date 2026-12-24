@@ -489,7 +489,8 @@ typedef struct ForPortionOfTarget
 /*
  * ForPortionOfState
  *
- * Executor state of a FOR PORTION OF operation for one result relation.
+ * Executor state of a FOR PORTION OF or ON OVERLAP operation for one result
+ * relation.
  */
 typedef struct ForPortionOfState
 {
@@ -498,7 +499,36 @@ typedef struct ForPortionOfState
 	int			fp_rangeAttno;	/* the attno of the range column */
 	TupleTableSlot *fp_Existing;	/* slot to store old tuple */
 	TupleTableSlot *fp_Leftover;	/* slot to store leftover */
+
+	/* for INSERT ... ON OVERLAP FILL only */
+	TupleTableSlot *fp_Proposed;	/* slot to store row proposed for
+									 * insertion */
+	TupleTableSlot *fp_Piece;	/* slot to store a part of it */
 } ForPortionOfState;
+
+/*
+ * OnOverlapState
+ *
+ * Executor state of INSERT ... ON OVERLAP { REPLACE | FILL }, shared by all
+ * result relations.  In addition, each result relation has a
+ * ForPortionOfState.
+ */
+typedef struct OnOverlapState
+{
+	FmgrInfo	oo_withoutPortion;	/* SRF for range - other range */
+	Oid			oo_rangeDomain; /* the range column's type if it is a domain,
+								 * else InvalidOid */
+	MemoryContext oo_cxt;		/* holds everything below */
+
+	/* For REPLACE, the rows deleted so far, and what is left of them */
+	HTAB	   *oo_replacedHash;
+	List	   *oo_replacedList;	/* the same entries, in order */
+
+	/* For FILL, the parts of the current source row still to be inserted */
+	List	   *oo_pieces;		/* list of range Datums */
+	struct ResultRelInfo *oo_pieceRel;	/* relation to insert them into */
+	TupleTableSlot *oo_piecePlanSlot;	/* the source row */
+} OnOverlapState;
 
 /*
  * ResultRelInfo
@@ -1497,8 +1527,14 @@ typedef struct ModifyTableState
 	/* controls transition table population for specified operation */
 	struct TransitionCaptureState *mt_transition_capture;
 
-	/* controls transition table population for INSERT...ON CONFLICT UPDATE */
+	/*
+	 * Controls transition table population for the UPDATE part of INSERT...ON
+	 * CONFLICT UPDATE, or the DELETE part of INSERT...ON OVERLAP REPLACE
+	 */
 	struct TransitionCaptureState *mt_oc_transition_capture;
+
+	/* For INSERT ... ON OVERLAP { REPLACE | FILL } */
+	OnOverlapState *mt_onOverlap;
 
 	/* For FOR PORTION OF, the state shared by all result relations */
 	ForPortionOfTarget *mt_forPortionOfTarget;

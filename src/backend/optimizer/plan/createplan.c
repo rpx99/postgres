@@ -7157,6 +7157,16 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 		 */
 		node->arbiterIndexes = infer_arbiter_indexes(root);
 
+		/*
+		 * ON OVERLAP ERROR just makes sure that there is a suitable
+		 * constraint.  Apart from that, it is an ordinary INSERT.
+		 */
+		if (onconflict->action == ONCONFLICT_OVERLAP_ERROR)
+		{
+			node->onConflictAction = ONCONFLICT_NONE;
+			node->arbiterIndexes = NIL;
+		}
+
 		node->exclRelRTI = onconflict->exclRelIndex;
 		node->exclRelTlist = onconflict->exclRelTlist;
 	}

@@ -417,7 +417,7 @@ typedef enum SetOpStrategy
 
 /*
  * OnConflictAction -
- *	  "ON CONFLICT" clause type of query
+ *	  "ON CONFLICT" or "ON OVERLAP" clause type of query
  *
  * This is needed in both parsenodes.h and plannodes.h, so put it here...
  */
@@ -427,7 +427,16 @@ typedef enum OnConflictAction
 	ONCONFLICT_NOTHING,			/* ON CONFLICT ... DO NOTHING */
 	ONCONFLICT_UPDATE,			/* ON CONFLICT ... DO UPDATE */
 	ONCONFLICT_SELECT,			/* ON CONFLICT ... DO SELECT */
+	ONCONFLICT_OVERLAP_ERROR,	/* ON OVERLAP ERROR */
+	ONCONFLICT_OVERLAP_REPLACE, /* ON OVERLAP REPLACE */
+	ONCONFLICT_OVERLAP_FILL,	/* ON OVERLAP FILL */
 } OnConflictAction;
+
+/* Is this one of the ON OVERLAP actions? */
+#define IsOnOverlapAction(action) \
+	((action) == ONCONFLICT_OVERLAP_ERROR || \
+	 (action) == ONCONFLICT_OVERLAP_REPLACE || \
+	 (action) == ONCONFLICT_OVERLAP_FILL)
 
 /*
  * LimitOption -

@@ -1094,6 +1094,10 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			 */
 			if (onConflictAction == ONCONFLICT_UPDATE)
 				CheckCmdReplicaIdentity(resultRel, CMD_UPDATE);
+
+			/* Likewise, ON OVERLAP REPLACE needs DELETE. */
+			if (onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
+				CheckCmdReplicaIdentity(resultRel, CMD_DELETE);
 			break;
 		case RELKIND_SEQUENCE:
 			ereport(ERROR,

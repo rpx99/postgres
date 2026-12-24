@@ -472,7 +472,10 @@ UPDATE <replaceable class="parameter">count</replaceable>
    row to be modified.  Otherwise the command fails with a cardinality
    violation error, instead of using an arbitrary one of the matching rows.
    This happens in particular if the source is a temporal table, too, and has
-   several rows for the targeted portion.
+   several rows for the targeted portion.  To apply all of them, each to its
+   own part of the history, use <link
+   linkend="sql-on-overlap"><command>INSERT</command> with <literal>ON OVERLAP
+   REPLACE</literal></link>.
   </para>
  </refsect1>
 

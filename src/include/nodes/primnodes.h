@@ -2367,6 +2367,10 @@ typedef struct FromExpr
 /*----------
  * OnConflictExpr - represents an ON CONFLICT DO ... expression
  *
+ * This also represents ON OVERLAP { ERROR | REPLACE | FILL }.  Then only the
+ * action is set, and the arbiter is always the table's WITHOUT OVERLAPS
+ * constraint.
+ *
  * The optimizer requires a list of inference elements, and optionally a WHERE
  * clause to infer a unique index.  The unique index (or, occasionally,
  * indexes) inferred are used to arbitrate whether or not the alternative ON
@@ -2376,7 +2380,8 @@ typedef struct FromExpr
 typedef struct OnConflictExpr
 {
 	NodeTag		type;
-	OnConflictAction action;	/* DO NOTHING, SELECT, or UPDATE */
+	OnConflictAction action;	/* DO NOTHING, SELECT, or UPDATE; or one of
+								 * the ON OVERLAP actions */
 
 	/* Arbiter */
 	List	   *arbiterElems;	/* unique index arbiter list (of

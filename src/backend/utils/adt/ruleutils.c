@@ -7096,8 +7096,27 @@ get_insert_query_def(Query *query, deparse_context *context)
 		appendStringInfoString(buf, "DEFAULT VALUES");
 	}
 
-	/* Add ON CONFLICT if present */
-	if (query->onConflict)
+	/* Add ON OVERLAP or ON CONFLICT if present */
+	if (query->onConflict && IsOnOverlapAction(query->onConflict->action))
+	{
+		appendStringInfoString(buf, " ON OVERLAP ");
+		switch (query->onConflict->action)
+		{
+			case ONCONFLICT_OVERLAP_ERROR:
+				appendStringInfoString(buf, "ERROR");
+				break;
+			case ONCONFLICT_OVERLAP_REPLACE:
+				appendStringInfoString(buf, "REPLACE");
+				break;
+			case ONCONFLICT_OVERLAP_FILL:
+				appendStringInfoString(buf, "FILL");
+				break;
+			default:
+				elog(ERROR, "unrecognized ON OVERLAP action: %d",
+					 (int) query->onConflict->action);
+		}
+	}
+	else if (query->onConflict)
 	{
 		OnConflictExpr *confl = query->onConflict;
 

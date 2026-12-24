@@ -3959,7 +3959,8 @@ rewriteTargetView(Query *parsetree, Relation view)
 		bool		cascaded = RelationHasCascadedCheckOption(view);
 		bool		do_conflict_check = parsetree->onConflict &&
 			(parsetree->onConflict->action == ONCONFLICT_UPDATE ||
-			 parsetree->onConflict->action == ONCONFLICT_SELECT);
+			 parsetree->onConflict->action == ONCONFLICT_SELECT ||
+			 parsetree->onConflict->action == ONCONFLICT_OVERLAP_REPLACE);
 
 		/*
 		 * If the parent view has a cascaded check option, treat this view as
@@ -4015,7 +4016,8 @@ rewriteTargetView(Query *parsetree, Relation view)
 			/*
 			 * For INSERT ... ON CONFLICT DO SELECT/UPDATE, the conflict
 			 * action acts on an existing row, which must be visible through
-			 * the view
+			 * the view.  The same goes for the rows that ON OVERLAP REPLACE
+			 * cuts back or removes.
 			 */
 			if (do_conflict_check && viewquery->jointree->quals != NULL)
 			{
@@ -4051,6 +4053,28 @@ rewriteTargetView(Query *parsetree, Relation view)
 	table_close(base_rel, NoLock);
 
 	return parsetree;
+}
+
+
+/*
+ * rel_has_delete_rules -
+ *	  does the relation have any ON DELETE rules that are not disabled?
+ */
+static bool
+rel_has_delete_rules(Relation relation)
+{
+	RuleLock   *rules = relation->rd_rules;
+
+	if (rules == NULL)
+		return false;
+
+	for (int i = 0; i < rules->numLocks; i++)
+	{
+		if (rules->rules[i]->event == CMD_DELETE &&
+			rules->rules[i]->enabled != RULE_DISABLED)
+			return true;
+	}
+	return false;
 }
 
 
@@ -4644,10 +4668,24 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 		}
 
 		/*
+		 * The rows that ON OVERLAP REPLACE deletes don't fire rules, and
+		 * neither do the pieces that FILL makes of a row.
+		 */
+		if (parsetree->onConflict && !updatableview &&
+			IsOnOverlapAction(parsetree->onConflict->action) &&
+			(product_queries != NIL ||
+			 (parsetree->onConflict->action == ONCONFLICT_OVERLAP_REPLACE &&
+			  rel_has_delete_rules(rt_entry_relation))))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("INSERT with ON OVERLAP clause cannot be used with table that has INSERT or DELETE rules")));
+
+		/*
 		 * Updatable views are supported by ON CONFLICT, so don't prevent that
 		 * case from proceeding
 		 */
 		if (parsetree->onConflict &&
+			!IsOnOverlapAction(parsetree->onConflict->action) &&
 			(product_queries != NIL || hasUpdate) &&
 			!updatableview)
 			ereport(ERROR,

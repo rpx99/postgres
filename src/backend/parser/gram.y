@@ -516,6 +516,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 %type <istmt>	insert_rest
 %type <infer>	opt_conf_expr
+%type <ival>	overlap_action
 %type <onconflict> opt_on_conflict
 %type <mergewhen>	merge_insert merge_update merge_delete
 
@@ -733,7 +734,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	ESCAPE EVENT EXCEPT EXCLUDE EXCLUDING EXCLUSIVE EXECUTE EXISTS EXPLAIN
 	EXPRESSION EXTENSION EXTERNAL EXTRACT
 
-	FALSE_P FAMILY FETCH FILTER FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
+	FALSE_P FAMILY FETCH FILL FILTER FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
 	FORCE FOREIGN FORMAT FORWARD FREEZE FROM FULL FUNCTION FUNCTIONS
 
 	GENERATED GLOBAL GRANT GRANTED GREATEST GROUP_P GROUPING GROUPS
@@ -764,7 +765,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLY OPERATOR OPTION OPTIONS OR
 	ORDER ORDINALITY OTHERS OUT_P OUTER_P
-	OVER OVERLAPS OVERLAY OVERRIDING OWNED OWNER
+	OVER OVERLAP OVERLAPS OVERLAY OVERRIDING OWNED OWNER
 
 	PARALLEL PARAMETER PARSER PARTIAL PARTITION PASSING PASSWORD PATH
 	PERIOD PLACING PLAN PLANS POLICY PORTION
@@ -12614,10 +12615,27 @@ opt_on_conflict:
 					$$->whereClause = NULL;
 					$$->location = @1;
 				}
+			|
+			ON OVERLAP overlap_action
+				{
+					$$ = makeNode(OnConflictClause);
+					$$->action = $3;
+					$$->infer = NULL;
+					$$->targetList = NIL;
+					$$->lockStrength = LCS_NONE;
+					$$->whereClause = NULL;
+					$$->location = @1;
+				}
 			| /*EMPTY*/
 				{
 					$$ = NULL;
 				}
+		;
+
+overlap_action:
+			ERROR_P			{ $$ = ONCONFLICT_OVERLAP_ERROR; }
+			| REPLACE		{ $$ = ONCONFLICT_OVERLAP_REPLACE; }
+			| FILL			{ $$ = ONCONFLICT_OVERLAP_FILL; }
 		;
 
 opt_conf_expr:
@@ -18186,6 +18204,7 @@ unreserved_keyword:
 			| EXTENSION
 			| EXTERNAL
 			| FAMILY
+			| FILL
 			| FILTER
 			| FINALIZE
 			| FIRST_P
@@ -18282,6 +18301,7 @@ unreserved_keyword:
 			| ORDINALITY
 			| OTHERS
 			| OVER
+			| OVERLAP
 			| OVERRIDING
 			| OWNED
 			| OWNER
@@ -18776,6 +18796,7 @@ bare_label_keyword:
 			| EXTRACT
 			| FALSE_P
 			| FAMILY
+			| FILL
 			| FINALIZE
 			| FIRST_P
 			| FLOAT_P
@@ -18914,6 +18935,7 @@ bare_label_keyword:
 			| OTHERS
 			| OUT_P
 			| OUTER_P
+			| OVERLAP
 			| OVERLAY
 			| OVERRIDING
 			| OWNED

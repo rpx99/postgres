@@ -1668,14 +1668,15 @@ typedef struct InferClause
 
 /*
  * OnConflictClause -
- *		representation of ON CONFLICT clause
+ *		representation of ON CONFLICT or ON OVERLAP clause
  *
  * Note: OnConflictClause does not propagate into the Query representation.
  */
 typedef struct OnConflictClause
 {
 	NodeTag		type;
-	OnConflictAction action;	/* DO NOTHING, SELECT, or UPDATE */
+	OnConflictAction action;	/* DO NOTHING, SELECT, or UPDATE; or one of
+								 * the ON OVERLAP actions */
 	InferClause *infer;			/* Optional index inference clause */
 	LockClauseStrength lockStrength;	/* lock strength for DO SELECT */
 	List	   *targetList;		/* target list (of ResTarget) for DO UPDATE */

@@ -112,6 +112,7 @@
 #include "access/xact.h"
 #include "catalog/index.h"
 #include "executor/executor.h"
+#include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "storage/lmgr.h"
 #include "utils/injection_point.h"
@@ -507,10 +508,13 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			 * The tuple potentially violates the uniqueness or exclusion
 			 * constraint, so make a note of the index so that we can re-check
 			 * it later.  Speculative inserters are told if there was a
-			 * speculative conflict, since that always requires a restart.
+			 * speculative conflict, since that always requires a restart. ON
+			 * OVERLAP accepts a deferrable constraint as arbiter; ON CONFLICT
+			 * doesn't get here with one.
 			 */
 			result = lappend_oid(result, RelationGetRelid(indexRelation));
-			if (indexRelation->rd_index->indimmediate && specConflict)
+			if ((indexRelation->rd_index->indimmediate || applyNoDupErr) &&
+				specConflict)
 				*specConflict = true;
 		}
 	}
@@ -657,6 +661,201 @@ ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 		elog(ERROR, "unexpected failure to find arbiter index");
 
 	return true;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecGetOverlapArbiter
+ *
+ *		Get the position of the index that supports the WITHOUT OVERLAPS
+ *		constraint used by INSERT ... ON OVERLAP.
+ * ----------------------------------------------------------------
+ */
+static int
+ExecGetOverlapArbiter(ResultRelInfo *resultRelInfo)
+{
+	for (int i = 0; i < resultRelInfo->ri_NumIndices; i++)
+	{
+		Relation	index = resultRelInfo->ri_IndexRelationDescs[i];
+
+		/*
+		 * While REINDEX CONCURRENTLY is running there can be more than one
+		 * arbiter, but only a valid one is known to be complete.
+		 */
+		if (index != NULL && index->rd_index->indisvalid &&
+			list_member_oid(resultRelInfo->ri_onConflictArbiterIndexes,
+							RelationGetRelid(index)))
+			return i;
+	}
+
+	elog(ERROR, "unexpected failure to find arbiter index");
+	return -1;					/* keep compiler quiet */
+}
+
+/* ----------------------------------------------------------------
+ *		ExecFindOverlaps
+ *
+ *		Find the rows that have the same key as the one in the slot, and an
+ *		overlapping period, according to the WITHOUT OVERLAPS constraint used
+ *		by INSERT ... ON OVERLAP.
+ *
+ *		With a snapshot, this returns the rows visible to it.  Without one,
+ *		it returns all rows that the constraint would complain about.  If
+ *		another transaction is just inserting or deleting such a row, we wait
+ *		for it, and then start again.
+ *
+ *		The result is a list of palloc'd TIDs.
+ * ----------------------------------------------------------------
+ */
+List *
+ExecFindOverlaps(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
+				 EState *estate, Snapshot snapshot)
+{
+	int			arbiter = ExecGetOverlapArbiter(resultRelInfo);
+	Relation	heap = resultRelInfo->ri_RelationDesc;
+	Relation	index = resultRelInfo->ri_IndexRelationDescs[arbiter];
+	IndexInfo  *indexInfo = resultRelInfo->ri_IndexRelationInfo[arbiter];
+	int			indnkeyatts = IndexRelationGetNumberOfKeyAttributes(index);
+	ExprContext *econtext = GetPerTupleExprContext(estate);
+	TupleTableSlot *save_scantuple = econtext->ecxt_scantuple;
+	TupleTableSlot *existing_slot;
+	Datum		values[INDEX_MAX_KEYS];
+	bool		isnull[INDEX_MAX_KEYS];
+	ScanKeyData scankeys[INDEX_MAX_KEYS];
+	SnapshotData DirtySnapshot;
+	IndexScanDesc index_scan;
+	List	   *result;
+
+	Assert(indexInfo->ii_WithoutOverlaps);
+	Assert(indexInfo->ii_ExclusionOps != NULL);
+
+	econtext->ecxt_scantuple = slot;
+	FormIndexDatum(indexInfo, slot, estate, values, isnull);
+
+	for (int i = 0; i < indnkeyatts; i++)
+	{
+		/* Nulls don't conflict with anything */
+		if (isnull[i] && !indexInfo->ii_NullsNotDistinct)
+		{
+			econtext->ecxt_scantuple = save_scantuple;
+			return NIL;
+		}
+
+		ScanKeyEntryInitialize(&scankeys[i],
+							   isnull[i] ? SK_ISNULL | SK_SEARCHNULL : 0,
+							   i + 1,
+							   indexInfo->ii_ExclusionStrats[i],
+							   InvalidOid,
+							   index->rd_indcollation[i],
+							   indexInfo->ii_ExclusionProcs[i],
+							   values[i]);
+	}
+
+	InitDirtySnapshot(DirtySnapshot);
+
+	existing_slot = table_slot_create(heap, NULL);
+	econtext->ecxt_scantuple = existing_slot;
+
+retry:
+	CHECK_FOR_INTERRUPTS();
+	result = NIL;
+	index_scan = index_beginscan(heap, index,
+								 snapshot ? snapshot : &DirtySnapshot,
+								 NULL, indnkeyatts, 0, SO_NONE);
+	index_rescan(index_scan, scankeys, indnkeyatts, NULL, 0);
+
+	while (index_getnext_slot(index_scan, ForwardScanDirection, existing_slot))
+	{
+		ItemPointer tid;
+
+		/* If lossy indexscan, must recheck the condition */
+		if (index_scan->xs_recheck)
+		{
+			Datum		existing_values[INDEX_MAX_KEYS];
+			bool		existing_isnull[INDEX_MAX_KEYS];
+
+			FormIndexDatum(indexInfo, existing_slot, estate,
+						   existing_values, existing_isnull);
+			if (!index_recheck_constraint(index,
+										  indexInfo->ii_ExclusionProcs,
+										  existing_values,
+										  existing_isnull,
+										  values))
+				continue;
+		}
+
+		/* As in check_exclusion_or_unique_constraint() */
+		if (snapshot == NULL)
+		{
+			TransactionId xwait;
+
+			xwait = TransactionIdIsValid(DirtySnapshot.xmin) ?
+				DirtySnapshot.xmin : DirtySnapshot.xmax;
+
+			if (TransactionIdIsValid(xwait))
+			{
+				index_endscan(index_scan);
+				if (DirtySnapshot.speculativeToken)
+					SpeculativeInsertionWait(DirtySnapshot.xmin,
+											 DirtySnapshot.speculativeToken);
+				else
+					XactLockTableWait(xwait, heap, &existing_slot->tts_tid,
+									  XLTW_RecheckExclusionConstr);
+				list_free_deep(result);
+				goto retry;
+			}
+		}
+
+		tid = palloc_object(ItemPointerData);
+		ItemPointerCopy(&existing_slot->tts_tid, tid);
+		result = lappend(result, tid);
+	}
+
+	index_endscan(index_scan);
+
+	econtext->ecxt_scantuple = save_scantuple;
+	ExecDropSingleTupleTableSlot(existing_slot);
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecReportOverlap
+ *
+ *		Raise the error for a violation of the WITHOUT OVERLAPS constraint
+ *		used by INSERT ... ON OVERLAP.
+ * ----------------------------------------------------------------
+ */
+void
+ExecReportOverlap(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
+				  TupleTableSlot *existing, EState *estate)
+{
+	int			arbiter = ExecGetOverlapArbiter(resultRelInfo);
+	Relation	heap = resultRelInfo->ri_RelationDesc;
+	Relation	index = resultRelInfo->ri_IndexRelationDescs[arbiter];
+	IndexInfo  *indexInfo = resultRelInfo->ri_IndexRelationInfo[arbiter];
+	ExprContext *econtext = GetPerTupleExprContext(estate);
+	Datum		values[INDEX_MAX_KEYS];
+	bool		isnull[INDEX_MAX_KEYS];
+	char	   *error_new;
+	char	   *error_existing;
+
+	econtext->ecxt_scantuple = slot;
+	FormIndexDatum(indexInfo, slot, estate, values, isnull);
+	error_new = BuildIndexValueDescription(index, values, isnull);
+
+	econtext->ecxt_scantuple = existing;
+	FormIndexDatum(indexInfo, existing, estate, values, isnull);
+	error_existing = BuildIndexValueDescription(index, values, isnull);
+
+	ereport(ERROR,
+			(errcode(ERRCODE_EXCLUSION_VIOLATION),
+			 errmsg("conflicting key value violates exclusion constraint \"%s\"",
+					RelationGetRelationName(index)),
+			 error_new && error_existing ?
+			 errdetail("Key %s conflicts with existing key %s.",
+					   error_new, error_existing) :
+			 errdetail("Key conflicts with existing key."),
+			 errtableconstraint(heap, RelationGetRelationName(index))));
 }
 
 /*

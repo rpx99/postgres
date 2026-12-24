@@ -234,6 +234,19 @@
    </para>
 
    <para>
+    An <command>INSERT</command> with <literal>ON OVERLAP REPLACE</literal>
+    deletes existing rows, so it fires both <command>INSERT</command> and
+    <command>DELETE</command> triggers.  The statement-level triggers for both
+    events are fired whether or not there was anything to replace.  The
+    leftovers of the deleted rows are inserted at the end of the command; they
+    fire <command>INSERT</command> triggers and appear in transition tables
+    like the other inserted rows.  With <literal>ON OVERLAP FILL</literal>,
+    row-level <literal>BEFORE INSERT</literal> triggers are fired once with
+    the row proposed for insertion, and <literal>AFTER INSERT</literal>
+    triggers are fired for each part of it that is inserted.
+   </para>
+
+   <para>
     Trigger functions invoked by per-statement triggers should always
     return <symbol>NULL</symbol>. Trigger functions invoked by per-row
     triggers can return a table row (a value of

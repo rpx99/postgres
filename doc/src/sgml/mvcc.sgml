@@ -360,7 +360,10 @@
     PORTION OF</literal> are an exception: they fail with a serialization
     error if a target row has been concurrently updated or deleted, even in
     Read Committed mode.  See <xref
-    linkend="dml-application-time-update-delete"/>.
+    linkend="dml-application-time-update-delete"/>.  The same is true for
+    <command>INSERT</command> with <literal>ON OVERLAP REPLACE</literal> or
+    <literal>ON OVERLAP FILL</literal> if there is an overlapping row that is
+    not visible to the command, see <xref linkend="sql-on-overlap"/>.
    </para>
 
    <para>

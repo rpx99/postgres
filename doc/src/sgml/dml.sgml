@@ -268,7 +268,8 @@ DELETE FROM products;
    Special syntax is available to update and delete from application-time
    temporal tables (see <xref linkend="ddl-application-time" />).  (No extra
    syntax is required to insert into them: the user just provides the
-   application time values like any other column.)  When updating or deleting,
+   application time values like any other column.  Inserting data for a period
+   that already has some is covered at the end of this section.)  When updating or deleting,
    the user can target a specific portion of history.  Only rows overlapping
    that history are affected, and within those rows only the targeted history
    is changed.  If a row contains more history beyond what is targeted, its
@@ -448,6 +449,24 @@ DELETE FROM products
    If an <command>UPDATE</command> with <literal>FOR PORTION OF</literal> joins
    the table to others in a <literal>FROM</literal> clause, each row must have
    at most one join partner, else the command fails.
+  </para>
+
+  <para>
+   <command>INSERT</command> normally fails if the key already has data for a
+   part of the new row's application time.  With <literal>ON OVERLAP
+   REPLACE</literal>, the new row instead takes the place of the existing data
+   within its application time, while <literal>ON OVERLAP FILL</literal> keeps
+   the existing data and only fills the gaps.  For example, this sets a price
+   for a period no matter how many prices were recorded for it before:
+
+<programlisting>
+INSERT INTO products (product_no, price, valid_at)
+  VALUES (5, 12.00, '[2023-09-01,2025-03-01)')
+  <emphasis>ON OVERLAP REPLACE</emphasis>;
+</programlisting>
+
+   In contrast to an <command>UPDATE</command>, this also covers times that
+   had no price at all.  See <xref linkend="sql-on-overlap"/> for details.
   </para>
  </sect1>
 
