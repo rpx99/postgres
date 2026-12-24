@@ -715,7 +715,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	BACKWARD BEFORE BEGIN_P BETWEEN BIGINT BINARY BIT
 	BOOLEAN_P BOTH BREADTH BY
 
-	CACHE CALL CALLED CASCADE CASCADED CASE CAST CATALOG_P CHAIN CHAR_P
+	CACHE CALL CALLED CASCADE CASCADED CASE CAST CATALOG_P CHAIN CHANGED CHAR_P
 	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
 	COMMITTED COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
@@ -14351,6 +14351,16 @@ for_portion_of_clause:
 					n->target_location = @5;
 					$$ = (Node *) n;
 				}
+			| FOR PORTION OF ColId FROM a_expr UNTIL CHANGED
+				{
+					ForPortionOfClause *n = makeNode(ForPortionOfClause);
+					n->range_name = $4;
+					n->location = @4;
+					n->target_start = $6;
+					n->until_changed = true;
+					n->target_location = @5;
+					$$ = (Node *) n;
+				}
 		;
 
 /*
@@ -18109,6 +18119,7 @@ unreserved_keyword:
 			| CASCADED
 			| CATALOG_P
 			| CHAIN
+			| CHANGED
 			| CHARACTERISTICS
 			| CHECKPOINT
 			| CLASS
@@ -18672,6 +18683,7 @@ bare_label_keyword:
 			| CAST
 			| CATALOG_P
 			| CHAIN
+			| CHANGED
 			| CHARACTERISTICS
 			| CHECK
 			| CHECKPOINT

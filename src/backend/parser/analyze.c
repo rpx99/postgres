@@ -1464,9 +1464,19 @@ transformForPortionOfClause(ParseState *pstate,
 		result->targetFrom = transformExpr(pstate,
 										   forPortionOf->target_start,
 										   EXPR_KIND_FOR_PORTION);
-		result->targetTo = transformExpr(pstate,
-										 forPortionOf->target_end,
-										 EXPR_KIND_FOR_PORTION);
+
+		/*
+		 * UNTIL CHANGED targets everything from the start.  See below for the
+		 * rest.
+		 */
+		if (forPortionOf->until_changed)
+			result->targetTo = (Node *) makeNullConst(rngsubtype, -1,
+													  get_typcollation(rngsubtype));
+		else
+			result->targetTo = transformExpr(pstate,
+											 forPortionOf->target_end,
+											 EXPR_KIND_FOR_PORTION);
+		result->untilChanged = forPortionOf->until_changed;
 		actual_arg_types[0] = exprType(result->targetFrom);
 		actual_arg_types[1] = exprType(result->targetTo);
 		args = list_make2(result->targetFrom, result->targetTo);
@@ -1500,7 +1510,8 @@ transformForPortionOfClause(ParseState *pstate,
 		 * FOR PORTION OF appears in a function or RULE.
 		 */
 		result->targetFrom = copyObject((Node *) linitial(args));
-		result->targetTo = copyObject((Node *) lsecond(args));
+		result->targetTo = result->untilChanged ? NULL :
+			copyObject((Node *) lsecond(args));
 
 		result->targetRange = (Node *) makeFuncExpr(get_range_constructor2(attbasetype),
 													attbasetype,
@@ -1529,6 +1540,23 @@ transformForPortionOfClause(ParseState *pstate,
 	op->opresulttype = BOOLOID;
 	op->args = list_make2(copyObject(rangeVar), copyObject(result->targetRange));
 	result->overlapsExpr = (Node *) op;
+
+	/*
+	 * UNTIL CHANGED only affects the row that contains the start.  These are
+	 * the overlapping rows that don't start later.  Unlike a test for the
+	 * element, this works for an unbounded start too.
+	 */
+	if (result->untilChanged)
+	{
+		op = makeNode(OpExpr);
+		op->opno = OID_RANGE_OVERLAPS_RIGHT_OP;
+		op->opfuncid = get_opcode(op->opno);
+		op->opresulttype = BOOLOID;
+		op->args = list_make2(copyObject(result->targetRange),
+							  copyObject(rangeVar));
+		result->overlapsExpr = (Node *)
+			makeBoolExpr(AND_EXPR, list_make2(result->overlapsExpr, op), -1);
+	}
 
 	/*
 	 * Look up the without_portion func. This computes the bounds of temporal

@@ -12961,8 +12961,8 @@ get_for_portion_of(ForPortionOfExpr *forPortionOf, RangeTblEntry *rte,
 						 quote_identifier(range_name));
 
 		/*
-		 * Try to write it as FROM ... TO ... if we received it that way,
-		 * otherwise (targetRange).
+		 * Try to write it as FROM ... TO ... or FROM ... UNTIL CHANGED if we
+		 * received it that way, otherwise (targetRange).
 		 */
 		if (forPortionOf->targetFrom && forPortionOf->targetTo)
 		{
@@ -12970,6 +12970,12 @@ get_for_portion_of(ForPortionOfExpr *forPortionOf, RangeTblEntry *rte,
 			get_rule_expr(forPortionOf->targetFrom, context, false);
 			appendStringInfoString(context->buf, " TO ");
 			get_rule_expr(forPortionOf->targetTo, context, false);
+		}
+		else if (forPortionOf->untilChanged)
+		{
+			appendStringInfoString(context->buf, " FROM ");
+			get_rule_expr(forPortionOf->targetFrom, context, false);
+			appendStringInfoString(context->buf, " UNTIL CHANGED");
 		}
 		else
 		{

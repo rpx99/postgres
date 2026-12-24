@@ -4321,6 +4321,9 @@ match_previous_words(int pattern_id,
 	/* Complete DELETE FROM <table> FOR PORTION OF <period> with FROM */
 	else if (TailMatches("DELETE", "FROM", MatchAny, "FOR", "PORTION", "OF", MatchAny))
 		COMPLETE_WITH("FROM");
+	/* Complete DELETE FROM <table> FOR PORTION OF <period> FROM <start> */
+	else if (TailMatches("DELETE", "FROM", MatchAny, "FOR", "PORTION", "OF", MatchAny, "FROM", MatchAny))
+		COMPLETE_WITH("TO", "UNTIL CHANGED");
 	/* Complete DELETE FROM <table> USING with relations supporting SELECT */
 	else if (TailMatches("DELETE", "FROM", MatchAny, "USING"))
 		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_selectables);
@@ -5388,6 +5391,9 @@ match_previous_words(int pattern_id,
 	/* Complete UPDATE <table> FOR PORTION OF <period> with FROM */
 	else if (TailMatches("UPDATE", MatchAny, "FOR", "PORTION", "OF", MatchAny))
 		COMPLETE_WITH("FROM");
+	/* Complete UPDATE <table> FOR PORTION OF <period> FROM <start> */
+	else if (TailMatches("UPDATE", MatchAny, "FOR", "PORTION", "OF", MatchAny, "FROM", MatchAny))
+		COMPLETE_WITH("TO", "UNTIL CHANGED");
 	/* Complete UPDATE <table> SET with list of attributes */
 	else if (TailMatches("UPDATE", MatchAny, "SET"))
 		COMPLETE_WITH_ATTR(prev2_wd);

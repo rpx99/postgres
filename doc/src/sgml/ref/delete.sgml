@@ -32,7 +32,7 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
 
 <phrase>where <replaceable class="parameter">for_portion_of_target</replaceable> is:</phrase>
 
-{ FROM <replaceable class="parameter">start_time</replaceable> TO <replaceable class="parameter">end_time</replaceable> |
+{ FROM <replaceable class="parameter">start_time</replaceable> { TO <replaceable class="parameter">end_time</replaceable> | UNTIL CHANGED } |
   ( <replaceable class="parameter">portion</replaceable> ) }
 </synopsis>
  </refsynopsisdiv>
@@ -170,6 +170,15 @@ DELETE FROM [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ *
       <replaceable class="parameter">portion</replaceable> is an expression
       that yields a value of the same type as <replaceable
       class="parameter">range_column_name</replaceable>.
+     </para>
+     <para>
+      With <literal>FROM</literal> <replaceable
+      class="parameter">start_time</replaceable> <literal>UNTIL
+      CHANGED</literal>, only rows whose range contains <replaceable
+      class="parameter">start_time</replaceable> are affected, and the portion
+      ends where the range of the respective row ends.  In other words, the
+      delete applies until the point where the existing data changes the next
+      time.  This is not supported for multirange columns.
      </para>
     </listitem>
    </varlistentry>

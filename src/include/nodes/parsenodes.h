@@ -1621,7 +1621,8 @@ typedef struct RowMarkClause
 /*
  * ForPortionOfClause
  *		representation of FOR PORTION OF <range-name> FROM <target-start> TO
- *		<target-end> or FOR PORTION OF <range-name> (<target>)
+ *		<target-end>, FOR PORTION OF <range-name> FROM <target-start> UNTIL
+ *		CHANGED, or FOR PORTION OF <range-name> (<target>)
  */
 typedef struct ForPortionOfClause
 {
@@ -1632,6 +1633,7 @@ typedef struct ForPortionOfClause
 	Node	   *target;			/* Expr from FOR PORTION OF col (...) syntax */
 	Node	   *target_start;	/* Expr from FROM ... TO ... syntax */
 	Node	   *target_end;		/* Expr from FROM ... TO ... syntax */
+	bool		until_changed;	/* FROM ... UNTIL CHANGED? */
 } ForPortionOfClause;
 
 /*

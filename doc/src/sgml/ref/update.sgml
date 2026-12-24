@@ -36,7 +36,7 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
 
 <phrase>where <replaceable class="parameter">for_portion_of_target</replaceable> is:</phrase>
 
-{ FROM <replaceable class="parameter">start_time</replaceable> TO <replaceable class="parameter">end_time</replaceable> |
+{ FROM <replaceable class="parameter">start_time</replaceable> { TO <replaceable class="parameter">end_time</replaceable> | UNTIL CHANGED } |
   ( <replaceable class="parameter">portion</replaceable> ) }
 </synopsis>
  </refsynopsisdiv>
@@ -174,6 +174,15 @@ UPDATE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
       <replaceable class="parameter">portion</replaceable> is an expression
       that yields a value of the same type as <replaceable
       class="parameter">range_column_name</replaceable>.
+     </para>
+     <para>
+      With <literal>FROM</literal> <replaceable
+      class="parameter">start_time</replaceable> <literal>UNTIL
+      CHANGED</literal>, only rows whose range contains <replaceable
+      class="parameter">start_time</replaceable> are affected, and the portion
+      ends where the range of the respective row ends.  In other words, the
+      update applies until the point where the existing data changes the next
+      time.  This is not supported for multirange columns.
      </para>
     </listitem>
    </varlistentry>
@@ -592,6 +601,17 @@ UPDATE films SET kind = 'Dramatic' WHERE CURRENT OF c_films;
 <programlisting>
 UPDATE products
   FOR PORTION OF valid_at FROM '2023-09-01' TO '2025-03-01'
+  SET price = 12.00
+  WHERE product_no = 5;
+</programlisting>
+  </para>
+
+  <para>
+   Change a price from some day on, but only until the date of the next price
+   change that is already recorded:
+<programlisting>
+UPDATE products
+  FOR PORTION OF valid_at FROM '2023-09-01' UNTIL CHANGED
   SET price = 12.00
   WHERE product_no = 5;
 </programlisting>

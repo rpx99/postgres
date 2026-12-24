@@ -2252,4 +2252,31 @@ DELETE FROM fpo_amb FOR PORTION OF valid_at FROM 30 TO 40 t
 SELECT * FROM fpo_amb ORDER BY id, valid_at;
 DROP TABLE fpo_amb;
 
+-- UNTIL CHANGED affects only the row that contains the start.
+CREATE TABLE fpo_until (id int, valid_at int4range, name text);
+INSERT INTO fpo_until VALUES
+  (1, '(,10)', 'a'), (1, '[10,20)', 'b'), (1, '[20,30)', 'c'), (1, '[40,)', 'd');
+UPDATE fpo_until FOR PORTION OF valid_at FROM 15 UNTIL CHANGED SET name = 'b2';
+UPDATE fpo_until FOR PORTION OF valid_at FROM 20 UNTIL CHANGED SET name = 'c2';
+DELETE FROM fpo_until FOR PORTION OF valid_at FROM 50 UNTIL CHANGED;
+UPDATE fpo_until FOR PORTION OF valid_at FROM NULL UNTIL CHANGED SET name = 'a2';
+-- there's nothing at this point
+UPDATE fpo_until FOR PORTION OF valid_at FROM 30 UNTIL CHANGED SET name = 'x';
+SELECT * FROM fpo_until ORDER BY valid_at;
+CREATE VIEW fpo_until_v AS SELECT * FROM fpo_until;
+CREATE RULE fpo_until_r AS ON INSERT TO fpo_until_v DO INSTEAD
+  UPDATE fpo_until FOR PORTION OF valid_at FROM lower(new.valid_at) UNTIL CHANGED SET name = new.name; -- error
+CREATE FUNCTION fpo_until_f(a int) RETURNS void LANGUAGE sql BEGIN ATOMIC
+  UPDATE fpo_until FOR PORTION OF valid_at FROM a UNTIL CHANGED SET name = 'f';
+END;
+SELECT pg_get_functiondef('fpo_until_f'::regproc);
+SELECT fpo_until_f(25);
+SELECT * FROM fpo_until ORDER BY valid_at;
+DROP TABLE fpo_until CASCADE;
+-- "changed" is not reserved
+SELECT 1 AS changed, 2 changed;
+CREATE TABLE fpo_changed (changed int, valid_at int4multirange);
+UPDATE fpo_changed FOR PORTION OF valid_at FROM 1 UNTIL CHANGED SET changed = 1; -- error
+DROP TABLE fpo_changed;
+
 RESET datestyle;

@@ -384,6 +384,13 @@ DELETE FROM products
   </para>
 
   <para>
+   To change data from some point on, but only until it changes the next time
+   anyway, use <literal>FROM ... UNTIL CHANGED</literal>.  This affects only
+   the row that is valid at the given point, from there to the end of its
+   application time.
+  </para>
+
+  <para>
    The bounds given to <literal>FOR PORTION OF</literal> must be constant.
    Functions like <literal>now()</literal>, parameters, and
    <application>PL/pgSQL</application> variables are allowed, but column

@@ -2408,6 +2408,11 @@ typedef struct OnConflictExpr
  * If the user used the FROM ... TO ... syntax, we save the individual
  * expressions so that we can deparse them.
  *
+ * FROM ... UNTIL CHANGED stands for the portion from the given bound to the
+ * end of the row that contains it.  We use a targetRange without an upper
+ * bound, and the additional condition that the row does not start later.
+ * Then the intersection and the leftovers are right for each row.
+ *
  * In the executor we'll also build an intersect expression between the
  * targeted range and the range column, so that we can update the start/end
  * bounds of the UPDATE'd record.
@@ -2419,12 +2424,14 @@ typedef struct ForPortionOfExpr
 	Var		   *rangeVar;		/* Range column */
 	Node	   *targetFrom;		/* FOR PORTION OF FROM bound, if given */
 	Node	   *targetTo;		/* FOR PORTION OF TO bound, if given */
+	bool		untilChanged;	/* FOR PORTION OF ... UNTIL CHANGED? */
 	Node	   *targetRange;	/* FOR PORTION OF bounds as a range/multirange */
 	Param	   *targetParam;	/* PARAM_EXEC Param holding the value of
 								 * targetRange, if the planner made one */
 	Oid			rangeType;		/* (base)type of targetRange */
 	bool		isDomain;		/* Is rangeVar a domain? */
-	Node	   *overlapsExpr;	/* range && targetRange */
+	Node	   *overlapsExpr;	/* range && targetRange; for UNTIL CHANGED,
+								 * also targetRange &> range */
 	List	   *rangeTargetList;	/* List of TargetEntrys to set the time
 									 * column(s) */
 	Oid			withoutPortionProc; /* SRF proc for old_range - target_range */
