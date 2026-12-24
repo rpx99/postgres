@@ -219,12 +219,18 @@
     If an <command>UPDATE</command> or <command>DELETE</command> uses
     <literal>FOR PORTION OF</literal>, causing new rows to be inserted
     to preserve the leftover untargeted part of modified records, then
-    <command>INSERT</command> triggers are fired for each inserted
-    row. Each row is inserted separately, so they fire their own
-    statement triggers, and they have their own transition tables.
-    (The <literal>BEFORE DELETE/UPDATE</literal> triggers are fired first,
-    then <literal>BEFORE INSERT</literal>, then <literal>AFTER
-    INSERT</literal>, then <literal>AFTER DELETE/UPDATE</literal>.)
+    row-level <command>INSERT</command> triggers are fired for each inserted
+    row.  If at least one row is inserted, statement-level
+    <command>INSERT</command> triggers are fired, too, once for the whole
+    command and on the table named in the command.  Their transition table
+    contains all rows inserted that way.  As usual, <literal>AFTER</literal>
+    triggers are fired at the end of the command: first the row-level
+    triggers, in the order in which the rows were changed, then the
+    statement-level <command>UPDATE</command> or <command>DELETE</command>
+    triggers, then the statement-level <command>INSERT</command> triggers.
+    A <literal>BEFORE INSERT</literal> row-level trigger must not return
+    <symbol>NULL</symbol> for such a row; that is an error, since data
+    outside the targeted portion would be lost.
    </para>
 
    <para>

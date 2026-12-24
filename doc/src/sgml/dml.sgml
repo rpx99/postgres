@@ -386,13 +386,23 @@ DELETE FROM products
   <para>
    The bounds given to <literal>FOR PORTION OF</literal> must be constant.
    Functions like <literal>now()</literal> are allowed, but column references
-   are not.
+   and volatile functions are not.  The bounds are evaluated once, when the
+   command starts.
+  </para>
+
+  <para>
+   <literal>FOR PORTION OF</literal> can be used with <link
+   linkend="sql-createview-updatable-views">automatically updatable
+   views</link>, but not with views that have an <literal>INSTEAD OF</literal>
+   trigger or a rule for the command, because those know nothing about the
+   targeted portion.
   </para>
 
   <para>
    When temporal leftovers are inserted, all <literal>INSERT</literal>
    triggers are fired, but permission checks for inserting rows are
-   skipped.
+   skipped.  See <xref linkend="trigger-definition"/> for details about the
+   triggers.
   </para>
 
   <para>

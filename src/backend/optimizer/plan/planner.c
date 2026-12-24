@@ -152,7 +152,21 @@ typedef struct
 	int			sublevels_up;
 } preprocess_subquery_phvs_context;
 
+/* Context for replacing the bounds of FOR PORTION OF */
+typedef struct
+{
+	Node	   *targetRange;	/* the expression to replace ... */
+	Node	   *replacement;	/* ... and what to replace it with */
+	Node	   *overlapsExpr;	/* the FOR PORTION OF qual */
+	bool		found;			/* did we replace anything? */
+} replace_for_portion_of_context;
+
 /* Local functions */
+static void preprocess_for_portion_of(PlannerInfo *root);
+static Node *replace_for_portion_of_qual(Node *node,
+										 replace_for_portion_of_context *context);
+static Node *replace_for_portion_of_target(Node *node,
+										   replace_for_portion_of_context *context);
 static Node *preprocess_expression(PlannerInfo *root, Node *expr, int kind);
 static void preprocess_qual_conditions(PlannerInfo *root, Node *jtnode);
 static Bitmapset *find_having_conflicts(Query *parse, Index group_rtindex);
@@ -860,32 +874,11 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 	transform_MERGE_to_join(parse);
 
 	/*
-	 * Reject FOR PORTION OF on a generated column.  We can't write to a
-	 * virtual generated column, and a stored generated column should be
-	 * written by its own expression.
-	 *
-	 * We do this in the planner rather than parse analysis so that updatable
-	 * views have been rewritten; otherwise they would mask which columns are
-	 * generated.  We need to check before preprocess_relation_rtes(), so that
-	 * for virtual generated columns we still have the rangeVar.  After that
-	 * it is replaced by the column's expression.
-	 *
-	 * XXX: We plan to implement PERIODs as stored generated columns, so later
-	 * we will loosen this restriction if the column belongs to a PERIOD.
+	 * Check the FOR PORTION OF clause, and arrange to compute its bounds only
+	 * once.
 	 */
 	if (parse->forPortionOf)
-	{
-		ForPortionOfExpr *forPortionOf = parse->forPortionOf;
-		RangeTblEntry *rte = rt_fetch(parse->resultRelation, parse->rtable);
-
-		if (get_attgenerated(rte->relid, forPortionOf->rangeVar->varattno))
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("cannot use generated column \"%s\" in FOR PORTION OF",
-							get_attname(rte->relid,
-										forPortionOf->rangeVar->varattno,
-										false))));
-	}
+		preprocess_for_portion_of(root);
 
 	/*
 	 * Scan the rangetable for relation RTEs and retrieve the necessary
@@ -1100,18 +1093,6 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 								  parse->onConflict->onConflictWhere,
 								  EXPRKIND_QUAL);
 		/* exclRelTlist contains only Vars, so no preprocessing needed */
-	}
-
-	if (parse->forPortionOf)
-	{
-		parse->forPortionOf->targetRange =
-			preprocess_expression(root,
-								  parse->forPortionOf->targetRange,
-								  EXPRKIND_TARGET);
-		if (contain_volatile_functions(parse->forPortionOf->targetRange))
-			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("FOR PORTION OF bounds cannot contain volatile functions")));
 	}
 
 	foreach(l, parse->mergeActionList)
@@ -1430,6 +1411,135 @@ subquery_planner(PlannerGlobal *glob, Query *parse, char *plan_name,
 	set_cheapest(final_rel);
 
 	return root;
+}
+
+/*
+ * preprocess_for_portion_of
+ *		Prepare the FOR PORTION OF clause of an UPDATE or DELETE.
+ *
+ * The targeted portion is needed in up to three places: the qual that finds
+ * the overlapping rows, the new value of the range column, and the executor
+ * code that computes the temporal leftovers.  All of them must agree, and we
+ * don't want to evaluate the user's expressions over and over again.  So
+ * unless the portion is a constant or a plain parameter, we make a PARAM_EXEC
+ * Param for it, which ModifyTable sets before it runs its subplan.
+ *
+ * The planner can't estimate the selectivity of such a Param.  That is
+ * intentional: it would have to call the functions in the bounds, but these
+ * should not run before execution starts, in particular not for EXPLAIN.
+ */
+static void
+preprocess_for_portion_of(PlannerInfo *root)
+{
+	Query	   *parse = root->parse;
+	ForPortionOfExpr *forPortionOf = parse->forPortionOf;
+	RangeTblEntry *rte = rt_fetch(parse->resultRelation, parse->rtable);
+	replace_for_portion_of_context context;
+	Node	   *targetRange;
+	Node	   *replacement;
+
+	/*
+	 * Reject FOR PORTION OF on a generated column.  We can't write to a
+	 * virtual generated column, and a stored generated column should be
+	 * written by its own expression.
+	 *
+	 * We do this in the planner rather than parse analysis so that updatable
+	 * views have been rewritten; otherwise they would mask which columns are
+	 * generated.  We need to check before preprocess_relation_rtes(), so that
+	 * for virtual generated columns we still have the rangeVar.  After that
+	 * it is replaced by the column's expression.
+	 *
+	 * XXX: We plan to implement PERIODs as stored generated columns, so later
+	 * we will loosen this restriction if the column belongs to a PERIOD.
+	 */
+	if (get_attgenerated(rte->relid, forPortionOf->rangeVar->varattno))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot use generated column \"%s\" in FOR PORTION OF",
+						get_attname(rte->relid,
+									forPortionOf->rangeVar->varattno,
+									false))));
+
+	/* It contains no Vars, Aggrefs or SubLinks, so this is all it needs */
+	targetRange = eval_const_expressions(root, forPortionOf->targetRange);
+
+	if (contain_volatile_functions(targetRange))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("FOR PORTION OF bounds cannot contain volatile functions")));
+
+	if (IsA(targetRange, Const) || IsA(targetRange, Param))
+		replacement = targetRange;
+	else
+	{
+		forPortionOf->targetParam =
+			generate_new_exec_param(root,
+									exprType(targetRange),
+									exprTypmod(targetRange),
+									exprCollation(targetRange));
+		replacement = (Node *) forPortionOf->targetParam;
+	}
+
+	/*
+	 * Replace the copies that the rewriter put into the query.  We look for
+	 * the whole expressions that it added, so as not to touch anything the
+	 * user wrote.
+	 */
+	context.targetRange = forPortionOf->targetRange;
+	context.replacement = replacement;
+	context.overlapsExpr = forPortionOf->overlapsExpr;
+	context.found = false;
+	parse->jointree = (FromExpr *)
+		replace_for_portion_of_qual((Node *) parse->jointree, &context);
+	if (!context.found)
+		elog(ERROR, "could not find FOR PORTION OF qual");
+
+	foreach_node(TargetEntry, range_tle, forPortionOf->rangeTargetList)
+	{
+		context.found = false;
+		foreach_node(TargetEntry, tle, parse->targetList)
+		{
+			if (tle->resjunk || tle->resno != range_tle->resno)
+				continue;
+			tle->expr = (Expr *)
+				replace_for_portion_of_target((Node *) tle->expr, &context);
+		}
+		if (!context.found)
+			elog(ERROR, "could not find FOR PORTION OF assignment");
+	}
+
+	forPortionOf->targetRange = targetRange;
+}
+
+/*
+ * Replace the targeted portion in all copies of the FOR PORTION OF qual.
+ */
+static Node *
+replace_for_portion_of_qual(Node *node,
+							replace_for_portion_of_context *context)
+{
+	if (node == NULL)
+		return NULL;
+	if (equal(node, context->overlapsExpr))
+		return replace_for_portion_of_target(node, context);
+	return expression_tree_mutator(node, replace_for_portion_of_qual, context);
+}
+
+/*
+ * Replace the targeted portion in an expression.
+ */
+static Node *
+replace_for_portion_of_target(Node *node,
+							  replace_for_portion_of_context *context)
+{
+	if (node == NULL)
+		return NULL;
+	if (equal(node, context->targetRange))
+	{
+		context->found = true;
+		return copyObject(context->replacement);
+	}
+	return expression_tree_mutator(node, replace_for_portion_of_target, context);
 }
 
 /*

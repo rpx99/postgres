@@ -1275,6 +1275,24 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 					splan->mergeJoinConditions = newMJC;
 				}
 
+				if (splan->forPortionOf)
+				{
+					ForPortionOfExpr *forPortionOf;
+
+					/*
+					 * The executor evaluates only the targeted portion.  That
+					 * has no Vars, but we need to see the functions in it.
+					 * The query tree shares this node, so make a copy.
+					 */
+					forPortionOf = makeNode(ForPortionOfExpr);
+					memcpy(forPortionOf, splan->forPortionOf,
+						   sizeof(ForPortionOfExpr));
+					forPortionOf->targetRange =
+						fix_scan_expr(root, forPortionOf->targetRange,
+									  rtoffset, 1);
+					splan->forPortionOf = (Node *) forPortionOf;
+				}
+
 				splan->nominalRelation += rtoffset;
 				if (splan->rootRelation)
 					splan->rootRelation += rtoffset;

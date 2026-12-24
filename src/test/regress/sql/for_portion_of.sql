@@ -2024,6 +2024,178 @@ DROP OPERATOR && (fpo_oprange, fpo_oprange);
 DROP FUNCTION fpo_oprange_overlaps;
 DROP TYPE fpo_oprange;
 
+-- INSERT triggers for temporal leftovers: statement-level triggers fire once
+-- per command, on the table named in the command, with one transition table
+-- holding all leftovers.  AFTER ROW triggers wait for the end of the command.
+CREATE TABLE fpo_trig_parent (id int, valid_at int4range, name text);
+CREATE TABLE fpo_trig_child (extra text) INHERITS (fpo_trig_parent);
+CREATE FUNCTION fpo_trig_log() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % % ON %', TG_WHEN, TG_OP, TG_LEVEL, TG_RELNAME;
+  RETURN NEW;
+END; $$;
+CREATE FUNCTION fpo_trig_log_new() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % % ON %: %', TG_WHEN, TG_OP, TG_LEVEL, TG_RELNAME,
+    (SELECT string_agg(n::text, ' ' ORDER BY n::text) FROM new_table n);
+  RETURN NULL;
+END; $$;
+DO $$
+DECLARE t text;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['fpo_trig_parent', 'fpo_trig_child'] LOOP
+    EXECUTE format('CREATE TRIGGER bs BEFORE INSERT OR UPDATE OR DELETE ON %I FOR EACH STATEMENT EXECUTE FUNCTION fpo_trig_log()', t);
+    EXECUTE format('CREATE TRIGGER asi AFTER INSERT ON %I REFERENCING NEW TABLE AS new_table FOR EACH STATEMENT EXECUTE FUNCTION fpo_trig_log_new()', t);
+    EXECUTE format('CREATE TRIGGER asu AFTER UPDATE OR DELETE ON %I FOR EACH STATEMENT EXECUTE FUNCTION fpo_trig_log()', t);
+    EXECUTE format('CREATE TRIGGER ar AFTER INSERT OR UPDATE ON %I FOR EACH ROW EXECUTE FUNCTION fpo_trig_log()', t);
+  END LOOP;
+END; $$;
+SET session_replication_role = replica;
+INSERT INTO fpo_trig_parent VALUES (1, '[1,100)', 'parent');
+INSERT INTO fpo_trig_child VALUES (2, '[1,100)', 'child', 'extra');
+RESET session_replication_role;
+UPDATE fpo_trig_parent FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x';
+UPDATE fpo_trig_child FOR PORTION OF valid_at FROM 30 TO 40 SET name = 'y';
+DELETE FROM fpo_trig_parent FOR PORTION OF valid_at FROM 50 TO 60;
+-- no leftovers, so no INSERT triggers
+UPDATE fpo_trig_parent FOR PORTION OF valid_at FROM NULL TO NULL SET name = 'z';
+DROP TABLE fpo_trig_child, fpo_trig_parent;
+DROP FUNCTION fpo_trig_log;
+DROP FUNCTION fpo_trig_log_new;
+
+-- An AFTER ROW trigger may change other rows that the command has yet to
+-- reach, just as with a plain UPDATE.
+CREATE TABLE fpo_trig_sibling (id int, valid_at int4range, name text, n int DEFAULT 0);
+INSERT INTO fpo_trig_sibling SELECT i, '[1,100)', 'row' FROM generate_series(1, 3) i;
+CREATE FUNCTION fpo_trig_sibling_f() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE fpo_trig_sibling SET n = n + 1 WHERE id <> NEW.id;
+  RETURN NULL;
+END; $$;
+CREATE TRIGGER fpo_trig_sibling_t AFTER INSERT ON fpo_trig_sibling
+  FOR EACH ROW EXECUTE FUNCTION fpo_trig_sibling_f();
+UPDATE fpo_trig_sibling FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x';
+SELECT * FROM fpo_trig_sibling ORDER BY id, valid_at;
+DELETE FROM fpo_trig_sibling FOR PORTION OF valid_at FROM 15 TO 17 WHERE id < 3;
+SELECT * FROM fpo_trig_sibling ORDER BY id, valid_at;
+DROP TABLE fpo_trig_sibling;
+DROP FUNCTION fpo_trig_sibling_f;
+
+-- A BEFORE INSERT trigger can't drop temporal leftovers, since that would
+-- lose history outside the targeted portion.
+CREATE FUNCTION fpo_trig_skip() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RETURN NULL;
+END; $$;
+CREATE TABLE fpo_trig_null (id int, valid_at int4range, name text);
+INSERT INTO fpo_trig_null VALUES (1, '[1,100)', 'one');
+CREATE TRIGGER fpo_skip BEFORE INSERT ON fpo_trig_null
+  FOR EACH ROW EXECUTE FUNCTION fpo_trig_skip();
+UPDATE fpo_trig_null FOR PORTION OF valid_at FROM 10 TO 20 SET name = 'x'; -- error
+DELETE FROM fpo_trig_null FOR PORTION OF valid_at FROM 10 TO 20; -- error
+-- without leftovers there is nothing to lose
+UPDATE fpo_trig_null FOR PORTION OF valid_at FROM NULL TO NULL SET name = 'y';
+SELECT * FROM fpo_trig_null;
+DROP TABLE fpo_trig_null;
+-- the same with the trigger on a partition
+CREATE TABLE fpo_trig_null (id int, valid_at int4range, name text) PARTITION BY LIST (id);
+CREATE TABLE fpo_trig_null_1 PARTITION OF fpo_trig_null FOR VALUES IN (1);
+INSERT INTO fpo_trig_null VALUES (1, '[1,100)', 'one');
+CREATE TRIGGER fpo_skip BEFORE INSERT ON fpo_trig_null_1
+  FOR EACH ROW EXECUTE FUNCTION fpo_trig_skip();
+DELETE FROM fpo_trig_null FOR PORTION OF valid_at FROM 10 TO 20; -- error
+SELECT * FROM fpo_trig_null;
+DROP TABLE fpo_trig_null;
+DROP FUNCTION fpo_trig_skip;
+
+-- The bounds are evaluated once per command, however many rows there are.
+CREATE FUNCTION fpo_bound(i int) RETURNS int STABLE LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'evaluating bound %', i;
+  RETURN i;
+END; $$;
+CREATE TABLE fpo_once (id int, valid_at int4range, name text);
+INSERT INTO fpo_once SELECT i, '[1,100)', 'row' FROM generate_series(1, 3) i;
+UPDATE fpo_once FOR PORTION OF valid_at FROM fpo_bound(10) TO fpo_bound(20) SET name = 'x';
+DELETE FROM fpo_once FOR PORTION OF valid_at (int4range(fpo_bound(30), 40));
+SELECT * FROM fpo_once ORDER BY id, valid_at;
+-- not even once when only planning
+EXPLAIN (COSTS OFF)
+UPDATE fpo_once FOR PORTION OF valid_at FROM fpo_bound(10) TO fpo_bound(20) SET name = 'x';
+-- the value can be used for index scans and in joins
+CREATE INDEX fpo_once_idx ON fpo_once USING gist (valid_at);
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF)
+DELETE FROM fpo_once FOR PORTION OF valid_at FROM fpo_bound(50) TO fpo_bound(60)
+  USING generate_series(1, 2) g WHERE g = id;
+DELETE FROM fpo_once FOR PORTION OF valid_at FROM fpo_bound(50) TO fpo_bound(60)
+  USING generate_series(1, 2) g WHERE g = id;
+RESET enable_seqscan;
+SELECT * FROM fpo_once ORDER BY id, valid_at;
+-- as a parameter of a generic plan, and in a CTE
+SET plan_cache_mode = force_generic_plan;
+PREPARE fpo_once_p(int, int) AS
+  WITH u AS (
+    UPDATE fpo_once FOR PORTION OF valid_at FROM fpo_bound($1) TO $2 SET name = 'cte'
+      WHERE id = 3 RETURNING *)
+  SELECT * FROM u;
+EXECUTE fpo_once_p(70, 75);
+EXECUTE fpo_once_p(80, 85);
+RESET plan_cache_mode;
+DEALLOCATE fpo_once_p;
+-- replacing the function invalidates a cached plan
+PREPARE fpo_once_p AS
+  DELETE FROM fpo_once FOR PORTION OF valid_at FROM fpo_bound(90) TO 95 WHERE id = 3;
+EXECUTE fpo_once_p;
+CREATE OR REPLACE FUNCTION fpo_bound(i int) RETURNS int STABLE LANGUAGE sql AS 'SELECT 91';
+EXPLAIN (COSTS OFF, VERBOSE) EXECUTE fpo_once_p;
+DEALLOCATE fpo_once_p;
+DROP TABLE fpo_once;
+DROP FUNCTION fpo_bound;
+
+-- WITH CHECK OPTION names the row the command wrote, not a leftover, if both
+-- violate it.
+CREATE TABLE fpo_wco (id int, valid_at int4range, price int);
+INSERT INTO fpo_wco VALUES (1, '[1,100)', 5);
+CREATE VIEW fpo_wco_v AS SELECT * FROM fpo_wco
+  WHERE upper(valid_at) - lower(valid_at) = 99 WITH CHECK OPTION;
+UPDATE fpo_wco_v FOR PORTION OF valid_at FROM 10 TO 20 SET price = 50; -- error
+DROP TABLE fpo_wco CASCADE;
+-- here only the leftovers violate it, so one of them is named
+CREATE TABLE fpo_wco (id int, valid_at int4range, price int);
+INSERT INTO fpo_wco VALUES (1, '[1,100)', 5);
+CREATE VIEW fpo_wco_v AS SELECT * FROM fpo_wco
+  WHERE upper(valid_at) - lower(valid_at) IN (10, 99) WITH CHECK OPTION;
+UPDATE fpo_wco_v FOR PORTION OF valid_at FROM 10 TO 20 SET price = 6; -- error
+DROP TABLE fpo_wco CASCADE;
+-- the same if the update moves the row to another partition
+CREATE TABLE fpo_wco (id int, valid_at int4range, price int) PARTITION BY LIST (id);
+CREATE TABLE fpo_wco_1 PARTITION OF fpo_wco FOR VALUES IN (1);
+CREATE TABLE fpo_wco_2 PARTITION OF fpo_wco FOR VALUES IN (2);
+INSERT INTO fpo_wco VALUES (1, '[1,100)', 5);
+CREATE VIEW fpo_wco_v AS SELECT * FROM fpo_wco
+  WHERE upper(valid_at) - lower(valid_at) = 99 WITH CHECK OPTION;
+UPDATE fpo_wco_v FOR PORTION OF valid_at FROM 10 TO 20 SET id = 2, price = 50; -- error
+CREATE OR REPLACE VIEW fpo_wco_v AS SELECT * FROM fpo_wco
+  WHERE price < 10 WITH CHECK OPTION;
+UPDATE fpo_wco_v FOR PORTION OF valid_at FROM 10 TO 20 SET id = 2, price = 6
+  RETURNING OLD.*, NEW.*;
+SELECT tableoid::regclass, * FROM fpo_wco ORDER BY id, valid_at;
+DROP TABLE fpo_wco CASCADE;
+
+-- RETURNING must survive that a leftover goes to the same partition as the
+-- moved row, which has its own column order here.
+CREATE TABLE fpo_move (id int, valid_at int4range, name text)
+  PARTITION BY RANGE (lower(valid_at));
+CREATE TABLE fpo_move_1 PARTITION OF fpo_move FOR VALUES FROM (0) TO (10);
+CREATE TABLE fpo_move_2 (name text, valid_at int4range, id int);
+ALTER TABLE fpo_move ATTACH PARTITION fpo_move_2 FOR VALUES FROM (10) TO (1000);
+INSERT INTO fpo_move VALUES (1, '[1,100)', 'old name');
+UPDATE fpo_move FOR PORTION OF valid_at FROM 20 TO 30 SET name = 'new name'
+  RETURNING OLD.*, NEW.*;
+SELECT tableoid::regclass, * FROM fpo_move ORDER BY valid_at;
+DROP TABLE fpo_move;
+
 -- A view may show the range column under two names.
 CREATE TABLE fpo_twice (id int, valid_at int4range, name text);
 INSERT INTO fpo_twice VALUES (1, '[1,100)', 'one');

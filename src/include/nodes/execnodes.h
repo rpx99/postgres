@@ -39,7 +39,6 @@
 #include "partitioning/partdefs.h"
 #include "storage/buf.h"
 #include "utils/reltrigger.h"
-#include "utils/typcache.h"
 
 
 /*
@@ -468,19 +467,32 @@ typedef struct MergeActionState
 } MergeActionState;
 
 /*
+ * ForPortionOfTarget
+ *
+ * Executor state of a FOR PORTION OF operation that is common to all its
+ * result relations.
+ */
+typedef struct ForPortionOfTarget
+{
+	ExprState  *fpt_rangeExpr;	/* computes the targeted portion */
+	Datum		fpt_range;		/* its value, valid once execution started */
+	FmgrInfo	fpt_withoutPortion; /* SRF for old range - targeted portion */
+	bool		fpt_haveLeftovers;	/* did we insert any temporal leftovers? */
+
+	/* controls transition table population for temporal leftovers */
+	struct TransitionCaptureState *fpt_transition_capture;
+} ForPortionOfTarget;
+
+/*
  * ForPortionOfState
  *
- * Executor state of a FOR PORTION OF operation.
+ * Executor state of a FOR PORTION OF operation for one result relation.
  */
 typedef struct ForPortionOfState
 {
 	NodeTag		type;
 
-	Oid			fp_rangeType;	/* the base type (not domain) of the FOR
-								 * PORTION OF expression */
 	int			fp_rangeAttno;	/* the attno of the range column */
-	Datum		fp_targetRange; /* the range/multirange from FOR PORTION OF */
-	TypeCacheEntry *fp_leftoverstypcache;	/* type cache entry of the range */
 	TupleTableSlot *fp_Existing;	/* slot to store old tuple */
 	TupleTableSlot *fp_Leftover;	/* slot to store leftover */
 } ForPortionOfState;
@@ -1484,6 +1496,9 @@ typedef struct ModifyTableState
 
 	/* controls transition table population for INSERT...ON CONFLICT UPDATE */
 	struct TransitionCaptureState *mt_oc_transition_capture;
+
+	/* For FOR PORTION OF, the state shared by all result relations */
+	ForPortionOfTarget *mt_forPortionOfTarget;
 
 	/*
 	 * Flags showing which MERGE subcommands are present (INSERT, UPDATE, or

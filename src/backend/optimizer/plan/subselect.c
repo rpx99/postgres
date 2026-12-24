@@ -2677,6 +2677,7 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 {
 	finalize_primnode_context context;
 	int			locally_added_param;
+	int			fpo_param = -1;
 	Bitmapset  *nestloop_params;
 	Bitmapset  *initExtParam;
 	Bitmapset  *initSetParam;
@@ -2978,6 +2979,18 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 											  locally_added_param);
 				scan_params = bms_add_member(bms_copy(scan_params),
 											 locally_added_param);
+
+				/* The subplan may also reference the FOR PORTION OF target */
+				if (mtplan->forPortionOf)
+				{
+					Param	   *param = ((ForPortionOfExpr *) mtplan->forPortionOf)->targetParam;
+
+					if (param)
+					{
+						fpo_param = param->paramid;
+						valid_params = bms_add_member(valid_params, fpo_param);
+					}
+				}
 				finalize_primnode((Node *) mtplan->returningLists,
 								  &context);
 				finalize_primnode((Node *) mtplan->onConflictSet,
@@ -3238,6 +3251,8 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 		context.paramids = bms_del_member(context.paramids,
 										  locally_added_param);
 	}
+	if (fpo_param >= 0)
+		context.paramids = bms_del_member(context.paramids, fpo_param);
 
 	/* Now we have all the paramids referenced in this node and children */
 

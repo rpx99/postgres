@@ -8517,9 +8517,9 @@ find_param_referent(Param *param, deparse_context *context,
 	*ancestor_cell_p = NULL;
 
 	/*
-	 * If it's a PARAM_EXEC parameter, look for a matching NestLoopParam or
-	 * SubPlan argument.  This will necessarily be in some ancestor of the
-	 * current expression's Plan node.
+	 * If it's a PARAM_EXEC parameter, look for a matching NestLoopParam, FOR
+	 * PORTION OF target or SubPlan argument.  This will necessarily be in
+	 * some ancestor of the current expression's Plan node.
 	 */
 	if (param->paramkind == PARAM_EXEC)
 	{
@@ -8554,6 +8554,26 @@ find_param_referent(Param *param, deparse_context *context,
 						*ancestor_cell_p = lc;
 						return (Node *) nlp->paramval;
 					}
+				}
+			}
+
+			/*
+			 * ModifyTable provides the targeted portion of FOR PORTION OF.
+			 */
+			if (IsA(ancestor, ModifyTable) &&
+				((ModifyTable *) ancestor)->forPortionOf)
+			{
+				ForPortionOfExpr *forPortionOf;
+
+				forPortionOf = (ForPortionOfExpr *)
+					((ModifyTable *) ancestor)->forPortionOf;
+				if (forPortionOf->targetParam &&
+					forPortionOf->targetParam->paramid == param->paramid)
+				{
+					/* Found a match, so return it */
+					*dpns_p = dpns;
+					*ancestor_cell_p = lc;
+					return forPortionOf->targetRange;
 				}
 			}
 

@@ -2420,6 +2420,8 @@ typedef struct ForPortionOfExpr
 	Node	   *targetFrom;		/* FOR PORTION OF FROM bound, if given */
 	Node	   *targetTo;		/* FOR PORTION OF TO bound, if given */
 	Node	   *targetRange;	/* FOR PORTION OF bounds as a range/multirange */
+	Param	   *targetParam;	/* PARAM_EXEC Param holding the value of
+								 * targetRange, if the planner made one */
 	Oid			rangeType;		/* (base)type of targetRange */
 	bool		isDomain;		/* Is rangeVar a domain? */
 	Node	   *overlapsExpr;	/* range && targetRange */
