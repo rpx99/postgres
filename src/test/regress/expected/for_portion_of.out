@@ -3239,6 +3239,9 @@ BEGIN
   RETURN i;
 END; $$;
 CREATE TABLE fpo_once (id int, valid_at int4range, name text);
+-- This index prevents HOT updates.  Otherwise the planner could not use the one
+-- we create below while some older transaction is still running.
+CREATE INDEX ON fpo_once (valid_at);
 INSERT INTO fpo_once SELECT i, '[1,100)', 'row' FROM generate_series(1, 3) i;
 UPDATE fpo_once FOR PORTION OF valid_at FROM fpo_bound(10) TO fpo_bound(20) SET name = 'x';
 NOTICE:  evaluating bound 10
