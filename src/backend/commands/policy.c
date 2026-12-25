@@ -25,6 +25,7 @@
 #include "catalog/objectaccess.h"
 #include "catalog/pg_authid.h"
 #include "catalog/pg_policy.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/policy.h"
 #include "miscadmin.h"
@@ -101,7 +102,7 @@ RangeVarCallbackForPolicy(const RangeVar *rv, Oid relid, Oid oldrelid,
  *	 representation.
  *
  * cmd_name - full string command name. Valid values are 'all', 'select',
- *			  'insert', 'update' and 'delete'.
+ *			  'insert', 'update', 'delete' and 'history'.
  *
  */
 static char
@@ -122,6 +123,8 @@ parse_policy_command(const char *cmd_name)
 		polcmd = ACL_UPDATE_CHR;
 	else if (strcmp(cmd_name, "delete") == 0)
 		polcmd = ACL_DELETE_CHR;
+	else if (strcmp(cmd_name, "history") == 0)
+		polcmd = ACL_SELECT_HISTORY_CHR;
 	else
 		elog(ERROR, "unrecognized policy command");
 
@@ -392,6 +395,7 @@ RemovePolicyById(Oid policy_id)
 	 * the owner).
 	 */
 	CacheInvalidateRelcache(rel);
+	InvalidateHistoryRelcache(RelationGetRelid(rel));
 
 	table_close(rel, NoLock);
 
@@ -563,6 +567,7 @@ RemoveRoleFromObjectPolicy(Oid roleid, Oid classid, Oid policy_id)
 		if (HeapTupleIsValid(reltup))
 		{
 			CacheInvalidateRelcacheByTuple(reltup);
+			InvalidateHistoryRelcache(relid);
 			ReleaseSysCache(reltup);
 		}
 	}
@@ -613,6 +618,11 @@ CreatePolicy(CreatePolicyStmt *stmt)
 
 	/* Parse command */
 	polcmd = parse_policy_command(stmt->cmd_name);
+
+	if (polcmd == ACL_SELECT_HISTORY_CHR && stmt->with_check != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("WITH CHECK cannot be applied to HISTORY")));
 
 	/*
 	 * If the command is SELECT or DELETE then WITH CHECK should be NULL.
@@ -770,6 +780,7 @@ CreatePolicy(CreatePolicyStmt *stmt)
 
 	/* Invalidate Relation Cache */
 	CacheInvalidateRelcache(target_table);
+	InvalidateHistoryRelcache(RelationGetRelid(target_table));
 
 	/* Clean up. */
 	heap_freetuple(policy_tuple);
@@ -918,6 +929,11 @@ AlterPolicy(AlterPolicyStmt *stmt)
 								&polcmd_isnull);
 	Assert(!polcmd_isnull);
 	polcmd = DatumGetChar(polcmd_datum);
+
+	if (polcmd == ACL_SELECT_HISTORY_CHR && stmt->with_check != NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("WITH CHECK cannot be applied to HISTORY")));
 
 	/*
 	 * If the command is SELECT or DELETE then WITH CHECK should be NULL.
@@ -1108,6 +1124,7 @@ AlterPolicy(AlterPolicyStmt *stmt)
 
 	/* Invalidate Relation Cache */
 	CacheInvalidateRelcache(target_table);
+	InvalidateHistoryRelcache(RelationGetRelid(target_table));
 
 	/* Clean up. */
 	systable_endscan(sscan);
@@ -1214,6 +1231,7 @@ rename_policy(RenameStmt *stmt)
 	 * (Ideally this should happen automatically...)
 	 */
 	CacheInvalidateRelcache(target_table);
+	InvalidateHistoryRelcache(RelationGetRelid(target_table));
 
 	/* Clean up. */
 	systable_endscan(sscan);

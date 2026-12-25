@@ -45,6 +45,7 @@
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
 #include "commands/matview.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
@@ -90,6 +91,9 @@ static void ExecutePlan(QueryDesc *queryDesc,
 						uint64 numberTuples,
 						ScanDirection direction,
 						DestReceiver *dest);
+static bool ExecCheckPermissionsSelected(Oid relOid, Oid userid,
+										 Bitmapset *selectedCols,
+										 AclMode requiredPerms);
 static bool ExecCheckPermissionsModified(Oid relOid, Oid userid,
 										 Bitmapset *modifiedCols,
 										 AclMode requiredPerms);
@@ -640,13 +644,28 @@ ExecCheckPermissions(List *rangeTable, List *rteperminfos,
 		RTEPermissionInfo *perminfo = lfirst_node(RTEPermissionInfo, l);
 
 		Assert(OidIsValid(perminfo->relid));
+
+		/*
+		 * If the rewriter has added a history table, the privileges are
+		 * checked on the table that it belongs to.
+		 */
+		if (perminfo->requiredPerms == 0)
+			continue;
+
 		result = ExecCheckOneRelPerms(perminfo);
 		if (!result)
 		{
 			if (ereport_on_violation)
+			{
+				/* Privileges for a history table are those of its table */
+				Oid			relid = GetSystemVersionedTable(perminfo->relid);
+
+				if (!OidIsValid(relid))
+					relid = perminfo->relid;
 				aclcheck_error(ACLCHECK_NO_PRIV,
-							   get_relkind_objtype(get_rel_relkind(perminfo->relid)),
-							   get_rel_name(perminfo->relid));
+							   get_relkind_objtype(get_rel_relkind(relid)),
+							   get_rel_name(relid));
+			}
 			return false;
 		}
 	}
@@ -693,13 +712,12 @@ ExecCheckOneRelPerms(RTEPermissionInfo *perminfo)
 	remainingPerms = requiredPerms & ~relPerms;
 	if (remainingPerms != 0)
 	{
-		int			col = -1;
-
 		/*
 		 * If we lack any permissions that exist only as relation permissions,
 		 * we can fail straight away.
 		 */
-		if (remainingPerms & ~(ACL_SELECT | ACL_INSERT | ACL_UPDATE))
+		if (remainingPerms & ~(ACL_SELECT | ACL_SELECT_HISTORY |
+							   ACL_INSERT | ACL_UPDATE))
 			return false;
 
 		/*
@@ -709,40 +727,19 @@ ExecCheckOneRelPerms(RTEPermissionInfo *perminfo)
 		 * to report a column-level error if we have some but not all of the
 		 * column privileges.
 		 */
-		if (remainingPerms & ACL_SELECT)
-		{
-			/*
-			 * When the query doesn't explicitly reference any columns (for
-			 * example, SELECT COUNT(*) FROM table), allow the query if we
-			 * have SELECT on any column of the rel, as per SQL spec.
-			 */
-			if (bms_is_empty(perminfo->selectedCols))
-			{
-				if (pg_attribute_aclcheck_all(relOid, userid, ACL_SELECT,
-											  ACLMASK_ANY) != ACLCHECK_OK)
-					return false;
-			}
+		if (remainingPerms & ACL_SELECT &&
+			!ExecCheckPermissionsSelected(relOid,
+										  userid,
+										  perminfo->selectedCols,
+										  ACL_SELECT))
+			return false;
 
-			while ((col = bms_next_member(perminfo->selectedCols, col)) >= 0)
-			{
-				/* bit #s are offset by FirstLowInvalidHeapAttributeNumber */
-				AttrNumber	attno = col + FirstLowInvalidHeapAttributeNumber;
-
-				if (attno == InvalidAttrNumber)
-				{
-					/* Whole-row reference, must have priv on all cols */
-					if (pg_attribute_aclcheck_all(relOid, userid, ACL_SELECT,
-												  ACLMASK_ALL) != ACLCHECK_OK)
-						return false;
-				}
-				else
-				{
-					if (pg_attribute_aclcheck(relOid, attno, userid,
-											  ACL_SELECT) != ACLCHECK_OK)
-						return false;
-				}
-			}
-		}
+		if (remainingPerms & ACL_SELECT_HISTORY &&
+			!ExecCheckPermissionsSelected(relOid,
+										  userid,
+										  perminfo->selectedCols,
+										  ACL_SELECT_HISTORY))
+			return false;
 
 		/*
 		 * Basically the same for the mod columns, for both INSERT and UPDATE
@@ -762,6 +759,52 @@ ExecCheckOneRelPerms(RTEPermissionInfo *perminfo)
 										  ACL_UPDATE))
 			return false;
 	}
+	return true;
+}
+
+/*
+ * ExecCheckPermissionsSelected
+ *		Check SELECT or SELECT HISTORY access permissions for the columns that
+ *		are read
+ */
+static bool
+ExecCheckPermissionsSelected(Oid relOid, Oid userid, Bitmapset *selectedCols,
+							 AclMode requiredPerms)
+{
+	int			col = -1;
+
+	/*
+	 * When the query doesn't explicitly reference any columns (for example,
+	 * SELECT COUNT(*) FROM table), allow the query if we have the privilege
+	 * on any column of the rel, as per SQL spec.
+	 */
+	if (bms_is_empty(selectedCols))
+	{
+		if (pg_attribute_aclcheck_all(relOid, userid, requiredPerms,
+									  ACLMASK_ANY) != ACLCHECK_OK)
+			return false;
+	}
+
+	while ((col = bms_next_member(selectedCols, col)) >= 0)
+	{
+		/* bit #s are offset by FirstLowInvalidHeapAttributeNumber */
+		AttrNumber	attno = col + FirstLowInvalidHeapAttributeNumber;
+
+		if (attno == InvalidAttrNumber)
+		{
+			/* Whole-row reference, must have priv on all cols */
+			if (pg_attribute_aclcheck_all(relOid, userid, requiredPerms,
+										  ACLMASK_ALL) != ACLCHECK_OK)
+				return false;
+		}
+		else
+		{
+			if (pg_attribute_aclcheck(relOid, attno, userid,
+									  requiredPerms) != ACLCHECK_OK)
+				return false;
+		}
+	}
+
 	return true;
 }
 
@@ -830,7 +873,7 @@ ExecCheckXactReadOnly(PlannedStmt *plannedstmt)
 	{
 		RTEPermissionInfo *perminfo = lfirst_node(RTEPermissionInfo, l);
 
-		if ((perminfo->requiredPerms & (~ACL_SELECT)) == 0)
+		if ((perminfo->requiredPerms & ~(ACL_SELECT | ACL_SELECT_HISTORY)) == 0)
 			continue;
 
 		if (isTempNamespace(get_rel_namespace(perminfo->relid)))

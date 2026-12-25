@@ -63,6 +63,7 @@
 #include "catalog/pg_parameter_acl.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_tablespace.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
@@ -249,10 +250,10 @@ restrict_and_check_grant(bool is_grant, AclMode avail_goptions, bool all_privs,
 	switch (objtype)
 	{
 		case OBJECT_COLUMN:
-			whole_mask = ACL_ALL_RIGHTS_COLUMN;
+			whole_mask = ACL_ALL_RIGHTS_COLUMN | ACL_HISTORY_RIGHTS_COLUMN;
 			break;
 		case OBJECT_TABLE:
-			whole_mask = ACL_ALL_RIGHTS_RELATION;
+			whole_mask = ACL_ALL_RIGHTS_RELATION | ACL_HISTORY_RIGHTS_RELATION;
 			break;
 		case OBJECT_SEQUENCE:
 			whole_mask = ACL_ALL_RIGHTS_SEQUENCE;
@@ -418,6 +419,24 @@ ExecuteGrantStmt(GrantStmt *stmt)
 				 (int) stmt->targtype);
 	}
 
+	/*
+	 * The privileges for a history table are those for the history of the
+	 * table that it belongs to.
+	 */
+	if (stmt->targtype == ACL_TARGET_OBJECT && stmt->objtype == OBJECT_TABLE)
+	{
+		foreach_oid(relid, istmt.objects)
+		{
+			if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+				ereport(ERROR,
+						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+						 errmsg("cannot change privileges for history table \"%s\"",
+								get_rel_name(relid)),
+						 errhint("Grant or revoke SELECT HISTORY or DELETE HISTORY on table \"%s\" instead.",
+								 get_rel_name(GetSystemVersionedTable(relid)))));
+		}
+	}
+
 	/* all_privs to be filled below */
 	/* privileges to be filled below */
 	istmt.col_privs = NIL;		/* may get filled below */
@@ -461,7 +480,8 @@ ExecuteGrantStmt(GrantStmt *stmt)
 			 * sequence bits, and later do a more limited test when we know
 			 * the object type.
 			 */
-			all_privileges = ACL_ALL_RIGHTS_RELATION | ACL_ALL_RIGHTS_SEQUENCE;
+			all_privileges = ACL_ALL_RIGHTS_RELATION | ACL_ALL_RIGHTS_SEQUENCE |
+				ACL_HISTORY_RIGHTS_RELATION;
 			errormsg = gettext_noop("invalid privilege type %s for relation");
 			break;
 		case OBJECT_SEQUENCE:
@@ -978,7 +998,7 @@ ExecAlterDefaultPrivilegesStmt(ParseState *pstate, AlterDefaultPrivilegesStmt *s
 	switch (action->objtype)
 	{
 		case OBJECT_TABLE:
-			all_privileges = ACL_ALL_RIGHTS_RELATION;
+			all_privileges = ACL_ALL_RIGHTS_RELATION | ACL_HISTORY_RIGHTS_RELATION;
 			errormsg = gettext_noop("invalid privilege type %s for relation");
 			break;
 		case OBJECT_SEQUENCE:
@@ -1169,7 +1189,11 @@ SetDefaultACL(InternalDefaultACL *iacls)
 		case OBJECT_TABLE:
 			objtype = DEFACLOBJ_RELATION;
 			if (iacls->all_privs && this_privileges == ACL_NO_RIGHTS)
+			{
 				this_privileges = ACL_ALL_RIGHTS_RELATION;
+				if (!iacls->is_grant)
+					this_privileges |= ACL_HISTORY_RIGHTS_RELATION;
+			}
 			break;
 
 		case OBJECT_SEQUENCE:
@@ -1701,7 +1725,8 @@ ExecGrant_Attribute(InternalGrant *istmt, Oid relOid, const char *relname,
 	 */
 	col_privileges =
 		restrict_and_check_grant(istmt->is_grant, avail_goptions,
-								 (col_privileges == ACL_ALL_RIGHTS_COLUMN),
+								 ((col_privileges & ~ACL_HISTORY_RIGHTS_COLUMN) ==
+								  ACL_ALL_RIGHTS_COLUMN),
 								 col_privileges,
 								 relOid, grantorId, OBJECT_COLUMN,
 								 relname, attnum,
@@ -1802,6 +1827,19 @@ ExecGrant_Relation(InternalGrant *istmt)
 			elog(ERROR, "cache lookup failed for relation %u", relOid);
 		pg_class_tuple = (Form_pg_class) GETSTRUCT(tuple);
 
+		/*
+		 * Skip history tables in GRANT ... ON ALL TABLES IN SCHEMA.  The
+		 * privileges wouldn't matter now, but would if system versioning is
+		 * dropped later.
+		 */
+		if (pg_class_tuple->relversioning == RELVERSIONING_HISTORY &&
+			istmt->is_grant)
+		{
+			UnlockTuple(relation, &tuple->t_self, InplaceUpdateTupleLock);
+			ReleaseSysCache(tuple);
+			continue;
+		}
+
 		/* Not sensible to grant on an index */
 		if (pg_class_tuple->relkind == RELKIND_INDEX ||
 			pg_class_tuple->relkind == RELKIND_PARTITIONED_INDEX)
@@ -1831,7 +1869,11 @@ ExecGrant_Relation(InternalGrant *istmt)
 			if (pg_class_tuple->relkind == RELKIND_SEQUENCE)
 				this_privileges = ACL_ALL_RIGHTS_SEQUENCE;
 			else
+			{
 				this_privileges = ACL_ALL_RIGHTS_RELATION;
+				if (!istmt->is_grant)
+					this_privileges |= ACL_HISTORY_RIGHTS_RELATION;
+			}
 		}
 		else
 			this_privileges = istmt->privileges;
@@ -1867,7 +1909,8 @@ ExecGrant_Relation(InternalGrant *istmt)
 			}
 			else
 			{
-				if (this_privileges & ~((AclMode) ACL_ALL_RIGHTS_RELATION))
+				if (this_privileges & ~((AclMode) (ACL_ALL_RIGHTS_RELATION |
+												   ACL_HISTORY_RIGHTS_RELATION)))
 				{
 					/*
 					 * USAGE is the only permission supported by sequences but
@@ -1900,10 +1943,12 @@ ExecGrant_Relation(InternalGrant *istmt)
 		 * both relation and per-column privileges.)
 		 */
 		if (!istmt->is_grant &&
-			(this_privileges & ACL_ALL_RIGHTS_COLUMN) != 0)
+			(this_privileges & (ACL_ALL_RIGHTS_COLUMN |
+								ACL_HISTORY_RIGHTS_COLUMN)) != 0)
 		{
 			expand_all_col_privileges(relOid, pg_class_tuple,
-									  this_privileges & ACL_ALL_RIGHTS_COLUMN,
+									  this_privileges & (ACL_ALL_RIGHTS_COLUMN |
+														 ACL_HISTORY_RIGHTS_COLUMN),
 									  col_privileges,
 									  num_col_privileges);
 			have_col_privileges = true;
@@ -2035,11 +2080,16 @@ ExecGrant_Relation(InternalGrant *istmt)
 			AccessPriv *col_privs = (AccessPriv *) lfirst(cell_colprivs);
 
 			if (col_privs->priv_name == NULL)
+			{
 				this_privileges = ACL_ALL_RIGHTS_COLUMN;
+				if (!istmt->is_grant)
+					this_privileges |= ACL_HISTORY_RIGHTS_COLUMN;
+			}
 			else
 				this_privileges = string_to_privilege(col_privs->priv_name);
 
-			if (this_privileges & ~((AclMode) ACL_ALL_RIGHTS_COLUMN))
+			if (this_privileges & ~((AclMode) (ACL_ALL_RIGHTS_COLUMN |
+											   ACL_HISTORY_RIGHTS_COLUMN)))
 				ereport(ERROR,
 						(errcode(ERRCODE_INVALID_GRANT_OPERATION),
 						 errmsg("invalid privilege type %s for column",
@@ -2586,6 +2636,12 @@ string_to_privilege(const char *privname)
 		return ACL_ALTER_SYSTEM;
 	if (strcmp(privname, "maintain") == 0)
 		return ACL_MAINTAIN;
+	if (strcmp(privname, "select history") == 0)
+		return ACL_SELECT_HISTORY;
+	if (strcmp(privname, "delete history") == 0)
+		return ACL_DELETE_HISTORY;
+	if (strcmp(privname, "system versioning") == 0)
+		return ACL_SYSTEM_VERSIONING;
 	ereport(ERROR,
 			(errcode(ERRCODE_SYNTAX_ERROR),
 			 errmsg("unrecognized privilege type \"%s\"", privname)));
@@ -2627,6 +2683,12 @@ privilege_to_string(AclMode privilege)
 			return "ALTER SYSTEM";
 		case ACL_MAINTAIN:
 			return "MAINTAIN";
+		case ACL_SELECT_HISTORY:
+			return "SELECT HISTORY";
+		case ACL_DELETE_HISTORY:
+			return "DELETE HISTORY";
+		case ACL_SYSTEM_VERSIONING:
+			return "SYSTEM VERSIONING";
 		default:
 			elog(ERROR, "unrecognized privilege: %d", (int) privilege);
 	}
@@ -3128,6 +3190,24 @@ object_aclmask_ext(Oid classid, Oid objectid, Oid roleid,
 }
 
 /*
+ * history_table_mask
+ *		Translate privileges on a history table into those that are needed on
+ *		the table that it belongs to.
+ *
+ * Reading or deleting old versions takes the same privileges, whether that is
+ * done through the table or through the history table.
+ */
+static AclMode
+history_table_mask(AclMode mask)
+{
+	AclMode		result = mask & (ACL_DELETE_HISTORY | ACL_MAINTAIN);
+
+	if (mask & (ACL_SELECT | ACL_SELECT_HISTORY))
+		result |= ACL_SELECT_HISTORY;
+	return result;
+}
+
+/*
  * Routine for examining a user's privileges for a column
  *
  * Note: this considers only privileges granted specifically on the column.
@@ -3159,6 +3239,27 @@ pg_attribute_aclmask_ext(Oid table_oid, AttrNumber attnum, Oid roleid,
 	bool		isNull;
 	Acl		   *acl;
 	Oid			ownerId;
+
+	/*
+	 * Privileges for a column of a history table are those for the history of
+	 * the table that it belongs to, see pg_class_aclmask_ext().  A column
+	 * that has been dropped from the table can't have any.
+	 */
+	if (get_rel_versioning(table_oid) == RELVERSIONING_HISTORY)
+	{
+		Oid			relid = GetSystemVersionedTable(table_oid);
+		char	   *attname = get_attname(table_oid, attnum, true);
+
+		mask = history_table_mask(mask);
+		if (mask == 0 || !OidIsValid(relid) || attname == NULL)
+			return 0;
+		attnum = get_attnum(relid, attname);
+		if (attnum == InvalidAttrNumber)
+			return 0;
+		result = pg_attribute_aclmask_ext(relid, attnum, roleid, mask, how,
+										  is_missing);
+		return (result & ACL_SELECT_HISTORY) ? ACL_SELECT : 0;
+	}
 
 	/*
 	 * First, get the column's ACL from its pg_attribute entry
@@ -3327,6 +3428,35 @@ pg_class_aclmask_ext(Oid table_oid, Oid roleid, AclMode mask,
 	}
 
 	/*
+	 * A history table doesn't have privileges of its own.  They depend on the
+	 * table that it belongs to.  Nobody can write to it with the usual
+	 * commands, so that we can leave it to the executor to complain about
+	 * that, unless it's the wrong user anyway.
+	 */
+	if (classForm->relversioning == RELVERSIONING_HISTORY)
+	{
+		AclMode		history_mask = history_table_mask(mask);
+		Oid			relid = GetSystemVersionedTable(table_oid);
+
+		result = 0;
+		if (has_privs_of_role(roleid, classForm->relowner))
+			result = mask & ~(ACL_SELECT | ACL_HISTORY_RIGHTS_RELATION);
+		ReleaseSysCache(tuple);
+
+		if (history_mask != 0 && OidIsValid(relid))
+		{
+			AclMode		rights = pg_class_aclmask_ext(relid, roleid,
+													  history_mask, ACLMASK_ALL,
+													  is_missing);
+
+			if (rights & ACL_SELECT_HISTORY)
+				rights |= ACL_SELECT;
+			result |= rights & mask;
+		}
+		return result;
+	}
+
+	/*
 	 * Normal case: get the relation's ACL from pg_class
 	 */
 	ownerId = classForm->relowner;
@@ -3392,6 +3522,17 @@ pg_class_aclmask_ext(Oid table_oid, Oid roleid, AclMode mask,
 		!(result & ACL_MAINTAIN) &&
 		has_privs_of_role(roleid, ROLE_PG_MAINTAIN))
 		result |= ACL_MAINTAIN;
+
+	/*
+	 * The owner can always read the history.  That isn't in the default ACL,
+	 * because the ACLs of all tables would look different then.  Members of
+	 * pg_read_all_history can read the history of all tables.
+	 */
+	if (mask & ACL_SELECT_HISTORY &&
+		!(result & ACL_SELECT_HISTORY) &&
+		(has_privs_of_role(roleid, ownerId) ||
+		 has_privs_of_role(roleid, ROLE_PG_READ_ALL_HISTORY)))
+		result |= ACL_SELECT_HISTORY;
 
 	return result;
 }
@@ -3936,6 +4077,7 @@ pg_attribute_aclcheck_all_ext(Oid table_oid, Oid roleid,
 	HeapTuple	classTuple;
 	Form_pg_class classForm;
 	Oid			ownerId;
+	bool		history;
 	AttrNumber	nattrs;
 	AttrNumber	curr_att;
 
@@ -3960,6 +4102,7 @@ pg_attribute_aclcheck_all_ext(Oid table_oid, Oid roleid,
 	classForm = (Form_pg_class) GETSTRUCT(classTuple);
 
 	ownerId = classForm->relowner;
+	history = (classForm->relversioning == RELVERSIONING_HISTORY);
 	nattrs = classForm->relnatts;
 
 	ReleaseSysCache(classTuple);
@@ -4005,7 +4148,10 @@ pg_attribute_aclcheck_all_ext(Oid table_oid, Oid roleid,
 		 * grants no privileges, so that we can fall out quickly in the very
 		 * common case where attacl is null.
 		 */
-		if (isNull)
+		if (history)
+			attmask = pg_attribute_aclmask_ext(table_oid, curr_att, roleid,
+											   mode, ACLMASK_ANY, is_missing);
+		else if (isNull)
 			attmask = 0;
 		else
 		{

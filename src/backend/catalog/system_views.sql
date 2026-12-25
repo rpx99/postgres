@@ -102,6 +102,7 @@ CREATE VIEW pg_policies AS
             WHEN 'a' THEN 'INSERT'
             WHEN 'w' THEN 'UPDATE'
             WHEN 'd' THEN 'DELETE'
+            WHEN 'h' THEN 'HISTORY'
             WHEN '*' THEN 'ALL'
         END AS cmd,
         pg_catalog.pg_get_expr(pol.polqual, pol.polrelid) AS qual,
@@ -273,7 +274,8 @@ CREATE VIEW pg_stats WITH (security_barrier) AS
          LEFT JOIN pg_namespace n ON (n.oid = c.relnamespace)
     WHERE NOT attisdropped
     AND has_column_privilege(c.oid, a.attnum, 'select')
-    AND (c.relrowsecurity = false OR NOT row_security_active(c.oid));
+    AND ((c.relrowsecurity = false AND c.relversioning <> 'h') OR
+         NOT row_security_active(c.oid));
 
 REVOKE ALL ON pg_statistic FROM public;
 
@@ -311,7 +313,8 @@ CREATE VIEW pg_stats_ext WITH (security_barrier) AS
                      FROM pg_mcv_list_items(sd.stxdmcv)
                    ) m ON sd.stxdmcv IS NOT NULL
     WHERE pg_has_role(c.relowner, 'USAGE')
-    AND (c.relrowsecurity = false OR NOT row_security_active(c.oid));
+    AND ((c.relrowsecurity = false AND c.relversioning <> 'h') OR
+         NOT row_security_active(c.oid));
 
 CREATE VIEW pg_stats_ext_exprs WITH (security_barrier) AS
     SELECT cn.nspname AS schemaname,
@@ -405,7 +408,8 @@ CREATE VIEW pg_stats_ext_exprs WITH (security_barrier) AS
                     unnest(sd.stxdexpr)::pg_statistic AS a
          ) stat ON (stat.expr IS NOT NULL)
     WHERE pg_has_role(c.relowner, 'USAGE')
-    AND (c.relrowsecurity = false OR NOT row_security_active(c.oid));
+    AND ((c.relrowsecurity = false AND c.relversioning <> 'h') OR
+         NOT row_security_active(c.oid));
 
 -- unprivileged users may read pg_statistic_ext but not pg_statistic_ext_data
 REVOKE ALL ON pg_statistic_ext_data FROM public;

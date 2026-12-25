@@ -19,11 +19,13 @@
  * the UNION ALL because the planner can only pull up its arms, and thus use
  * parameterized index scans on them, if they don't have quals of their own.
  *
- * The outer level of the subquery is there because row-level security has to
- * work on the original contents of the rows, before FOR PORTION OF clips
- * them.  The RTE of the UNION ALL retains the identity of the table until the
- * rewriter has added the policies.  They therefore apply to old versions as
- * well.
+ * Row-level security applies to both tables, and thus to the original contents
+ * of the rows, before FOR PORTION OF clips them.  The planner can cope with
+ * security quals in the arms of the UNION ALL.  The history table doesn't have
+ * policies of its own, so rowsecurity.c looks for those of the table.
+ *
+ * The privileges are those of the table as well: reading old versions takes
+ * SELECT HISTORY in addition to SELECT.
  *
  * Unless the time is a constant, the quals contain it in the form of an
  * uncorrelated sub-SELECT, which becomes an InitPlan.  See
@@ -104,13 +106,6 @@ typedef struct push_down_context
  */
 #define UnionSystemColumn(rel, attnum) \
 	((AttrNumber) (RelationGetNumberOfAttributes(rel) - (attnum)))
-
-typedef struct union_policy_context
-{
-	int			varno;
-	int			sublevels_up;
-	Relation	rel;
-} union_policy_context;
 
 typedef struct special_columns_context
 {
@@ -862,6 +857,47 @@ make_simple_query(RangeTblEntry *rte, RTEPermissionInfo *perminfo,
 }
 
 /*
+ * make_history_attrmap
+ *		Map the columns of a table to those of its history.
+ *
+ * The history has the same columns, but not in the same place.  It can also
+ * have columns that have been dropped from the table.
+ */
+static AttrMap *
+make_history_attrmap(Relation rel, Oid histrelid)
+{
+	AttrMap    *attmap = make_attrmap(RelationGetNumberOfAttributes(rel));
+
+	for (int i = 0; i < attmap->maplen; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (!att->attisdropped)
+			attmap->attnums[i] = get_attnum(histrelid, NameStr(att->attname));
+	}
+	return attmap;
+}
+
+/*
+ * MapPoliciesToHistory
+ *		Change quals about a table so that they refer to its history.
+ */
+List *
+MapPoliciesToHistory(List *quals, int rt_index, Relation rel, Oid histrelid)
+{
+	AttrMap    *attmap = make_history_attrmap(rel, histrelid);
+	bool		found_whole_row;
+	Node	   *result;
+
+	result = map_variable_attnos((Node *) quals, rt_index, 0, attmap,
+								 get_rel_type_id(histrelid),
+								 &found_whole_row);
+	free_attrmap(attmap);
+
+	return castNode(List, result);
+}
+
+/*
  * make_history_query
  *		Make a query that reads the old versions of rows of a table.
  */
@@ -880,19 +916,7 @@ make_history_query(Relation rel, RangeTblEntry *rte,
 	/* The caller has locked the table, but not the history */
 	histrel = table_open(histrelid, AccessShareLock);
 
-	/*
-	 * The history has the same columns, but not in the same place.  In old
-	 * versions, a column that was added later is null, or has the default as
-	 * in the table itself.
-	 */
-	attmap = make_attrmap(RelationGetNumberOfAttributes(rel));
-	for (i = 0; i < attmap->maplen; i++)
-	{
-		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
-
-		if (!att->attisdropped)
-			attmap->attnums[i] = get_attnum(histrelid, NameStr(att->attname));
-	}
+	attmap = make_history_attrmap(rel, histrelid);
 
 	histrte = makeNode(RangeTblEntry);
 	histrte->rtekind = RTE_RELATION;
@@ -913,23 +937,16 @@ make_history_query(Relation rel, RangeTblEntry *rte,
 							   pstrdup(NameStr(att->attname))));
 	}
 
-	/* The history has its own privileges */
+	/*
+	 * The privileges are checked on the table itself, so none are required
+	 * here.  But we need to know whose policies apply.
+	 */
+	histrte->historyOf = RelationGetRelid(rel);
 	histperminfo = makeNode(RTEPermissionInfo);
 	histperminfo->relid = histrelid;
 	histperminfo->inh = true;
-	histperminfo->requiredPerms = ACL_SELECT;
+	histperminfo->requiredPerms = 0;
 	histperminfo->checkAsUser = perminfo->checkAsUser;
-	i = -1;
-	while ((i = bms_next_member(perminfo->selectedCols, i)) >= 0)
-	{
-		AttrNumber	attnum = i + FirstLowInvalidHeapAttributeNumber;
-
-		if (attnum > 0)
-			attnum = attmap->attnums[attnum - 1];
-		histperminfo->selectedCols =
-			bms_add_member(histperminfo->selectedCols,
-						   attnum - FirstLowInvalidHeapAttributeNumber);
-	}
 
 	result = make_simple_query(histrte, histperminfo,
 							   make_column_targets(rel, attmap->attnums,
@@ -970,7 +987,7 @@ make_versions_rte(Relation rel, RangeTblEntry *rte,
 	RangeTblRef *rtr;
 
 	mainrte = copyObject(rte);
-	mainrte->rowSecurityAbove = true;
+	perminfo->requiredPerms |= ACL_SELECT_HISTORY;
 
 	arms[0] = make_simple_query(mainrte, copyObject(perminfo),
 								make_column_targets(rel, NULL,
@@ -1020,12 +1037,12 @@ make_versions_rte(Relation rel, RangeTblEntry *rte,
 	}
 	query->setOperations = (Node *) setop;
 
-	/* Keep the identity of the table for the policies */
-	result = copyObject(rte);
+	result = makeNode(RangeTblEntry);
 	result->rtekind = RTE_SUBQUERY;
 	result->subquery = query;
-	result->inh = false;
-	result->noPeriodDefaults = false;
+	result->inFromCl = true;
+	result->alias = copyObject(rte->alias);
+	result->eref = copyObject(rte->eref);
 	while (list_length(result->eref->colnames) < list_length(query->targetList))
 	{
 		TargetEntry *tle = list_nth_node(TargetEntry, query->targetList,
@@ -1186,6 +1203,37 @@ AddDefaultPeriodSelections(RangeTblEntry *rte, Relation rel)
 }
 
 /*
+ * PeriodSelectionsNeedHistory
+ *		Does a view show old versions of rows with these clauses?
+ *
+ * If it does, SELECT HISTORY is required on the view.  Otherwise, everyone who
+ * can use the view could look into the history with the privileges of the
+ * view's owner.
+ */
+bool
+PeriodSelectionsNeedHistory(RangeTblEntry *rte, Relation view)
+{
+	PeriodDefaults defaults;
+
+	foreach_node(PeriodSelection, ps, rte->periodSelections)
+	{
+		if (ps->system)
+			return true;
+	}
+
+	GetPeriodDefaults(&defaults);
+	if (defaults.has_system_time)
+	{
+		PeriodSelection ps = {.type = T_PeriodSelection};
+
+		ps.name = SYSTEM_PERIOD_NAME;
+		return LookupPeriodSelection(view, &ps) && ps.system;
+	}
+
+	return false;
+}
+
+/*
  * MakePeriodSubquery
  *		Make the subquery that replaces a table with period clauses.
  *
@@ -1232,7 +1280,7 @@ MakePeriodSubquery(Query *parsetree, int rt_index, Relation rel)
 
 	if (system)
 		newrte = make_versions_rte(rel, newrte, perminfo);
-	result = make_simple_query(newrte, perminfo,
+	result = make_simple_query(newrte, system ? NULL : perminfo,
 							   make_column_targets(rel, NULL, NIL));
 	if (system)
 		add_system_time_quals(result, rel, system);
@@ -1247,79 +1295,6 @@ MakePeriodSubquery(Query *parsetree, int rt_index, Relation rel)
 	add_special_columns(result, rel, special_columns, system != NULL);
 
 	return result;
-}
-
-/*
- * adjust_union_policy_mutator
- */
-static Node *
-adjust_union_policy_mutator(Node *node, union_policy_context *context)
-{
-	if (node == NULL)
-		return NULL;
-	if (IsA(node, Var))
-	{
-		Var		   *var = (Var *) copyObject(node);
-		RowExpr    *row;
-
-		if (var->varno != context->varno ||
-			var->varlevelsup != context->sublevels_up ||
-			var->varattno > 0)
-			return (Node *) var;
-
-		if (var->varattno < 0)
-		{
-			var->varattno = UnionSystemColumn(context->rel, var->varattno);
-			var->varattnosyn = var->varattno;
-			return (Node *) var;
-		}
-
-		/* A whole-row reference must not include the system columns */
-		row = makeNode(RowExpr);
-		foreach_node(TargetEntry, tle,
-					 make_column_targets(context->rel, NULL, NIL))
-		{
-			if (IsA(tle->expr, Var))
-			{
-				((Var *) tle->expr)->varno = context->varno;
-				((Var *) tle->expr)->varnosyn = context->varno;
-				((Var *) tle->expr)->varlevelsup = context->sublevels_up;
-			}
-			row->args = lappend(row->args, tle->expr);
-		}
-		row->row_typeid = context->rel->rd_rel->reltype;
-		row->row_format = COERCE_IMPLICIT_CAST;
-		row->location = -1;
-		return (Node *) row;
-	}
-	if (IsA(node, Query))
-	{
-		Query	   *result;
-
-		context->sublevels_up++;
-		result = query_tree_mutator((Query *) node,
-									adjust_union_policy_mutator, context, 0);
-		context->sublevels_up--;
-		return (Node *) result;
-	}
-	return expression_tree_mutator(node, adjust_union_policy_mutator, context);
-}
-
-/*
- * AdjustPoliciesForVersions
- *		Adjust policies of a table to the UNION ALL of it and its history.
- */
-List *
-AdjustPoliciesForVersions(List *quals, int rt_index, Relation rel)
-{
-	union_policy_context context;
-
-	context.varno = rt_index;
-	context.sublevels_up = 0;
-	context.rel = rel;
-
-	return castNode(List, adjust_union_policy_mutator((Node *) quals,
-													  &context));
 }
 
 /*

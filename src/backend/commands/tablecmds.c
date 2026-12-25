@@ -575,6 +575,7 @@ static void DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool m
 static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab,
 											   Relation rel, SystemVersioningDef *def,
 											   bool recurse, LOCKMODE lockmode);
+static void CheckVersioningPrivilege(Relation rel, AclMode mode);
 static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
 static void CheckPartitionVersioning(Relation rel);
 static void CheckNoPartitionForVersioning(Relation rel);
@@ -11660,6 +11661,8 @@ ATPrepDropHistoryColumns(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		if (!boolVal(cmd->def))
 			return NIL;
 
+		CheckVersioningPrivilege(rel, ACL_DELETE_HISTORY);
+
 		/* The values must disappear from the files, too */
 		foreach_oid(relid, find_all_inheritors(RelationGetRelid(rel),
 											   lockmode, NULL))
@@ -12397,6 +12400,23 @@ HasInternalHistoryIndex(const ObjectAddress *constraint)
 }
 
 /*
+ * CheckVersioningPrivilege
+ *
+ * What makes old versions disappear, or prevents new ones, takes a privilege
+ * that not even the owner of the table has automatically.
+ */
+static void
+CheckVersioningPrivilege(Relation rel, AclMode mode)
+{
+	AclResult	aclresult;
+
+	aclresult = pg_class_aclcheck(RelationGetRelid(rel), GetUserId(), mode);
+	if (aclresult != ACLCHECK_OK)
+		aclcheck_error(aclresult, get_relkind_objtype(rel->rd_rel->relkind),
+					   RelationGetRelationName(rel));
+}
+
+/*
  * ALTER TABLE DROP SYSTEM VERSIONING
  *
  * Drop the history table, or turn it into an ordinary table.  The columns for
@@ -12417,6 +12437,7 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("table \"%s\" does not have system versioning",
 						RelationGetRelationName(rel))));
+	CheckVersioningPrivilege(rel, ACL_SYSTEM_VERSIONING);
 
 	histrel = table_open(versioning.svhistrelid, AccessExclusiveLock);
 	CheckAlterTableIsSafe(histrel);
@@ -12470,6 +12491,7 @@ ATExecSuspendSystemVersioning(Relation rel, bool suspend)
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("table \"%s\" does not have system versioning",
 						RelationGetRelationName(rel))));
+	CheckVersioningPrivilege(rel, ACL_SYSTEM_VERSIONING);
 	if (suspend && versioning.svsuspended)
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -22549,6 +22571,8 @@ ATExecSetRowSecurity(Relation rel, bool rls)
 	InvokeObjectPostAlterHook(RelationRelationId,
 							  RelationGetRelid(rel), 0);
 
+	InvalidateHistoryRelcache(relid);
+
 	table_close(pg_class, RowExclusiveLock);
 	heap_freetuple(tuple);
 }
@@ -22577,6 +22601,8 @@ ATExecForceNoForceRowSecurity(Relation rel, bool force_rls)
 
 	InvokeObjectPostAlterHook(RelationRelationId,
 							  RelationGetRelid(rel), 0);
+
+	InvalidateHistoryRelcache(relid);
 
 	table_close(pg_class, RowExclusiveLock);
 	heap_freetuple(tuple);

@@ -367,7 +367,7 @@ _readRangeTblEntry(void)
 			READ_NODE_FIELD(tablesample);
 			READ_NODE_FIELD(periodSelections);
 			READ_BOOL_FIELD(noPeriodDefaults);
-			READ_BOOL_FIELD(rowSecurityAbove);
+			READ_OID_FIELD(historyOf);
 			break;
 		case RTE_SUBQUERY:
 			READ_NODE_FIELD(subquery);

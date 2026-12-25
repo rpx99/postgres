@@ -36,9 +36,10 @@ extern bool LookupPeriodSelection(Relation rel, PeriodSelection *ps);
 extern bool PeriodSelectionsKeepKeys(List *selections);
 extern void AddDefaultPeriodSelections(RangeTblEntry *rte, Relation rel);
 extern bool PeriodSelectionsNeedSubquery(RangeTblEntry *rte);
+extern bool PeriodSelectionsNeedHistory(RangeTblEntry *rte, Relation view);
 extern Query *MakePeriodSubquery(Query *parsetree, int rt_index, Relation rel);
-extern List *AdjustPoliciesForVersions(List *quals, int rt_index,
-									   Relation rel);
+extern List *MapPoliciesToHistory(List *quals, int rt_index, Relation rel,
+								  Oid histrelid);
 extern void PushDownPeriodSelections(Query *viewquery, List *selections,
 									 Relation view);
 extern Expr *GetPeriodBoundExpr(Query *subquery);

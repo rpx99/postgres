@@ -4485,6 +4485,8 @@ dumpPolicy(Archive *fout, const PolicyInfo *polinfo)
 		cmd = " FOR UPDATE";
 	else if (polinfo->polcmd == 'd')
 		cmd = " FOR DELETE";
+	else if (polinfo->polcmd == 'h')
+		cmd = " FOR HISTORY";
 	else
 		pg_fatal("unexpected policy command type: %c",
 				 polinfo->polcmd);

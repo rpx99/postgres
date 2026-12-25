@@ -518,7 +518,7 @@ _outRangeTblEntry(StringInfo str, const RangeTblEntry *node)
 			WRITE_NODE_FIELD(tablesample);
 			WRITE_NODE_FIELD(periodSelections);
 			WRITE_BOOL_FIELD(noPeriodDefaults);
-			WRITE_BOOL_FIELD(rowSecurityAbove);
+			WRITE_OID_FIELD(historyOf);
 			break;
 		case RTE_SUBQUERY:
 			WRITE_NODE_FIELD(subquery);

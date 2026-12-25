@@ -36,6 +36,7 @@
 
 #include "access/table.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
@@ -43,8 +44,10 @@
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewritePeriod.h"
 #include "rewrite/rowsecurity.h"
 #include "utils/acl.h"
+#include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 
@@ -52,6 +55,10 @@ static void get_policies_for_relation(Relation relation,
 									  CmdType cmd, Oid user_id,
 									  List **permissive_policies,
 									  List **restrictive_policies);
+
+static void get_history_policies(Relation relation, CmdType cmd, Oid user_id,
+								 List **permissive_policies,
+								 List **restrictive_policies);
 
 static void sort_policies_by_name(List *policies);
 
@@ -106,6 +113,8 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	List	   *permissive_policies;
 	List	   *restrictive_policies;
 	RTEPermissionInfo *perminfo;
+	Oid			relid;
+	bool		history;
 
 	/* Defaults for the return values */
 	*securityQuals = NIL;
@@ -113,8 +122,7 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	*hasRowSecurity = false;
 	*hasSubLinks = false;
 
-	/* It's a subquery if this is about a table and its history */
-	Assert(rte->rtekind == RTE_RELATION || rte->rtekind == RTE_SUBQUERY);
+	Assert(rte->rtekind == RTE_RELATION);
 
 	/* If this is not a normal relation, just return immediately */
 	if (rte->relkind != RELKIND_RELATION &&
@@ -127,8 +135,18 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	user_id = OidIsValid(perminfo->checkAsUser) ?
 		perminfo->checkAsUser : GetUserId();
 
+	/*
+	 * A history table doesn't have policies.  Those of the table that it
+	 * belongs to apply, or of its partition that the query has named.
+	 */
+	relid = rte->relid;
+	history = (get_rel_versioning(relid) == RELVERSIONING_HISTORY);
+	if (history)
+		relid = OidIsValid(rte->historyOf) ? rte->historyOf :
+			GetSystemVersionedTable(relid);
+
 	/* Determine the state of RLS for this, pass checkAsUser explicitly */
-	rls_status = check_enable_rls(rte->relid, perminfo->checkAsUser, false);
+	rls_status = check_enable_rls(relid, perminfo->checkAsUser, false);
 
 	/* If there is no RLS on this table at all, nothing to do */
 	if (rls_status == RLS_NONE)
@@ -160,10 +178,40 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	 * for example in UPDATE t1 ... FROM t2 we need to apply t1's UPDATE
 	 * policies and t2's SELECT policies.
 	 */
-	rel = table_open(rte->relid, NoLock);
+	rel = table_open(relid, history ? AccessShareLock : NoLock);
 
 	commandType = rt_index == root->resultRelation ?
 		root->commandType : CMD_SELECT;
+
+	/*
+	 * Old versions can only be read and destroyed.  REDACT HISTORY is an
+	 * UPDATE, but only does the latter.  So there are no new rows to check.
+	 */
+	if (history)
+	{
+		if (commandType == CMD_UPDATE)
+			commandType = CMD_DELETE;
+
+		get_history_policies(rel, commandType, user_id,
+							 &permissive_policies, &restrictive_policies);
+		add_security_quals(rt_index, permissive_policies, restrictive_policies,
+						   securityQuals, hasSubLinks);
+		if (commandType != CMD_SELECT &&
+			perminfo->requiredPerms & (ACL_SELECT | ACL_SELECT_HISTORY))
+		{
+			get_history_policies(rel, CMD_SELECT, user_id,
+								 &permissive_policies, &restrictive_policies);
+			add_security_quals(rt_index, permissive_policies,
+							   restrictive_policies, securityQuals,
+							   hasSubLinks);
+		}
+		*securityQuals = MapPoliciesToHistory(*securityQuals, rt_index, rel,
+											  rte->relid);
+		table_close(rel, NoLock);
+		setRuleCheckAsUser((Node *) *securityQuals, perminfo->checkAsUser);
+		*hasRowSecurity = true;
+		return;
+	}
 
 	/*
 	 * In some cases, we need to apply USING policies (which control the
@@ -736,6 +784,45 @@ get_policies_for_relation(Relation relation, CmdType cmd, Oid user_id,
 				*permissive_policies = lappend(*permissive_policies, policy);
 		}
 	}
+}
+
+/*
+ * get_history_policies
+ *
+ * Like get_policies_for_relation(), but for the old versions of the rows of a
+ * table.
+ *
+ * As soon as there is a policy FOR HISTORY, the other ones don't matter, even
+ * if it's for other roles.  So nobody can see more than intended just because
+ * a policy doesn't list all roles.
+ */
+static void
+get_history_policies(Relation relation, CmdType cmd, Oid user_id,
+					 List **permissive_policies, List **restrictive_policies)
+{
+	bool		found = false;
+
+	*permissive_policies = NIL;
+	*restrictive_policies = NIL;
+
+	foreach_ptr(RowSecurityPolicy, policy, relation->rd_rsdesc->policies)
+	{
+		if (policy->polcmd != ACL_SELECT_HISTORY_CHR)
+			continue;
+		found = true;
+		if (!check_role_for_policy(policy->roles, user_id))
+			continue;
+		if (policy->permissive)
+			*permissive_policies = lappend(*permissive_policies, policy);
+		else
+			*restrictive_policies = lappend(*restrictive_policies, policy);
+	}
+
+	if (found)
+		sort_policies_by_name(*restrictive_policies);
+	else
+		get_policies_for_relation(relation, cmd, user_id,
+								  permissive_policies, restrictive_policies);
 }
 
 /*

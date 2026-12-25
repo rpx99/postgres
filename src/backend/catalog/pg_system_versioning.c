@@ -32,6 +32,7 @@
 #include "miscadmin.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -397,6 +398,26 @@ HistoryHasGapAfter(Oid relid, TimestampTz t)
 	table_close(pg_versioning_gap, AccessShareLock);
 
 	return result;
+}
+
+/*
+ * InvalidateHistoryRelcache
+ *		Invalidate plans that read the history of the table, if it has one.
+ *
+ * To be called when something changes that also affects the history, but isn't
+ * stored for it, such as the policies.
+ */
+void
+InvalidateHistoryRelcache(Oid relid)
+{
+	HeapTuple	tuple;
+
+	tuple = SearchSysCache1(SYSVERRELID, ObjectIdGetDatum(relid));
+	if (HeapTupleIsValid(tuple))
+	{
+		CacheInvalidateRelcacheByRelid(((Form_pg_system_versioning) GETSTRUCT(tuple))->svhistrelid);
+		ReleaseSysCache(tuple);
+	}
 }
 
 /*

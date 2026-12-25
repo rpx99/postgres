@@ -479,7 +479,7 @@ SELECT count(*), max(a COLLATE "C") FROM tt_p FOR SYSTEM_TIME AS OF now() - inte
 
 COMMIT;
 --
--- Privileges: the history has its own
+-- Privileges: reading old versions takes SELECT HISTORY
 --
 CREATE ROLE regress_tt_user;
 GRANT SELECT ON tt_p TO regress_tt_user;
@@ -491,13 +491,13 @@ SELECT count(*) FROM tt_p;
 (1 row)
 
 SELECT count(*) FROM tt_p FOR SYSTEM_TIME AS OF now();
-ERROR:  permission denied for table tt_p_history
+ERROR:  permission denied for table tt_p
 SET default_system_time = '2020-01-01';
 SELECT count(*) FROM tt_p;
-ERROR:  permission denied for table tt_p_history
+ERROR:  permission denied for table tt_p
 RESET default_system_time;
 RESET ROLE;
-GRANT SELECT ON tt_p_history TO regress_tt_user;
+GRANT SELECT HISTORY ON tt_p TO regress_tt_user;
 SET ROLE regress_tt_user;
 SELECT count(*) FROM tt_p FOR SYSTEM_TIME ALL;
  count 
@@ -507,8 +507,8 @@ SELECT count(*) FROM tt_p FOR SYSTEM_TIME ALL;
 
 RESET ROLE;
 -- columns
-REVOKE SELECT ON tt_p, tt_p_history FROM regress_tt_user;
-GRANT SELECT (id) ON tt_p, tt_p_history TO regress_tt_user;
+REVOKE SELECT, SELECT HISTORY ON tt_p FROM regress_tt_user;
+GRANT SELECT (id), SELECT HISTORY (id) ON tt_p TO regress_tt_user;
 SET ROLE regress_tt_user;
 SELECT count(id) FROM tt_p FOR SYSTEM_TIME ALL;
  count 
@@ -521,7 +521,7 @@ ERROR:  permission denied for table tt_p
 SELECT count(id) FROM tt_p FOR SYSTEM_TIME AS OF now();	-- uses sys_start
 ERROR:  permission denied for table tt_p
 RESET ROLE;
-GRANT SELECT (sys_start, sys_end) ON tt_p, tt_p_history TO regress_tt_user;
+GRANT SELECT (sys_start, sys_end), SELECT HISTORY (sys_start, sys_end) ON tt_p TO regress_tt_user;
 SET ROLE regress_tt_user;
 SELECT count(id) FROM tt_p FOR SYSTEM_TIME AS OF :'t1';
  count 
@@ -534,6 +534,15 @@ ERROR:  permission denied for table tt_p
 RESET ROLE;
 -- a view uses those of its owner
 GRANT SELECT ON tt_view TO regress_tt_user;
+SET ROLE regress_tt_user;
+SELECT * FROM tt_view FOR SYSTEM_TIME AS OF :'t1' ORDER BY id;
+ERROR:  permission denied for view tt_view
+SET default_system_time = :'t1';
+SELECT * FROM tt_view ORDER BY id;
+ERROR:  permission denied for view tt_view
+RESET default_system_time;
+RESET ROLE;
+GRANT SELECT HISTORY ON tt_view TO regress_tt_user;
 SET ROLE regress_tt_user;
 SELECT * FROM tt_view FOR SYSTEM_TIME AS OF :'t1' ORDER BY id;
  id |  a  
@@ -556,7 +565,7 @@ UPDATE tt_r SET secret = secret || ' changed';
 UPDATE tt_r SET owner = 'other' WHERE id = 1;
 ALTER TABLE tt_r ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tt_pol ON tt_r FOR SELECT TO regress_tt_user USING (owner = current_user);
-GRANT SELECT ON tt_r, tt_r_history TO regress_tt_user;
+GRANT SELECT, SELECT HISTORY ON tt_r TO regress_tt_user;
 SET ROLE regress_tt_user;
 SELECT id, secret FROM tt_r;
  id | secret 

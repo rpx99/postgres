@@ -14,6 +14,7 @@ INSERT INTO svs VALUES (1, 'a'), (2, 'b'), (3, 'c');
 UPDATE svs SET x = 'a2' WHERE id = 1;
 
 ALTER TABLE svs OWNER TO regress_svs_role;
+GRANT SYSTEM VERSIONING ON svs TO regress_svs_role;	-- the owner lacks it
 SET ROLE regress_svs_role;
 ALTER TABLE svs SET SYSTEM VERSIONING SUSPEND;
 RESET ROLE;

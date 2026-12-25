@@ -149,9 +149,12 @@ typedef struct ArrayType Acl;
 #define ACL_SET_CHR				's'
 #define ACL_ALTER_SYSTEM_CHR	'A'
 #define ACL_MAINTAIN_CHR		'm'
+#define ACL_SELECT_HISTORY_CHR	'h'
+#define ACL_DELETE_HISTORY_CHR	'H'
+#define ACL_SYSTEM_VERSIONING_CHR	'v'
 
 /* string holding all privilege code chars, in order by bitmask position */
-#define ACL_ALL_RIGHTS_STR	"arwdDxtXUCTcsAm"
+#define ACL_ALL_RIGHTS_STR	"arwdDxtXUCTcsAmhHv"
 
 /*
  * Bitmasks defining "all rights" for each supported object type
@@ -169,6 +172,15 @@ typedef struct ArrayType Acl;
 #define ACL_ALL_RIGHTS_SCHEMA		(ACL_USAGE|ACL_CREATE)
 #define ACL_ALL_RIGHTS_TABLESPACE	(ACL_CREATE)
 #define ACL_ALL_RIGHTS_TYPE			(ACL_USAGE)
+
+/*
+ * Rights on the history of a table with system versioning.  GRANT ALL doesn't
+ * include them, because existing scripts would silently hand out the right to
+ * destroy the history.  Neither do owners have them by default, except for
+ * ACL_SELECT_HISTORY.  But REVOKE ALL does include them.
+ */
+#define ACL_HISTORY_RIGHTS_COLUMN	(ACL_SELECT_HISTORY)
+#define ACL_HISTORY_RIGHTS_RELATION	(ACL_SELECT_HISTORY|ACL_DELETE_HISTORY|ACL_SYSTEM_VERSIONING)
 
 /* operation codes for pg_*_aclmask */
 typedef enum

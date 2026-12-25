@@ -572,6 +572,31 @@ do { \
 			appendPQExpBuffer(privs, "(%s)", subname);
 	}
 
+	/* ALL doesn't include the privileges for the history of a table */
+	if (strcmp(type, "TABLE") == 0 || strcmp(type, "TABLES") == 0)
+	{
+		static const struct
+		{
+			char		code;
+			const char *keywd;
+		}			history_privs[] = {
+			{'h', "SELECT HISTORY"},
+			{'H', "DELETE HISTORY"},
+			{'v', "SYSTEM VERSIONING"},
+		};
+
+		for (int i = 0; i < lengthof(history_privs); i++)
+		{
+			pos = strchr(eqpos + 1, history_privs[i].code);
+			if (!pos)
+				continue;
+			if (*(pos + 1) == '*' && privswgo != NULL)
+				AddAcl(privswgo, history_privs[i].keywd, subname);
+			else
+				AddAcl(privs, history_privs[i].keywd, subname);
+		}
+	}
+
 	pg_free(buf);
 
 	return true;

@@ -6328,6 +6328,7 @@ row_security_cmd:
 		|	INSERT			{ $$ = "insert"; }
 		|	UPDATE			{ $$ = "update"; }
 		|	DELETE_P		{ $$ = "delete"; }
+		|	HISTORY			{ $$ = "history"; }
 		;
 
 /*****************************************************************************
@@ -8150,6 +8151,30 @@ privilege:	SELECT opt_column_list
 
 				n->priv_name = pstrdup($1);
 				n->cols = $2;
+				$$ = n;
+			}
+		| SELECT HISTORY opt_column_list
+			{
+				AccessPriv *n = makeNode(AccessPriv);
+
+				n->priv_name = pstrdup("select history");
+				n->cols = $3;
+				$$ = n;
+			}
+		| DELETE_P HISTORY
+			{
+				AccessPriv *n = makeNode(AccessPriv);
+
+				n->priv_name = pstrdup("delete history");
+				n->cols = NIL;
+				$$ = n;
+			}
+		| SYSTEM_P VERSIONING
+			{
+				AccessPriv *n = makeNode(AccessPriv);
+
+				n->priv_name = pstrdup("system versioning");
+				n->cols = NIL;
 				$$ = n;
 			}
 		| ALTER SYSTEM_P

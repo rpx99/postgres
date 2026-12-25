@@ -19,6 +19,7 @@
 #include "access/transam.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_system_versioning.h"
 #include "miscadmin.h"
 #include "utils/acl.h"
 #include "utils/fmgrprotos.h"
@@ -61,6 +62,10 @@ check_enable_rls(Oid relid, Oid checkAsUser, bool noError)
 	/* Nothing to do for built-in relations */
 	if (relid < (Oid) FirstNormalObjectId)
 		return RLS_NONE;
+
+	/* Old versions of rows are subject to the same policies as the table */
+	if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+		relid = GetSystemVersionedTable(relid);
 
 	/* Fetch relation's relrowsecurity and relforcerowsecurity flags */
 	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));

@@ -88,7 +88,10 @@ typedef uint64 AclMode;			/* a bitmask of privilege bits */
 #define ACL_SET			(1<<12) /* for configuration parameters */
 #define ACL_ALTER_SYSTEM (1<<13)	/* for configuration parameters */
 #define ACL_MAINTAIN	(1<<14) /* for relations */
-#define N_ACL_RIGHTS	15		/* 1 plus the last 1<<x */
+#define ACL_SELECT_HISTORY (1<<15)	/* for relations */
+#define ACL_DELETE_HISTORY (1<<16)	/* for relations */
+#define ACL_SYSTEM_VERSIONING (1<<17)	/* for relations */
+#define N_ACL_RIGHTS	18		/* 1 plus the last 1<<x */
 #define ACL_NO_RIGHTS	0
 /* Currently, SELECT ... FOR [KEY] UPDATE/SHARE requires UPDATE privileges */
 #define ACL_SELECT_FOR_UPDATE	ACL_UPDATE
@@ -1221,8 +1224,12 @@ typedef struct RangeTblEntry
 	List	   *periodSelections;
 	/* ignore default_system_time and default_valid_time? (set by rewriter) */
 	bool		noPeriodDefaults pg_node_attr(query_jumble_ignore);
-	/* does the UNION ALL above check the policies? (set by rewriter) */
-	bool		rowSecurityAbove pg_node_attr(query_jumble_ignore);
+
+	/*
+	 * For a history table that the rewriter has added: OID of the table that
+	 * was named in the query, whose policies apply
+	 */
+	Oid			historyOf pg_node_attr(query_jumble_ignore);
 
 	/*
 	 * Fields valid for a subquery RTE (else NULL):

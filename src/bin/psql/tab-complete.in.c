@@ -1205,7 +1205,7 @@ Keywords_for_list_of_owner_roles, "PUBLIC"
 #define Privilege_options_of_grant_and_revoke \
 "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", \
 "CREATE", "CONNECT", "TEMPORARY", "EXECUTE", "USAGE", "SET", "ALTER SYSTEM", \
-"MAINTAIN", "ALL"
+"MAINTAIN", "SELECT HISTORY", "DELETE HISTORY", "SYSTEM VERSIONING", "ALL"
 
 /* ALTER PROCEDURE options */
 #define Alter_procedure_options \
@@ -3646,7 +3646,7 @@ match_previous_words(int pattern_id,
 		COMPLETE_WITH("FOR", "TO", "USING", "WITH CHECK");
 	/* CREATE POLICY <name> ON <table> FOR ALL|SELECT|INSERT|UPDATE|DELETE */
 	else if (Matches("CREATE", "POLICY", MatchAny, "ON", MatchAny, "FOR"))
-		COMPLETE_WITH("ALL", "SELECT", "INSERT", "UPDATE", "DELETE");
+		COMPLETE_WITH("ALL", "SELECT", "INSERT", "UPDATE", "DELETE", "HISTORY");
 	/* Complete "CREATE POLICY <name> ON <table> FOR INSERT TO|WITH CHECK" */
 	else if (Matches("CREATE", "POLICY", MatchAny, "ON", MatchAny, "FOR", "INSERT"))
 		COMPLETE_WITH("TO", "WITH CHECK (");
@@ -3669,7 +3669,7 @@ match_previous_words(int pattern_id,
 	 * ALL|SELECT|INSERT|UPDATE|DELETE
 	 */
 	else if (Matches("CREATE", "POLICY", MatchAny, "ON", MatchAny, "AS", MatchAny, "FOR"))
-		COMPLETE_WITH("ALL", "SELECT", "INSERT", "UPDATE", "DELETE");
+		COMPLETE_WITH("ALL", "SELECT", "INSERT", "UPDATE", "DELETE", "HISTORY");
 
 	/*
 	 * Complete "CREATE POLICY <name> ON <table> AS PERMISSIVE|RESTRICTIVE FOR
@@ -4602,11 +4602,15 @@ match_previous_words(int pattern_id,
 				TailMatches("REVOKE", "GRANT", "OPTION", "FOR"))
 				COMPLETE_WITH("SELECT", "INSERT", "UPDATE",
 							  "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
-							  "CREATE", "EXECUTE", "USAGE", "MAINTAIN", "ALL");
+							  "CREATE", "EXECUTE", "USAGE", "MAINTAIN",
+							  "SELECT HISTORY", "DELETE HISTORY",
+							  "SYSTEM VERSIONING", "ALL");
 			else if (TailMatches("REVOKE"))
 				COMPLETE_WITH("SELECT", "INSERT", "UPDATE",
 							  "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
-							  "CREATE", "EXECUTE", "USAGE", "MAINTAIN", "ALL",
+							  "CREATE", "EXECUTE", "USAGE", "MAINTAIN",
+							  "SELECT HISTORY", "DELETE HISTORY",
+							  "SYSTEM VERSIONING", "ALL",
 							  "GRANT OPTION FOR");
 		}
 		else if (TailMatches("GRANT"))

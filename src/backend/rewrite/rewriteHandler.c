@@ -1886,6 +1886,9 @@ ApplyRetrieveRule(Query *parsetree,
 	 * If there are period clauses, apply them to the tables in the view.
 	 */
 	rte = rt_fetch(rt_index, parsetree->rtable);
+	if (PeriodSelectionsNeedHistory(rte, relation))
+		getRTEPermissionInfo(parsetree->rteperminfos, rte)->requiredPerms |=
+			ACL_SELECT_HISTORY;
 	if (rte->periodSelections != NIL)
 		PushDownPeriodSelections(rule_action, rte->periodSelections, relation);
 
@@ -2348,14 +2351,8 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 
 		++rt_index;
 
-		/*
-		 * Only normal relations can have RLS policies.  This includes the
-		 * UNION ALL of a table and its history that rewritePeriod.c makes,
-		 * but then not the table in it.
-		 */
-		if ((rte->rtekind != RTE_RELATION &&
-			 rte->rtekind != RTE_SUBQUERY) ||
-			!OidIsValid(rte->relid) || rte->rowSecurityAbove ||
+		/* Only normal relations can have RLS policies */
+		if (rte->rtekind != RTE_RELATION ||
 			(rte->relkind != RELKIND_RELATION &&
 			 rte->relkind != RELKIND_PARTITIONED_TABLE))
 			continue;
@@ -2368,9 +2365,6 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		get_row_security_policies(parsetree, rte, rt_index,
 								  &securityQuals, &withCheckOptions,
 								  &hasRowSecurity, &hasSubLinks);
-		if (rte->rtekind == RTE_SUBQUERY && securityQuals != NIL)
-			securityQuals = AdjustPoliciesForVersions(securityQuals, rt_index,
-													  rel);
 
 		if (securityQuals != NIL || withCheckOptions != NIL)
 		{
@@ -2448,18 +2442,6 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 			parsetree->hasRowSecurity = true;
 		if (hasSubLinks)
 			parsetree->hasSubLinks = true;
-
-		/*
-		 * The identity of the table was only needed to find the policies.
-		 * The subquery contains the table itself, along with its permissions.
-		 */
-		if (rte->rtekind == RTE_SUBQUERY)
-		{
-			rte->relid = InvalidOid;
-			rte->relkind = 0;
-			rte->rellockmode = 0;
-			rte->perminfoindex = 0;
-		}
 
 		table_close(rel, NoLock);
 	}

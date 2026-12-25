@@ -2906,6 +2906,7 @@ describeOneTableDetails(const char *schemaname,
 							  "    WHEN 'a' THEN 'INSERT'\n"
 							  "    WHEN 'w' THEN 'UPDATE'\n"
 							  "    WHEN 'd' THEN 'DELETE'\n"
+							  "    WHEN 'h' THEN 'HISTORY'\n"
 							  "    END AS cmd\n"
 							  "FROM pg_catalog.pg_policy pol\n"
 							  "WHERE pol.polrelid = '%s' ORDER BY 1;",
