@@ -11512,11 +11512,19 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	checkFkeyPermissions(pkrel, pkattnum, numpks);
 
 	/*
-	 * Check some things for generated columns.
+	 * Check some things for generated columns.  The range column of a period
+	 * is fine, since the actions change the period's start and end columns.
 	 */
 	for (i = 0; i < numfks; i++)
 	{
 		char		attgenerated = TupleDescAttr(RelationGetDescr(rel), fkattnum[i] - 1)->attgenerated;
+		bool		is_period = with_period && i == numfks - 1;
+		FormData_pg_period period;
+
+		if (attgenerated && is_period &&
+			GetPeriodUsingColumn(RelationGetRelid(rel), fkattnum[i], &period) &&
+			period.perrange == fkattnum[i])
+			continue;
 
 		if (attgenerated)
 		{
@@ -11531,7 +11539,9 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						 errmsg("invalid %s action for foreign key constraint containing generated column",
 								"ON UPDATE")));
 			if (fkconstraint->fk_del_action == FKCONSTR_ACTION_SETNULL ||
-				fkconstraint->fk_del_action == FKCONSTR_ACTION_SETDEFAULT)
+				fkconstraint->fk_del_action == FKCONSTR_ACTION_SETDEFAULT ||
+				(is_period &&
+				 fkconstraint->fk_del_action == FKCONSTR_ACTION_CASCADE))
 				ereport(ERROR,
 						(errcode(ERRCODE_SYNTAX_ERROR),
 						 errmsg("invalid %s action for foreign key constraint containing generated column",
@@ -11553,27 +11563,19 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	}
 
 	/*
-	 * Some actions are currently unsupported for foreign keys using PERIOD.
+	 * Referential actions change the period of a referencing row, but never
+	 * set it to something else.
 	 */
-	if (fkconstraint->fk_with_period)
+	if (with_period)
 	{
-		if (fkconstraint->fk_upd_action == FKCONSTR_ACTION_RESTRICT ||
-			fkconstraint->fk_upd_action == FKCONSTR_ACTION_CASCADE ||
-			fkconstraint->fk_upd_action == FKCONSTR_ACTION_SETNULL ||
-			fkconstraint->fk_upd_action == FKCONSTR_ACTION_SETDEFAULT)
-			ereport(ERROR,
-					errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					errmsg("unsupported %s action for foreign key constraint using PERIOD",
-						   "ON UPDATE"));
-
-		if (fkconstraint->fk_del_action == FKCONSTR_ACTION_RESTRICT ||
-			fkconstraint->fk_del_action == FKCONSTR_ACTION_CASCADE ||
-			fkconstraint->fk_del_action == FKCONSTR_ACTION_SETNULL ||
-			fkconstraint->fk_del_action == FKCONSTR_ACTION_SETDEFAULT)
-			ereport(ERROR,
-					errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					errmsg("unsupported %s action for foreign key constraint using PERIOD",
-						   "ON DELETE"));
+		for (i = 0; i < numfkdelsetcols; i++)
+		{
+			if (fkdelsetcols[i] == fkattnum[numfks - 1])
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+						 errmsg("column \"%s\" referenced in ON DELETE SET action cannot be the PERIOD part of the foreign key",
+								get_attname(RelationGetRelid(rel), fkdelsetcols[i], false))));
+		}
 	}
 
 	/*

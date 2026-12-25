@@ -57,11 +57,13 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/multirangetypes.h"
 #include "utils/rel.h"
 #include "utils/rls.h"
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/typcache.h"
 
 /*
  * Local definitions
@@ -80,10 +82,10 @@
 /* these queries are executed against the PK (referenced) table: */
 #define RI_PLAN_CHECK_LOOKUPPK			1
 #define RI_PLAN_CHECK_LOOKUPPK_FROM_PK	2
-#define RI_PLAN_LAST_ON_PK				RI_PLAN_CHECK_LOOKUPPK_FROM_PK
+#define RI_PLAN_COVERED_PERIOD			3
+#define RI_PLAN_LAST_ON_PK				RI_PLAN_COVERED_PERIOD
 /* these queries are executed against the FK (referencing) table: */
-#define RI_PLAN_CASCADE_ONDELETE		3
-#define RI_PLAN_CASCADE_ONUPDATE		4
+#define RI_PLAN_CASCADE_ONDELETE		4
 #define RI_PLAN_NO_ACTION				5
 /* For RESTRICT, the same plan can be used for both ON DELETE and ON UPDATE triggers. */
 #define RI_PLAN_RESTRICT				6
@@ -91,6 +93,8 @@
 #define RI_PLAN_SETNULL_ONUPDATE		8
 #define RI_PLAN_SETDEFAULT_ONDELETE		9
 #define RI_PLAN_SETDEFAULT_ONUPDATE		10
+#define RI_PLAN_CASCADE_ONUPDATE		11
+#define RI_PLAN_TAKEN_OVER				12
 
 #define MAX_QUOTED_NAME_LEN  (NAMEDATALEN*2+3)
 #define MAX_QUOTED_REL_NAME_LEN  (MAX_QUOTED_NAME_LEN*2)
@@ -259,6 +263,43 @@ static bool ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 							  const RI_ConstraintInfo *riinfo);
 static Datum ri_restrict(TriggerData *trigdata, bool is_no_action);
 static Datum ri_set(TriggerData *trigdata, bool is_set_null, int tgkind);
+static bool ri_ConstraintHasPeriod(TriggerData *trigdata);
+static Datum ri_temporal_action(TriggerData *trigdata, char action, int tgkind);
+static TypeCacheEntry *ri_PeriodMultirangeType(Oid periodtype, bool *is_multirange);
+static MultirangeType *ri_PeriodToMultirange(TypeCacheEntry *mltrngtypcache,
+											 bool is_multirange, Datum value);
+static MultirangeType *ri_MultirangeMinus(TypeCacheEntry *mltrngtypcache,
+										  const MultirangeType *a,
+										  const MultirangeType *b);
+static MultirangeType *ri_MultirangeIntersect(TypeCacheEntry *mltrngtypcache,
+											  const MultirangeType *a,
+											  const MultirangeType *b);
+static bool ri_TemporalKeysEqual(Relation pk_rel, TupleTableSlot *oldslot,
+								 TupleTableSlot *newslot,
+								 const RI_ConstraintInfo *riinfo,
+								 bool *same_image);
+static MultirangeType *ri_TemporalLostPeriod(const RI_ConstraintInfo *riinfo,
+											 Relation fk_rel, Relation pk_rel,
+											 TupleTableSlot *oldslot,
+											 TypeCacheEntry *mltrngtypcache,
+											 MultirangeType *period);
+static int	ri_TemporalPortions(TypeCacheEntry *mltrngtypcache,
+								bool is_multirange,
+								const MultirangeType *period,
+								Datum **portions);
+static void ri_TemporalChange(const RI_ConstraintInfo *riinfo,
+							  Relation fk_rel, Relation pk_rel,
+							  TupleTableSlot *oldslot, TupleTableSlot *newslot,
+							  TypeCacheEntry *mltrngtypcache,
+							  bool is_multirange,
+							  const MultirangeType *period,
+							  char action, int tgkind);
+static void ri_TemporalCheckTakenOver(const RI_ConstraintInfo *riinfo,
+									  Relation fk_rel, Relation pk_rel,
+									  TupleTableSlot *oldslot,
+									  TypeCacheEntry *mltrngtypcache,
+									  bool is_multirange,
+									  const MultirangeType *period);
 static void quoteOneName(char *buffer, const char *name);
 static void quoteRelationName(char *buffer, Relation rel);
 static void ri_GenerateQual(StringInfo buf,
@@ -299,6 +340,7 @@ static bool ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 							RI_QueryKey *qkey, SPIPlanPtr qplan,
 							Relation fk_rel, Relation pk_rel,
 							TupleTableSlot *oldslot, TupleTableSlot *newslot,
+							Datum portion,
 							bool is_restrict,
 							bool detectNewRows, int expect_OK);
 static bool ri_FastPathCheck(RI_ConstraintInfo *riinfo,
@@ -557,7 +599,7 @@ RI_FKey_check(TriggerData *trigdata)
 	 */
 	ri_PerformCheck(riinfo, &qkey, qplan,
 					fk_rel, pk_rel,
-					NULL, newslot,
+					NULL, newslot, (Datum) 0,
 					false,
 					pk_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE,
 					SPI_OK_SELECT);
@@ -722,7 +764,7 @@ ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 	 */
 	result = ri_PerformCheck(riinfo, &qkey, qplan,
 							 fk_rel, pk_rel,
-							 oldslot, NULL,
+							 oldslot, NULL, (Datum) 0,
 							 false,
 							 true,	/* treat like update */
 							 SPI_OK_SELECT);
@@ -844,7 +886,10 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 	 * substituted.
 	 *
 	 * If the foreign key has PERIOD, we incorporate looking for replacement
-	 * rows in the main SQL query below, so we needn't do it here.
+	 * rows in the main SQL query below, so we needn't do it here.  There we
+	 * do it for RESTRICT, too: the row can keep part of its period, or FOR
+	 * PORTION OF can have split it, and what counts is whether a referenced
+	 * point in time is lost.
 	 */
 	if (is_no_action && !riinfo->hasperiod &&
 		ri_Check_Pk_Match(pk_rel, fk_rel, oldslot, riinfo))
@@ -928,7 +973,7 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 		 * We need the second subquery because FOR KEY SHARE doesn't support
 		 * aggregate queries.
 		 */
-		if (riinfo->hasperiod && is_no_action)
+		if (riinfo->hasperiod)
 		{
 			Oid			pk_period_type = RIAttType(pk_rel, riinfo->pk_attnums[riinfo->nkeys - 1]);
 			Oid			fk_period_type = RIAttType(fk_rel, riinfo->fk_attnums[riinfo->nkeys - 1]);
@@ -998,7 +1043,7 @@ ri_restrict(TriggerData *trigdata, bool is_no_action)
 	 */
 	ri_PerformCheck(riinfo, &qkey, qplan,
 					fk_rel, pk_rel,
-					oldslot, NULL,
+					oldslot, NULL, (Datum) 0,
 					!is_no_action,
 					true,		/* must detect new rows */
 					SPI_OK_SELECT);
@@ -1030,6 +1075,11 @@ RI_FKey_cascade_del(PG_FUNCTION_ARGS)
 
 	/* Check that this is a valid trigger call on the right time and event. */
 	ri_CheckTrigger(fcinfo, "RI_FKey_cascade_del", RI_TRIGTYPE_DELETE);
+
+	/* Foreign keys with PERIOD only act on part of the time */
+	if (ri_ConstraintHasPeriod((TriggerData *) fcinfo->context))
+		return ri_temporal_action((TriggerData *) fcinfo->context,
+								  FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_DELETE);
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, true);
@@ -1100,7 +1150,7 @@ RI_FKey_cascade_del(PG_FUNCTION_ARGS)
 	 */
 	ri_PerformCheck(riinfo, &qkey, qplan,
 					fk_rel, pk_rel,
-					oldslot, NULL,
+					oldslot, NULL, (Datum) 0,
 					false,
 					true,		/* must detect new rows */
 					SPI_OK_DELETE);
@@ -1133,6 +1183,11 @@ RI_FKey_cascade_upd(PG_FUNCTION_ARGS)
 
 	/* Check that this is a valid trigger call on the right time and event. */
 	ri_CheckTrigger(fcinfo, "RI_FKey_cascade_upd", RI_TRIGTYPE_UPDATE);
+
+	/* Foreign keys with PERIOD only act on part of the time */
+	if (ri_ConstraintHasPeriod((TriggerData *) fcinfo->context))
+		return ri_temporal_action((TriggerData *) fcinfo->context,
+								  FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_UPDATE);
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, true);
@@ -1217,7 +1272,7 @@ RI_FKey_cascade_upd(PG_FUNCTION_ARGS)
 	 */
 	ri_PerformCheck(riinfo, &qkey, qplan,
 					fk_rel, pk_rel,
-					oldslot, newslot,
+					oldslot, newslot, (Datum) 0,
 					false,
 					true,		/* must detect new rows */
 					SPI_OK_UPDATE);
@@ -1307,6 +1362,13 @@ ri_set(TriggerData *trigdata, bool is_set_null, int tgkind)
 	RI_QueryKey qkey;
 	SPIPlanPtr	qplan;
 	int32		queryno;
+
+	/* Foreign keys with PERIOD only act on part of the time */
+	if (ri_ConstraintHasPeriod(trigdata))
+		return ri_temporal_action(trigdata,
+								  is_set_null ? FKCONSTR_ACTION_SETNULL :
+								  FKCONSTR_ACTION_SETDEFAULT,
+								  tgkind);
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, true);
@@ -1445,7 +1507,7 @@ ri_set(TriggerData *trigdata, bool is_set_null, int tgkind)
 	 */
 	ri_PerformCheck(riinfo, &qkey, qplan,
 					fk_rel, pk_rel,
-					oldslot, NULL,
+					oldslot, NULL, (Datum) 0,
 					false,
 					true,		/* must detect new rows */
 					SPI_OK_UPDATE);
@@ -1473,6 +1535,633 @@ ri_set(TriggerData *trigdata, bool is_set_null, int tgkind)
 		 * result in rows that satisfy the FK constraint.)
 		 */
 		return ri_restrict(trigdata, true);
+	}
+}
+
+/*
+ * ri_ConstraintHasPeriod -
+ *
+ * Is this trigger, which is on the referenced table, for a foreign key with
+ * PERIOD?
+ */
+static bool
+ri_ConstraintHasPeriod(TriggerData *trigdata)
+{
+	return ri_FetchConstraintInfo(trigdata->tg_trigger,
+								  trigdata->tg_relation, true)->hasperiod;
+}
+
+/*
+ * ri_temporal_action -
+ *
+ * Common code for ON DELETE and ON UPDATE CASCADE, SET NULL and SET DEFAULT
+ * of foreign keys with PERIOD.
+ *
+ * The action applies only to the part of the old referenced period that no
+ * referenced row covers any more, so we first determine that part.  The
+ * referencing rows are changed with FOR PORTION OF, which keeps what they say
+ * about the time outside of it.
+ */
+static Datum
+ri_temporal_action(TriggerData *trigdata, char action, int tgkind)
+{
+	const RI_ConstraintInfo *riinfo;
+	Relation	fk_rel;
+	Relation	pk_rel;
+	TupleTableSlot *oldslot;
+	TupleTableSlot *newslot;
+	AttrNumber	pk_period;
+	TypeCacheEntry *mltrngtypcache;
+	bool		is_multirange;
+	bool		isnull;
+	Datum		datum;
+	MultirangeType *old_period;
+	MultirangeType *lost;
+
+	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
+									trigdata->tg_relation, true);
+	Assert(riinfo->hasperiod);
+
+	/*
+	 * fk_rel is opened in RowExclusiveLock mode since that's what our
+	 * eventual DELETE or UPDATE will get on it.
+	 */
+	fk_rel = table_open(riinfo->fk_relid, RowExclusiveLock);
+	pk_rel = trigdata->tg_relation;
+	oldslot = trigdata->tg_trigslot;
+	newslot = (tgkind == RI_TRIGTYPE_UPDATE) ? trigdata->tg_newslot : NULL;
+
+	SPI_connect();
+
+	/* Get the old period as a multirange */
+	pk_period = riinfo->pk_attnums[riinfo->nkeys - 1];
+	mltrngtypcache = ri_PeriodMultirangeType(getBaseType(RIAttType(pk_rel, pk_period)),
+											 &is_multirange);
+	datum = slot_getattr(oldslot, pk_period, &isnull);
+	Assert(!isnull);
+	old_period = ri_PeriodToMultirange(mltrngtypcache, is_multirange, datum);
+
+	if (action == FKCONSTR_ACTION_CASCADE && tgkind == RI_TRIGTYPE_UPDATE)
+	{
+		bool		same_image;
+		bool		same_key;
+
+		same_key = ri_TemporalKeysEqual(pk_rel, oldslot, newslot, riinfo,
+										&same_image);
+
+		/*
+		 * The referencing rows get the new key for as long as the referenced
+		 * row had both the old and the new key.  If the key is the same and
+		 * only the period has changed, there is nothing to cascade.
+		 */
+		if (!same_image)
+		{
+			MultirangeType *new_period;
+			MultirangeType *moved;
+
+			datum = slot_getattr(newslot, pk_period, &isnull);
+			if (isnull)
+				moved = NULL;
+			else
+			{
+				new_period = ri_PeriodToMultirange(mltrngtypcache, is_multirange, datum);
+				moved = ri_MultirangeIntersect(mltrngtypcache, old_period, new_period);
+			}
+
+			if (moved != NULL && same_key)
+				ri_TemporalChange(riinfo, fk_rel, pk_rel, oldslot, newslot,
+								  mltrngtypcache, is_multirange, moved,
+								  action, tgkind);
+			else if (moved != NULL)
+			{
+				MultirangeType *taken;
+
+				lost = ri_TemporalLostPeriod(riinfo, fk_rel, pk_rel, oldslot,
+											 mltrngtypcache, moved);
+
+				/*
+				 * If another row has the old key now, say because the command
+				 * has swapped two keys, we can't tell the rows that refer to
+				 * that row from the ones we should change.
+				 */
+				taken = ri_MultirangeMinus(mltrngtypcache, moved, lost);
+				if (!MultirangeIsEmpty(taken))
+					ri_TemporalCheckTakenOver(riinfo, fk_rel, pk_rel, oldslot,
+											  mltrngtypcache, is_multirange,
+											  taken);
+
+				ri_TemporalChange(riinfo, fk_rel, pk_rel, oldslot, newslot,
+								  mltrngtypcache, is_multirange, lost,
+								  action, tgkind);
+			}
+		}
+	}
+	else
+	{
+		lost = ri_TemporalLostPeriod(riinfo, fk_rel, pk_rel, oldslot,
+									 mltrngtypcache, old_period);
+		ri_TemporalChange(riinfo, fk_rel, pk_rel, oldslot, NULL,
+						  mltrngtypcache, is_multirange, lost,
+						  action, tgkind);
+	}
+
+	if (SPI_finish() != SPI_OK_FINISH)
+		elog(ERROR, "SPI_finish failed");
+
+	table_close(fk_rel, RowExclusiveLock);
+
+	/*
+	 * As in ri_set(), SET DEFAULT needs another check in case the default is
+	 * the old key.  ON UPDATE CASCADE needs it for the time in which the
+	 * referenced row neither has the old key nor passes on a new one.
+	 */
+	if (action == FKCONSTR_ACTION_SETDEFAULT ||
+		(action == FKCONSTR_ACTION_CASCADE && tgkind == RI_TRIGTYPE_UPDATE))
+		return ri_restrict(trigdata, true);
+
+	return PointerGetDatum(NULL);
+}
+
+/*
+ * ri_PeriodMultirangeType -
+ *
+ * Get the type cache entry of the multirange type that belongs to the type of
+ * a period, which can be a range or a multirange type.
+ */
+static TypeCacheEntry *
+ri_PeriodMultirangeType(Oid periodtype, bool *is_multirange)
+{
+	TypeCacheEntry *typcache;
+
+	*is_multirange = type_is_multirange(periodtype);
+	typcache = lookup_type_cache(*is_multirange ? periodtype :
+								 get_range_multirange(periodtype),
+								 TYPECACHE_MULTIRANGE_INFO);
+	if (typcache->rngtype == NULL)
+		elog(ERROR, "type %u is not a range or multirange type", periodtype);
+
+	return typcache;
+}
+
+/*
+ * ri_PeriodToMultirange -
+ *
+ * Convert the value of a period to a multirange.
+ */
+static MultirangeType *
+ri_PeriodToMultirange(TypeCacheEntry *mltrngtypcache, bool is_multirange,
+					  Datum value)
+{
+	RangeType  *range;
+
+	if (is_multirange)
+		return DatumGetMultirangeTypeP(value);
+
+	range = DatumGetRangeTypeP(value);
+	return make_multirange(mltrngtypcache->type_id, mltrngtypcache->rngtype,
+						   1, &range);
+}
+
+/*
+ * ri_MultirangeMinus, ri_MultirangeIntersect -
+ *
+ * Convenience wrappers for two multiranges of the same type.
+ */
+static MultirangeType *
+ri_MultirangeMinus(TypeCacheEntry *mltrngtypcache,
+				   const MultirangeType *a, const MultirangeType *b)
+{
+	RangeType **ranges1;
+	RangeType **ranges2;
+	int32		nranges1;
+	int32		nranges2;
+
+	/* multirange_minus_internal() can't cope with empty input */
+	if (MultirangeIsEmpty(a) || MultirangeIsEmpty(b))
+		return unconstify(MultirangeType *, a);
+
+	multirange_deserialize(mltrngtypcache->rngtype, a, &nranges1, &ranges1);
+	multirange_deserialize(mltrngtypcache->rngtype, b, &nranges2, &ranges2);
+	return multirange_minus_internal(mltrngtypcache->type_id,
+									 mltrngtypcache->rngtype,
+									 nranges1, ranges1, nranges2, ranges2);
+}
+
+static MultirangeType *
+ri_MultirangeIntersect(TypeCacheEntry *mltrngtypcache,
+					   const MultirangeType *a, const MultirangeType *b)
+{
+	RangeType **ranges1;
+	RangeType **ranges2;
+	int32		nranges1;
+	int32		nranges2;
+
+	multirange_deserialize(mltrngtypcache->rngtype, a, &nranges1, &ranges1);
+	multirange_deserialize(mltrngtypcache->rngtype, b, &nranges2, &ranges2);
+	return multirange_intersect_internal(mltrngtypcache->type_id,
+										 mltrngtypcache->rngtype,
+										 nranges1, ranges1, nranges2, ranges2);
+}
+
+/*
+ * ri_TemporalKeysEqual -
+ *
+ * Compare the referenced key without its period.  Returns whether the old and
+ * the new one are equal according to the key's operators, and sets
+ * *same_image to whether they are bytewise equal.
+ */
+static bool
+ri_TemporalKeysEqual(Relation pk_rel, TupleTableSlot *oldslot,
+					 TupleTableSlot *newslot,
+					 const RI_ConstraintInfo *riinfo, bool *same_image)
+{
+	bool		same_key = true;
+
+	*same_image = true;
+
+	for (int i = 0; i < riinfo->nkeys - 1; i++)
+	{
+		AttrNumber	attnum = riinfo->pk_attnums[i];
+		CompactAttribute *att = TupleDescCompactAttr(RelationGetDescr(pk_rel), attnum - 1);
+		Datum		oldvalue;
+		Datum		newvalue;
+		bool		oldnull;
+		bool		newnull;
+
+		oldvalue = slot_getattr(oldslot, attnum, &oldnull);
+		newvalue = slot_getattr(newslot, attnum, &newnull);
+
+		/* RI_FKey_pk_upd_check_required() skips old keys with nulls */
+		if (oldnull || newnull)
+			*same_image = same_key = false;
+		else if (!datum_image_eq(oldvalue, newvalue, att->attbyval, att->attlen))
+		{
+			*same_image = false;
+			if (!ri_CompareWithCast(riinfo->pp_eq_oprs[i],
+									RIAttType(pk_rel, attnum),
+									RIAttCollation(pk_rel, attnum),
+									newvalue, oldvalue))
+				same_key = false;
+		}
+	}
+
+	return same_key;
+}
+
+/*
+ * ri_TemporalLostPeriod -
+ *
+ * Determine which part of the given period isn't covered any more by
+ * referenced rows with the old key.
+ */
+static MultirangeType *
+ri_TemporalLostPeriod(const RI_ConstraintInfo *riinfo,
+					  Relation fk_rel, Relation pk_rel,
+					  TupleTableSlot *oldslot,
+					  TypeCacheEntry *mltrngtypcache,
+					  MultirangeType *period)
+{
+	RI_QueryKey qkey;
+	SPIPlanPtr	qplan;
+	Datum		covered;
+	bool		isnull;
+
+	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_COVERED_PERIOD);
+
+	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+	{
+		StringInfoData querybuf;
+		char		pkrelname[MAX_QUOTED_REL_NAME_LEN];
+		char		attname[MAX_QUOTED_NAME_LEN];
+		char		paramname[16];
+		const char *querysep;
+		const char *pk_only;
+		Oid			queryoids[RI_MAX_NUMKEYS];
+
+		/* ----------
+		 * The query string built is
+		 *	SELECT range_agg(r)
+		 *	  FROM (SELECT y.pkperiod r FROM [ONLY] <pktable> y
+		 *			WHERE $1 = y.pkatt1 [AND ...] AND $n && y.pkperiod
+		 *			FOR KEY SHARE OF y) y2
+		 * which is the same as the subquery used by ri_restrict().
+		 * ----------
+		 */
+		initStringInfo(&querybuf);
+		pk_only = pk_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+			"" : "ONLY ";
+		quoteRelationName(pkrelname, pk_rel);
+		quoteOneName(attname,
+					 RIAttName(pk_rel, riinfo->pk_attnums[riinfo->nkeys - 1]));
+		appendStringInfo(&querybuf,
+						 "SELECT pg_catalog.range_agg(r) FROM (SELECT y.%s r FROM %s%s y",
+						 attname, pk_only, pkrelname);
+		querysep = "WHERE";
+		for (int i = 0; i < riinfo->nkeys; i++)
+		{
+			Oid			pk_type = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+
+			quoteOneName(attname, RIAttName(pk_rel, riinfo->pk_attnums[i]));
+			sprintf(paramname, "$%d", i + 1);
+			ri_GenerateQual(&querybuf, querysep,
+							paramname, pk_type,
+							riinfo->pp_eq_oprs[i],
+							attname, pk_type);
+			querysep = "AND";
+			queryoids[i] = pk_type;
+		}
+		appendStringInfoString(&querybuf, " FOR KEY SHARE OF y) y2");
+
+		/* Prepare and save the plan */
+		qplan = ri_PlanCheck(querybuf.data, riinfo->nkeys, queryoids,
+							 &qkey, fk_rel, pk_rel);
+	}
+
+	ri_PerformCheck(riinfo, &qkey, qplan,
+					fk_rel, pk_rel,
+					oldslot, NULL, (Datum) 0,
+					false,
+					true,		/* must detect new rows */
+					SPI_OK_SELECT);
+
+	if (SPI_processed != 1)
+		elog(ERROR, "unexpected number of rows from referential integrity query");
+
+	covered = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1,
+							&isnull);
+	if (isnull)
+		return period;
+
+	return ri_MultirangeMinus(mltrngtypcache, period,
+							  DatumGetMultirangeTypeP(covered));
+}
+
+/*
+ * ri_TemporalPortions -
+ *
+ * Split a multirange into the values that we have to pass to FOR PORTION OF
+ * one by one: its ranges, or itself if the period is a multirange, too.
+ */
+static int
+ri_TemporalPortions(TypeCacheEntry *mltrngtypcache, bool is_multirange,
+					const MultirangeType *period, Datum **portions)
+{
+	RangeType **ranges;
+	int32		nranges;
+
+	if (MultirangeIsEmpty(period))
+		return 0;
+
+	if (is_multirange)
+	{
+		*portions = palloc_object(Datum);
+		(*portions)[0] = MultirangeTypePGetDatum(period);
+		return 1;
+	}
+
+	multirange_deserialize(mltrngtypcache->rngtype, period, &nranges, &ranges);
+	*portions = palloc_array(Datum, nranges);
+	for (int i = 0; i < nranges; i++)
+		(*portions)[i] = RangeTypePGetDatum(ranges[i]);
+	return nranges;
+}
+
+/*
+ * ri_TemporalChange -
+ *
+ * Delete the given period from the referencing rows, or change their key
+ * within that period.
+ */
+static void
+ri_TemporalChange(const RI_ConstraintInfo *riinfo,
+				  Relation fk_rel, Relation pk_rel,
+				  TupleTableSlot *oldslot, TupleTableSlot *newslot,
+				  TypeCacheEntry *mltrngtypcache, bool is_multirange,
+				  const MultirangeType *period, char action, int tgkind)
+{
+	Datum	   *portions;
+	int			nportions;
+	RI_QueryKey qkey;
+	int32		queryno;
+	bool		is_delete = false;
+
+	nportions = ri_TemporalPortions(mltrngtypcache, is_multirange, period,
+									&portions);
+	if (nportions == 0)
+		return;
+
+	switch (action)
+	{
+		case FKCONSTR_ACTION_CASCADE:
+			is_delete = (tgkind == RI_TRIGTYPE_DELETE);
+			queryno = is_delete ? RI_PLAN_CASCADE_ONDELETE : RI_PLAN_CASCADE_ONUPDATE;
+			break;
+		case FKCONSTR_ACTION_SETNULL:
+			queryno = (tgkind == RI_TRIGTYPE_DELETE) ?
+				RI_PLAN_SETNULL_ONDELETE : RI_PLAN_SETNULL_ONUPDATE;
+			break;
+		case FKCONSTR_ACTION_SETDEFAULT:
+			queryno = (tgkind == RI_TRIGTYPE_DELETE) ?
+				RI_PLAN_SETDEFAULT_ONDELETE : RI_PLAN_SETDEFAULT_ONUPDATE;
+			break;
+		default:
+			elog(ERROR, "unexpected referential action: %d", (int) action);
+			queryno = 0;		/* keep compiler quiet */
+	}
+
+	ri_BuildQueryKey(&qkey, riinfo, queryno);
+
+	for (int p = 0; p < nportions; p++)
+	{
+		SPIPlanPtr	qplan;
+
+		/*
+		 * Look for the plan each time, since a trigger fired by the previous
+		 * query might have invalidated it.
+		 */
+		if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+		{
+			StringInfoData querybuf;
+			char		fkrelname[MAX_QUOTED_REL_NAME_LEN];
+			char		attname[MAX_QUOTED_NAME_LEN];
+			char		paramname[16];
+			const char *querysep;
+			const char *fk_only;
+			Oid			queryoids[RI_MAX_NUMKEYS * 2];
+			int			oldparam;
+
+			/* ----------
+			 * The query string built is one of
+			 *	DELETE FROM [ONLY] <fktable> FOR PORTION OF fkperiod ($n)
+			 *			WHERE $1 = fkatt1 [AND ...]
+			 *	UPDATE [ONLY] <fktable> FOR PORTION OF fkperiod ($n)
+			 *			SET fkatt1 = {NULL|DEFAULT} [, ...]
+			 *			WHERE $1 = fkatt1 [AND ...]
+			 *	UPDATE [ONLY] <fktable> FOR PORTION OF fkperiod ($2n)
+			 *			SET fkatt1 = $1 [, ...]
+			 *			WHERE $n+1 = fkatt1 [AND ...]
+			 * The type id's for the $ parameters are those of the
+			 * corresponding PK attributes.  In the last query, the new
+			 * period $n isn't used.
+			 * ----------
+			 */
+			oldparam = (queryno == RI_PLAN_CASCADE_ONUPDATE) ? riinfo->nkeys : 0;
+			for (int i = 0; i < riinfo->nkeys; i++)
+			{
+				queryoids[i] = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+				queryoids[oldparam + i] = queryoids[i];
+			}
+
+			initStringInfo(&querybuf);
+			fk_only = fk_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+				"" : "ONLY ";
+			quoteRelationName(fkrelname, fk_rel);
+			quoteOneName(attname,
+						 RIAttName(fk_rel, riinfo->fk_attnums[riinfo->nkeys - 1]));
+			appendStringInfo(&querybuf, "%s %s%s FOR PORTION OF %s ($%d)",
+							 is_delete ? "DELETE FROM" : "UPDATE",
+							 fk_only, fkrelname, attname,
+							 oldparam + riinfo->nkeys);
+
+			if (!is_delete)
+			{
+				/* The period isn't set; FOR PORTION OF takes care of it. */
+				int			num_cols_to_set = riinfo->nkeys - 1;
+				const int16 *set_cols = riinfo->fk_attnums;
+
+				if (tgkind == RI_TRIGTYPE_DELETE && riinfo->ndelsetcols != 0)
+				{
+					num_cols_to_set = riinfo->ndelsetcols;
+					set_cols = riinfo->confdelsetcols;
+				}
+
+				querysep = " SET";
+				for (int i = 0; i < num_cols_to_set; i++)
+				{
+					quoteOneName(attname, RIAttName(fk_rel, set_cols[i]));
+					appendStringInfo(&querybuf, "%s %s = ", querysep, attname);
+					if (action == FKCONSTR_ACTION_CASCADE)
+						appendStringInfo(&querybuf, "$%d", i + 1);
+					else
+						appendStringInfoString(&querybuf,
+											   action == FKCONSTR_ACTION_SETNULL ?
+											   "NULL" : "DEFAULT");
+					querysep = ",";
+				}
+			}
+
+			querysep = "WHERE";
+			for (int i = 0; i < riinfo->nkeys - 1; i++)
+			{
+				quoteOneName(attname, RIAttName(fk_rel, riinfo->fk_attnums[i]));
+				sprintf(paramname, "$%d", oldparam + i + 1);
+				ri_GenerateQual(&querybuf, querysep,
+								paramname, queryoids[i],
+								riinfo->pf_eq_oprs[i],
+								attname, RIAttType(fk_rel, riinfo->fk_attnums[i]));
+				querysep = "AND";
+			}
+
+			/* Prepare and save the plan */
+			qplan = ri_PlanCheck(querybuf.data, oldparam + riinfo->nkeys,
+								 queryoids, &qkey, fk_rel, pk_rel);
+		}
+
+		ri_PerformCheck(riinfo, &qkey, qplan,
+						fk_rel, pk_rel,
+						oldslot,
+						queryno == RI_PLAN_CASCADE_ONUPDATE ? newslot : NULL,
+						portions[p],
+						false,
+						true,	/* must detect new rows */
+						is_delete ? SPI_OK_DELETE : SPI_OK_UPDATE);
+	}
+}
+
+/*
+ * ri_TemporalCheckTakenOver -
+ *
+ * Raise an error if any row refers to the old key within the given period, in
+ * which another referenced row has that key now.
+ */
+static void
+ri_TemporalCheckTakenOver(const RI_ConstraintInfo *riinfo,
+						  Relation fk_rel, Relation pk_rel,
+						  TupleTableSlot *oldslot,
+						  TypeCacheEntry *mltrngtypcache, bool is_multirange,
+						  const MultirangeType *period)
+{
+	Datum	   *portions;
+	int			nportions;
+	RI_QueryKey qkey;
+	SPIPlanPtr	qplan;
+
+	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_TAKEN_OVER);
+
+	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+	{
+		StringInfoData querybuf;
+		char		fkrelname[MAX_QUOTED_REL_NAME_LEN];
+		char		attname[MAX_QUOTED_NAME_LEN];
+		char		paramname[16];
+		const char *querysep;
+		const char *fk_only;
+		Oid			queryoids[RI_MAX_NUMKEYS];
+
+		/* ----------
+		 * The query string built is
+		 *	SELECT 1 FROM [ONLY] <fktable> x
+		 *			WHERE $1 = fkatt1 [AND ...] AND $n && fkperiod
+		 *			FOR KEY SHARE OF x
+		 * ----------
+		 */
+		initStringInfo(&querybuf);
+		fk_only = fk_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+			"" : "ONLY ";
+		quoteRelationName(fkrelname, fk_rel);
+		appendStringInfo(&querybuf, "SELECT 1 FROM %s%s x",
+						 fk_only, fkrelname);
+		querysep = "WHERE";
+		for (int i = 0; i < riinfo->nkeys; i++)
+		{
+			Oid			pk_type = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+			Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[i]);
+
+			quoteOneName(attname, RIAttName(fk_rel, riinfo->fk_attnums[i]));
+			sprintf(paramname, "$%d", i + 1);
+			ri_GenerateQual(&querybuf, querysep,
+							paramname, pk_type,
+							riinfo->pf_eq_oprs[i],
+							attname, fk_type);
+			querysep = "AND";
+			queryoids[i] = pk_type;
+		}
+		appendStringInfoString(&querybuf, " FOR KEY SHARE OF x");
+
+		/* Prepare and save the plan */
+		qplan = ri_PlanCheck(querybuf.data, riinfo->nkeys, queryoids,
+							 &qkey, fk_rel, pk_rel);
+	}
+
+	nportions = ri_TemporalPortions(mltrngtypcache, is_multirange, period,
+									&portions);
+	for (int p = 0; p < nportions; p++)
+	{
+		if (ri_PerformCheck(riinfo, &qkey, qplan,
+							fk_rel, pk_rel,
+							oldslot, NULL, portions[p],
+							false,
+							true,	/* must detect new rows */
+							SPI_OK_SELECT))
+			ereport(ERROR,
+					(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
+					 errmsg("cannot cascade update of table \"%s\" to table \"%s\"",
+							RelationGetRelationName(pk_rel),
+							RelationGetRelationName(fk_rel)),
+					 errdetail("Another row has taken over the old key, so it is unclear which row is referenced by foreign key constraint \"%s\".",
+							   NameStr(riinfo->conname)),
+					 errhint("Change the keys in separate commands."),
+					 errtableconstraint(fk_rel, NameStr(riinfo->conname))));
 	}
 }
 
@@ -2641,6 +3330,7 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 				RI_QueryKey *qkey, SPIPlanPtr qplan,
 				Relation fk_rel, Relation pk_rel,
 				TupleTableSlot *oldslot, TupleTableSlot *newslot,
+				Datum portion,
 				bool is_restrict,
 				bool detectNewRows, int expect_OK)
 {
@@ -2684,7 +3374,10 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 		source_is_pk = true;
 	}
 
-	/* Extract the parameters to be passed into the query */
+	/*
+	 * Extract the parameters to be passed into the query.  If a portion is
+	 * given, it takes the place of the old key's period.
+	 */
 	if (newslot)
 	{
 		ri_ExtractValues(source_rel, newslot, riinfo, source_is_pk,
@@ -2697,6 +3390,13 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 	{
 		ri_ExtractValues(source_rel, oldslot, riinfo, source_is_pk,
 						 vals, nulls);
+	}
+	if (portion != (Datum) 0)
+	{
+		int			param = (newslot && oldslot ? 2 : 1) * riinfo->nkeys - 1;
+
+		vals[param] = portion;
+		nulls[param] = ' ';
 	}
 
 	/*
@@ -2794,6 +3494,8 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 
 	/* XXX wouldn't it be clearer to do this part at the caller? */
 	if (qkey->constr_queryno != RI_PLAN_CHECK_LOOKUPPK_FROM_PK &&
+		qkey->constr_queryno != RI_PLAN_COVERED_PERIOD &&
+		qkey->constr_queryno != RI_PLAN_TAKEN_OVER &&
 		expect_OK == SPI_OK_SELECT &&
 		(SPI_processed == 0) == (qkey->constr_queryno == RI_PLAN_CHECK_LOOKUPPK))
 		ri_ReportViolation(riinfo,
