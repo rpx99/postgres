@@ -479,13 +479,31 @@ DROP TABLE sv_child;
 DROP VIEW sv_indexes;
 
 --
--- LIKE copies the period, but not the versioning
+-- LIKE
 --
-CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL);
+CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL EXCLUDING VERSIONING);
 \d sv_like
 CREATE TABLE sv_like2 (LIKE sv_full);
 \d sv_like2
-DROP TABLE sv_like, sv_like2;
+CREATE TABLE sv_like3 (LIKE sv_full INCLUDING ALL);
+\d sv_like3
+\d sv_like3_history
+SELECT count(*) FROM sv_like3_history;
+CREATE TABLE sv_like4 (n int WITHOUT SYSTEM VERSIONING, LIKE sv_like3 INCLUDING VERSIONING, UNIQUE (n))
+  WITH SYSTEM VERSIONING (HISTORY TABLE sv_like4_old);
+\d sv_like4
+CREATE TABLE sv_like5 (n int WITHOUT SYSTEM VERSIONING, x int) WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+CREATE TABLE sv_like6 (LIKE sv_like5 INCLUDING VERSIONING);
+\d sv_like6
+CREATE TABLE sv_like7 (LIKE sv_like5 INCLUDING ALL EXCLUDING VERSIONING);
+\d sv_like7
+-- a history table is an ordinary source
+CREATE TABLE sv_like8 (LIKE sv_like5_history INCLUDING ALL);
+\d sv_like8
+CREATE TABLE sv_like6 (LIKE sv_like5 INCLUDING ALL);
+CREATE TABLE sv_like9 (LIKE sv_like5 INCLUDING VERSIONING, LIKE sv_like5 INCLUDING VERSIONING);
+CREATE TEMP TABLE sv_like10 (LIKE sv_like5 INCLUDING VERSIONING) ON COMMIT DELETE ROWS;
+DROP TABLE sv_like, sv_like2, sv_like3, sv_like4, sv_like5, sv_like6, sv_like7, sv_like8;
 
 --
 -- Dependent objects go away with the table

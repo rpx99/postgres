@@ -105,7 +105,7 @@ class="parameter">referential_action</replaceable> ] [ ON UPDATE <replaceable cl
 
 <phrase>and <replaceable class="parameter">like_option</replaceable> is:</phrase>
 
-{ INCLUDING | EXCLUDING } { COMMENTS | COMPRESSION | CONSTRAINTS | DEFAULTS | GENERATED | IDENTITY | INDEXES | STATISTICS | STORAGE | ALL }
+{ INCLUDING | EXCLUDING } { COMMENTS | COMPRESSION | CONSTRAINTS | DEFAULTS | GENERATED | IDENTITY | INDEXES | STATISTICS | STORAGE | VERSIONING | ALL }
 
 <phrase>and <replaceable class="parameter">versioning_option</replaceable> is:</phrase>
 
@@ -861,6 +861,21 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
           in the new table having type-specific default settings.  For more on
           <literal>STORAGE</literal> settings, see <xref
           linkend="storage-toast"/>.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry id="sql-createtable-parms-like-opt-versioning">
+        <term><literal>INCLUDING VERSIONING</literal></term>
+        <listitem>
+         <para>
+          If the original table has system versioning, the new table will have
+          it, too.  This includes the system-time period, the option
+          <literal>TIME CONFLICT</literal>, and columns <literal>WITHOUT SYSTEM
+          VERSIONING</literal>.  The new table gets a new, empty history table
+          with a default name.  <literal>WITH SYSTEM VERSIONING</literal> takes
+          precedence if it is specified as well.  By default, the new table has
+          no system versioning.
          </para>
         </listitem>
        </varlistentry>

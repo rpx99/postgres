@@ -40,6 +40,7 @@
 #include "catalog/pg_operator.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/comment.h"
 #include "commands/defrem.h"
@@ -86,6 +87,7 @@ typedef struct
 	List	   *periodpositions;	/* for each of them, the number of columns
 									 * before it (an integer list) */
 	PeriodDef  *sysperiod;		/* PERIOD FOR SYSTEM_TIME, if any */
+	SystemVersioningDef *versioning;	/* from LIKE INCLUDING VERSIONING */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
 	List	   *fkconstraints;	/* FOREIGN KEY constraints */
@@ -260,6 +262,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.periods = NIL;
 	cxt.periodpositions = NIL;
 	cxt.sysperiod = NULL;
+	cxt.versioning = NULL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;
@@ -420,6 +423,8 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	 * System versioning comes last.  The history table is modeled after the
 	 * finished table; in particular, its index depends on the primary key.
 	 */
+	if (stmt->versioning == NULL)
+		stmt->versioning = cxt.versioning;
 	if (stmt->versioning)
 	{
 		AlterTableStmt *altstmt = makeNode(AlterTableStmt);
@@ -1718,6 +1723,7 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 	char	   *comment;
 	bool		has_period;
 	FormData_pg_period period;
+	bool		copy_versioning = false;
 	bool		copy_sysperiod;
 	FormData_pg_period sysperiod;
 	ParseCallbackState pcbstate;
@@ -1767,8 +1773,34 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 	/* If there is a period, copy that rather than its hidden range column */
 	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
 
-	/* The columns of a system-time period need it to be generated columns */
-	copy_sysperiod = (table_like_clause->options & CREATE_TABLE_LIKE_GENERATED) &&
+	/*
+	 * System versioning gives the new table a history of its own.  Explicit
+	 * WITH SYSTEM VERSIONING takes precedence.
+	 */
+	if ((table_like_clause->options & CREATE_TABLE_LIKE_VERSIONING) &&
+		relation->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		!cxt->isforeign)
+	{
+		FormData_pg_system_versioning versioning;
+
+		if (!GetSystemVersioning(RelationGetRelid(relation), &versioning))
+			elog(ERROR, "cache lookup failed for system versioning of relation %u",
+				 RelationGetRelid(relation));
+		cxt->versioning = makeNode(SystemVersioningDef);
+		if (versioning.svconflict == TIME_CONFLICT_ADJUST)
+			cxt->versioning->options =
+				list_make1(makeDefElem("time_conflict",
+									   (Node *) makeString("adjust"), -1));
+		cxt->versioning->location = table_like_clause->relation->location;
+		copy_versioning = true;
+	}
+
+	/*
+	 * The columns of a system-time period need it to be generated columns.
+	 * System versioning needs the period.
+	 */
+	copy_sysperiod = ((table_like_clause->options & CREATE_TABLE_LIKE_GENERATED) ||
+					  copy_versioning) &&
 		GetSystemPeriod(RelationGetRelid(relation), &sysperiod);
 	if (copy_sysperiod)
 	{
@@ -1830,6 +1862,8 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 		def = makeColumnDef(NameStr(attribute->attname), attribute->atttypid,
 							attribute->atttypmod, attribute->attcollation);
 		def->is_invisible = attribute->attinvisible;
+		if (table_like_clause->options & CREATE_TABLE_LIKE_VERSIONING)
+			def->is_unversioned = !attribute->attversioned;
 
 		/*
 		 * Add to column list
@@ -4256,6 +4290,7 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 	cxt.periods = NIL;
 	cxt.periodpositions = NIL;
 	cxt.sysperiod = NULL;
+	cxt.versioning = NULL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;

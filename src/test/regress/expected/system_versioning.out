@@ -1142,9 +1142,9 @@ SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
 DROP TABLE sv_child;
 DROP VIEW sv_indexes;
 --
--- LIKE copies the period, but not the versioning
+-- LIKE
 --
-CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL);
+CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL EXCLUDING VERSIONING);
 \d sv_like
                                   Table "public.sv_like"
  Column |           Type           | Collation | Nullable |            Default            
@@ -1168,7 +1168,109 @@ CREATE TABLE sv_like2 (LIKE sv_full);
  s      | timestamp with time zone |           | not null | 
  e      | timestamp with time zone |           |          | 
 
-DROP TABLE sv_like, sv_like2;
+CREATE TABLE sv_like3 (LIKE sv_full INCLUDING ALL);
+\d sv_like3
+                                 Table "public.sv_like3"
+ Column |           Type           | Collation | Nullable |            Default            
+--------+--------------------------+-----------+----------+-------------------------------
+ id     | integer                  |           | not null | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | generated always as row start
+ e      | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "sv_like3_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (s, e)
+System versioning with history table: sv_like3_history (TIME CONFLICT ADJUST)
+
+\d sv_like3_history
+                  Table "public.sv_like3_history"
+ Column |           Type           | Collation | Nullable | Default 
+--------+--------------------------+-----------+----------+---------
+ id     | integer                  |           |          | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | 
+ e      | timestamp with time zone |           | not null | 
+Indexes:
+    "sv_like3_history_e_idx" brin (e)
+    "sv_like3_history_id_e_idx" btree (id, e)
+History of system-versioned table: sv_like3
+
+SELECT count(*) FROM sv_like3_history;
+ count 
+-------
+     0
+(1 row)
+
+CREATE TABLE sv_like4 (n int WITHOUT SYSTEM VERSIONING, LIKE sv_like3 INCLUDING VERSIONING, UNIQUE (n))
+  WITH SYSTEM VERSIONING (HISTORY TABLE sv_like4_old);
+\d sv_like4
+                                 Table "public.sv_like4"
+ Column |           Type           | Collation | Nullable |            Default            
+--------+--------------------------+-----------+----------+-------------------------------
+ n      | integer                  |           |          | 
+ id     | integer                  |           | not null | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | generated always as row start
+ e      | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "sv_like4_n_key" UNIQUE CONSTRAINT, btree (n)
+Periods:
+    PERIOD FOR system_time (s, e)
+Columns without system versioning: n
+System versioning with history table: sv_like4_old
+
+CREATE TABLE sv_like5 (n int WITHOUT SYSTEM VERSIONING, x int) WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+CREATE TABLE sv_like6 (LIKE sv_like5 INCLUDING VERSIONING);
+\d sv_like6
+                                   Table "public.sv_like6"
+  Column   |           Type           | Collation | Nullable |            Default            
+-----------+--------------------------+-----------+----------+-------------------------------
+ n         | integer                  |           |          | 
+ x         | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+Columns without system versioning: n
+System versioning with history table: sv_like6_history (TIME CONFLICT ADJUST)
+
+CREATE TABLE sv_like7 (LIKE sv_like5 INCLUDING ALL EXCLUDING VERSIONING);
+\d sv_like7
+                                   Table "public.sv_like7"
+  Column   |           Type           | Collation | Nullable |            Default            
+-----------+--------------------------+-----------+----------+-------------------------------
+ n         | integer                  |           |          | 
+ x         | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+
+-- a history table is an ordinary source
+CREATE TABLE sv_like8 (LIKE sv_like5_history INCLUDING ALL);
+\d sv_like8
+                        Table "public.sv_like8"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ n         | integer                  |           |          | 
+ x         | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "sv_like8_sys_end_idx" brin (sys_end)
+
+CREATE TABLE sv_like6 (LIKE sv_like5 INCLUDING ALL);
+ERROR:  relation "sv_like6" already exists
+CREATE TABLE sv_like9 (LIKE sv_like5 INCLUDING VERSIONING, LIKE sv_like5 INCLUDING VERSIONING);
+ERROR:  multiple system-time periods specified for table "sv_like9"
+LINE 1: ...v_like9 (LIKE sv_like5 INCLUDING VERSIONING, LIKE sv_like5 I...
+                                                             ^
+CREATE TEMP TABLE sv_like10 (LIKE sv_like5 INCLUDING VERSIONING) ON COMMIT DELETE ROWS;
+ERROR:  system versioning is not supported for tables with ON COMMIT DELETE ROWS
+DROP TABLE sv_like, sv_like2, sv_like3, sv_like4, sv_like5, sv_like6, sv_like7, sv_like8;
 --
 -- Dependent objects go away with the table
 --
