@@ -1,0 +1,163 @@
+<!--
+doc/src/sgml/ref/redact_history.sgml
+PostgreSQL documentation
+-->
+
+<refentry id="sql-redacthistory">
+ <indexterm zone="sql-redacthistory">
+  <primary>REDACT HISTORY</primary>
+ </indexterm>
+
+ <refmeta>
+  <refentrytitle>REDACT HISTORY</refentrytitle>
+  <manvolnum>7</manvolnum>
+  <refmiscinfo>SQL - Language Statements</refmiscinfo>
+ </refmeta>
+
+ <refnamediv>
+  <refname>REDACT HISTORY</refname>
+  <refpurpose>set columns of old versions of rows to null</refpurpose>
+ </refnamediv>
+
+ <refsynopsisdiv>
+<synopsis>
+REDACT HISTORY <replaceable class="parameter">table_name</replaceable> ( <replaceable class="parameter">column_name</replaceable> [, ...] )
+    WHERE <replaceable class="parameter">condition</replaceable>
+    [ WITH REASON <replaceable class="parameter">reason</replaceable> ]
+</synopsis>
+ </refsynopsisdiv>
+
+ <refsect1>
+  <title>Description</title>
+
+  <para>
+   <command>REDACT HISTORY</command> sets columns to null in old versions of rows
+   of a table with <link linkend="ddl-system-versioning">system
+   versioning</link>.  The versions themselves and their other columns remain,
+   so that, for example, totals of earlier times don't change.  There is no way to
+   set a column to another value.  Current rows aren't changed.
+  </para>
+
+  <para>
+   If a value has to disappear from the current row, too, change it there
+   <emphasis>first</emphasis>, because that adds another old version with the
+   value:
+<programlisting>
+BEGIN;
+UPDATE customers SET name = NULL WHERE id = 12345;
+REDACT HISTORY customers (name) WHERE id = 12345;
+COMMIT;
+</programlisting>
+  </para>
+
+  <para>
+   You must have the <literal>DELETE HISTORY</literal> privilege on the table,
+   which its owner doesn't have automatically, and the <literal>SELECT
+   HISTORY</literal> privilege for the columns that are read in the
+   <replaceable class="parameter">condition</replaceable>.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Parameters</title>
+
+  <variablelist>
+   <varlistentry>
+    <term><replaceable class="parameter">table_name</replaceable></term>
+    <listitem>
+     <para>
+      The name (optionally schema-qualified) of a table with system versioning.
+      It can't be a partition: the old versions of all partitions are in a
+      single history table, so name the partitioned table.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">column_name</replaceable></term>
+    <listitem>
+     <para>
+      The name of a column to be set to null.  That can be a column that was
+      dropped from the table with <literal>KEEP HISTORY</literal>, too.  It can't
+      be a column of the primary key or of a period, because without them an old
+      version would be meaningless.  Virtual generated columns follow the
+      columns that they are computed from.  Stored generated columns must be
+      listed if they are computed from another column in the list.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">condition</replaceable></term>
+    <listitem>
+     <para>
+      An expression that returns a value of type <type>boolean</type>.  It is
+      evaluated for each version of a row on its own.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>WITH REASON</literal> <replaceable class="parameter">reason</replaceable></term>
+    <listitem>
+     <para>
+      A string constant that is stored in <link
+      linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>
+      together with the other facts about the command.  It should be something
+      like a file number, but nothing that has to be deleted some day itself,
+      such as the name of a person.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </refsect1>
+
+ <refsect1>
+  <title>Outputs</title>
+
+  <para>
+   On successful completion, a <command>REDACT HISTORY</command> command returns
+   a command tag of the form
+<screen>
+REDACT HISTORY <replaceable class="parameter">count</replaceable>
+</screen>
+   The <replaceable class="parameter">count</replaceable> is the number of
+   changed versions, including those in which the columns were null already.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Notes</title>
+
+  <para>
+   Redacted rows aren't necessarily anonymous.  The key, or a combination of the
+   other columns, can still identify a person.  See <xref
+   linkend="ddl-system-versioning-erasure"/> for other places where values
+   remain.
+  </para>
+
+  <para>
+   As with <link linkend="sql-deletehistory"><command>DELETE
+   HISTORY</command></link>, triggers aren't fired, a concurrent change of a row
+   can add an old version that isn't redacted, and the command can't be used in
+   <literal>WITH</literal>, in rules, nor in the SQL-standard body of a function.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Compatibility</title>
+
+  <para>
+   This command is a <productname>PostgreSQL</productname> extension.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>See Also</title>
+
+  <simplelist type="inline">
+   <member><xref linkend="sql-deletehistory"/></member>
+   <member><xref linkend="sql-erase"/></member>
+  </simplelist>
+ </refsect1>
+</refentry>

@@ -205,7 +205,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       can be read only there.  With <literal>DROP HISTORY</literal>, the column
       is dropped from the history table, too, and both tables are rewritten, so
       that their files don't contain the values any more.  (There can still be
-      copies elsewhere, such as in the write-ahead log and in backups.)
+      copies elsewhere, such as in the write-ahead log and in backups.)  You need
+      the <literal>DELETE HISTORY</literal> privilege on the table for that.
      </para>
     </listitem>
    </varlistentry>
@@ -624,6 +625,11 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       suspends system versioning, changes the table, and resumes system
       versioning keeps the changes of others out of the gap.
      </para>
+
+     <para>
+      Besides owning the table, you must have the <literal>SYSTEM
+      VERSIONING</literal> privilege on it, see <xref linkend="ddl-priv"/>.
+     </para>
     </listitem>
    </varlistentry>
 
@@ -635,7 +641,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       remains.  The history table becomes an ordinary table with
       <literal>KEEP HISTORY</literal>, which is the default, and is dropped
       with <literal>DROP HISTORY</literal>.  Without the history table, the old
-      versions of the rows are lost.
+      versions of the rows are lost.  Besides owning the table, you must have the
+      <literal>SYSTEM VERSIONING</literal> privilege on it.
      </para>
     </listitem>
    </varlistentry>

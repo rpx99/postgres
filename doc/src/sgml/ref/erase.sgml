@@ -1,0 +1,188 @@
+<!--
+doc/src/sgml/ref/erase.sgml
+PostgreSQL documentation
+-->
+
+<refentry id="sql-erase">
+ <indexterm zone="sql-erase">
+  <primary>ERASE</primary>
+ </indexterm>
+
+ <refmeta>
+  <refentrytitle>ERASE</refentrytitle>
+  <manvolnum>7</manvolnum>
+  <refmiscinfo>SQL - Language Statements</refmiscinfo>
+ </refmeta>
+
+ <refnamediv>
+  <refname>ERASE</refname>
+  <refpurpose>delete rows of a table with system versioning together with their old versions</refpurpose>
+ </refnamediv>
+
+ <refsynopsisdiv>
+<synopsis>
+ERASE FROM <replaceable class="parameter">table_name</replaceable> [ [ AS ] <replaceable class="parameter">alias</replaceable> ]
+    WHERE <replaceable class="parameter">condition</replaceable>
+    [ WITH REASON <replaceable class="parameter">reason</replaceable> ]
+</synopsis>
+ </refsynopsisdiv>
+
+ <refsect1>
+  <title>Description</title>
+
+  <para>
+   <command>ERASE</command> deletes current rows of a table with <link
+   linkend="ddl-system-versioning">system versioning</link> and old versions of
+   rows that satisfy the condition.  Unlike <command>DELETE</command>, it doesn't
+   add the deleted rows to the history.  Afterwards, no query finds them, for
+   whatever time.
+  </para>
+
+  <caution>
+   <para>
+    The condition is evaluated for each version on its own.  With a column that
+    has changed, such as a name, some versions of a row would satisfy it and
+    others wouldn't.  So use the key of the row.
+   </para>
+  </caution>
+
+  <para>
+   You must have the <literal>DELETE</literal> and <literal>DELETE
+   HISTORY</literal> privileges on the table, and the
+   <literal>SELECT</literal> and <literal>SELECT HISTORY</literal> privileges for
+   the columns that are read in the
+   <replaceable class="parameter">condition</replaceable>.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Parameters</title>
+
+  <variablelist>
+   <varlistentry>
+    <term><replaceable class="parameter">table_name</replaceable></term>
+    <listitem>
+     <para>
+      The name (optionally schema-qualified) of a table with system versioning.
+      It can't be a partition: the old versions of all partitions are in a
+      single history table, so name the partitioned table.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">alias</replaceable></term>
+    <listitem>
+     <para>
+      A substitute name for the table.  When it is given, it hides the name of
+      the table.  The key word <literal>AS</literal> can be omitted if the alias
+      is not a key word.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">condition</replaceable></term>
+    <listitem>
+     <para>
+      An expression that returns a value of type <type>boolean</type>.  It is
+      evaluated for each version of a row on its own.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>WITH REASON</literal> <replaceable class="parameter">reason</replaceable></term>
+    <listitem>
+     <para>
+      A string constant that is stored in <link
+      linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>
+      together with the other facts about the command.  It should be something
+      like a file number, but nothing that has to be deleted some day itself,
+      such as the name of a person.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </refsect1>
+
+ <refsect1>
+  <title>Outputs</title>
+
+  <para>
+   On successful completion, an <command>ERASE</command> command returns a command
+   tag of the form
+<screen>
+ERASE <replaceable class="parameter">count</replaceable>
+</screen>
+   The <replaceable class="parameter">count</replaceable> is the number of
+   deleted current rows and old versions.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Notes</title>
+
+  <para>
+   If another transaction has changed or deleted one of the rows since the start
+   of the command, <command>ERASE</command> fails with a serialization error at
+   every isolation level.  It would leave behind the old version that the other
+   transaction has added.  Repeat the transaction then.
+  </para>
+
+  <para>
+   For the current rows, <literal>DELETE</literal> triggers are fired, and foreign
+   keys are checked.  If a trigger prevents a row from being deleted, the command
+   fails.  It is also rejected if the table has a rule for
+   <literal>DELETE</literal>.  Rows of other tables that are deleted because of
+   <literal>ON DELETE CASCADE</literal> are deleted as usual: if such a table has
+   system versioning, their old versions remain, and the last one is added.
+   Erase them beforehand in the same transaction.
+  </para>
+
+  <para>
+   With row-level security, the policies for <literal>DELETE</literal> decide
+   about the current rows, and those for the history about the old versions, see
+   <xref linkend="sql-createpolicy"/>.  Rows that a policy hides aren't erased.
+  </para>
+
+  <para>
+   The command can't be used in <literal>WITH</literal>, in rules, nor in the
+   SQL-standard body of a function.  See <xref
+   linkend="ddl-system-versioning-erasure"/> for other places where values
+   remain.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Examples</title>
+
+  <para>
+   Erase a customer and everything that belongs to it:
+<programlisting>
+BEGIN;
+ERASE FROM contracts WHERE customer_id = 12345 WITH REASON 'case 2026-0417';
+ERASE FROM customers WHERE id = 12345 WITH REASON 'case 2026-0417';
+COMMIT;
+</programlisting>
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Compatibility</title>
+
+  <para>
+   This command is a <productname>PostgreSQL</productname> extension.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>See Also</title>
+
+  <simplelist type="inline">
+   <member><xref linkend="sql-deletehistory"/></member>
+   <member><xref linkend="sql-redacthistory"/></member>
+   <member><xref linkend="sql-delete"/></member>
+  </simplelist>
+ </refsect1>
+</refentry>

@@ -21,14 +21,15 @@ PostgreSQL documentation
 
  <refsynopsisdiv>
 <synopsis>
-GRANT { { SELECT | INSERT | UPDATE | DELETE | TRUNCATE | REFERENCES | TRIGGER | MAINTAIN }
+GRANT { { SELECT | INSERT | UPDATE | DELETE | TRUNCATE | REFERENCES | TRIGGER | MAINTAIN
+    | SELECT HISTORY | DELETE HISTORY | SYSTEM VERSIONING }
     [, ...] | ALL [ PRIVILEGES ] }
     ON { [ TABLE ] <replaceable class="parameter">table_name</replaceable> [, ...]
          | ALL TABLES IN SCHEMA <replaceable class="parameter">schema_name</replaceable> [, ...] }
     TO <replaceable class="parameter">role_specification</replaceable> [, ...] [ WITH GRANT OPTION ]
     [ GRANTED BY <replaceable class="parameter">role_specification</replaceable> ]
 
-GRANT { { SELECT | INSERT | UPDATE | REFERENCES } ( <replaceable class="parameter">column_name</replaceable> [, ...] )
+GRANT { { SELECT | INSERT | UPDATE | REFERENCES | SELECT HISTORY } ( <replaceable class="parameter">column_name</replaceable> [, ...] )
     [, ...] | ALL [ PRIVILEGES ] ( <replaceable class="parameter">column_name</replaceable> [, ...] ) }
     ON [ TABLE ] <replaceable class="parameter">table_name</replaceable> [, ...]
     TO <replaceable class="parameter">role_specification</replaceable> [, ...] [ WITH GRANT OPTION ]
@@ -163,6 +164,9 @@ GRANT <replaceable class="parameter">role_name</replaceable> [, ...] TO <replace
    (usually the user that created it),
    as the owner has all privileges by default.  (The owner could,
    however, choose to revoke some of their own privileges for safety.)
+   Exceptions are <literal>DELETE HISTORY</literal> and <literal>SYSTEM
+   VERSIONING</literal>, which owners have to grant to themselves if they need
+   them.
   </para>
 
   <para>
@@ -194,6 +198,9 @@ GRANT <replaceable class="parameter">role_name</replaceable> [, ...] TO <replace
      <term><literal>SET</literal></term>
      <term><literal>ALTER SYSTEM</literal></term>
      <term><literal>MAINTAIN</literal></term>
+     <term><literal>SELECT HISTORY</literal></term>
+     <term><literal>DELETE HISTORY</literal></term>
+     <term><literal>SYSTEM VERSIONING</literal></term>
      <listitem>
       <para>
        Specific types of privileges, as defined in <xref linkend="ddl-priv"/>.
@@ -217,7 +224,9 @@ GRANT <replaceable class="parameter">role_name</replaceable> [, ...] TO <replace
        Grant all of the privileges available for the object's type.
        The <literal>PRIVILEGES</literal> key word is optional in
        <productname>PostgreSQL</productname>, though it is required by
-       strict SQL.
+       strict SQL.  <literal>SELECT HISTORY</literal>, <literal>DELETE
+       HISTORY</literal>, and <literal>SYSTEM VERSIONING</literal> are not
+       included and have to be granted by name.
       </para>
      </listitem>
     </varlistentry>

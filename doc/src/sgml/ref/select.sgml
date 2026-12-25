@@ -544,10 +544,12 @@ TABLE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
 
        <para>
         To read a table with a clause for the system time, you need the
-        <literal>SELECT</literal> privilege on both the table and its history
-        table.  Column privileges must include the start and end columns of
-        the period.  <link linkend="ddl-rowsecurity">Row security policies</link>
-        of the table apply to the old versions of the rows, too.
+        <literal>SELECT HISTORY</literal> privilege on the table in addition to
+        <literal>SELECT</literal>.  Column privileges must include the start and
+        end columns of the period.  For a view, both privileges are needed on the
+        view, and the owner of the view needs them on the tables.  <link linkend="ddl-rowsecurity">Row security policies</link>
+        of the table apply to the old versions of the rows, too, unless there
+        are policies <literal>FOR HISTORY</literal>.
        </para>
 
        <para>

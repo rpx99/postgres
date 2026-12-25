@@ -381,6 +381,11 @@
      </row>
 
      <row>
+      <entry><link linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link></entry>
+      <entry>records of deleted and redacted old versions of rows</entry>
+     </row>
+
+     <row>
       <entry><link linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link></entry>
       <entry>times when system versioning was suspended</entry>
      </row>
@@ -6064,6 +6069,7 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        <literal>a</literal> for <xref linkend="sql-insert"/>,
        <literal>w</literal> for <xref linkend="sql-update"/>,
        <literal>d</literal> for <xref linkend="sql-delete"/>,
+       <literal>h</literal> for old versions of rows,
        or <literal>*</literal> for all
       </para></entry>
      </row>
@@ -10214,6 +10220,163 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       </para>
       <para>
        User mapping specific options, as <quote>keyword=value</quote> strings
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
+ <sect1 id="catalog-pg-history-erasure">
+  <title><structname>pg_history_erasure</structname></title>
+
+  <indexterm zone="catalog-pg-history-erasure">
+   <primary>pg_history_erasure</primary>
+  </indexterm>
+
+  <para>
+   The catalog <structname>pg_history_erasure</structname> has a record of each
+   <link linkend="sql-deletehistory"><command>DELETE HISTORY</command></link>,
+   <link linkend="sql-redacthistory"><command>REDACT HISTORY</command></link>, and
+   <link linkend="sql-erase"><command>ERASE</command></link>, even if it didn't
+   find any rows.  The record doesn't contain the condition of the command,
+   because that can be personal data itself.  It remains when the table is
+   dropped.  If a partition is detached, it gets copies of the records of the
+   partitioned table.
+  </para>
+
+  <para>
+   Only superusers and roles with privileges of the <xref
+   linkend="predefined-role-pg-read-all-history"/> role can read this catalog.
+   The function <function>pg_history_complete</function> (see <xref
+   linkend="functions-pg-system-time"/>) makes use of it for others.
+  </para>
+
+  <table>
+   <title><structname>pg_history_erasure</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>oid</structfield> <type>oid</type>
+      </para>
+      <para>
+       Row identifier
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>herelid</structfield> <type>oid</type>
+      </para>
+      <para>
+       OID of the table.  The table may have been dropped since then.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>heschema</structfield> <type>name</type>
+      </para>
+      <para>
+       Name that the schema of the table had at that time
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hetable</structfield> <type>name</type>
+      </para>
+      <para>
+       Name that the table had at that time
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hekind</structfield> <type>char</type>
+      </para>
+      <para>
+       Kind of command: <literal>d</literal> for <command>DELETE
+       HISTORY</command>, <literal>r</literal> for <command>REDACT
+       HISTORY</command>, <literal>e</literal> for <command>ERASE</command>
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>herole</structfield> <type>name</type>
+      </para>
+      <para>
+       Name that the role that executed the command had at that time.  The role
+       may have been renamed or dropped since then.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hetime</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       Time when the command was executed
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hecurrent</structfield> <type>int8</type>
+      </para>
+      <para>
+       Number of current rows that were deleted
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hehistory</structfield> <type>int8</type>
+      </para>
+      <para>
+       Number of old versions that were deleted or redacted
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hestart</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       Start of the system time that these rows and versions covered together, or
+       null if there weren't any
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>heend</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       End of that system time.  Current rows count as ended when they were
+       deleted.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>hereason</structfield> <type>text</type>
+      </para>
+      <para>
+       What was given <literal>WITH REASON</literal>, or null
       </para></entry>
      </row>
     </tbody>

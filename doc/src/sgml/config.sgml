@@ -8225,6 +8225,35 @@ local0.*    /var/log/postgresql
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-log-history-changes" xreflabel="log_history_changes">
+      <term><varname>log_history_changes</varname> (<type>boolean</type>)
+      <indexterm>
+       <primary><varname>log_history_changes</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        Causes each <link linkend="sql-deletehistory"><command>DELETE
+        HISTORY</command></link>, <link linkend="sql-redacthistory"><command>REDACT
+        HISTORY</command></link> and <link
+        linkend="sql-erase"><command>ERASE</command></link> to be logged, with
+        the table, the role, and the number of rows.  The message doesn't contain
+        the condition of the command, because that can be personal data, too.  For
+        the same reason, consider that <xref linkend="guc-log-statement"/>, <xref
+        linkend="guc-log-min-duration-statement"/>, and <xref
+        linkend="guc-log-min-error-statement"/> can log the whole command.
+       </para>
+       <para>
+        If this parameter is on, changes of the privileges <literal>SELECT
+        HISTORY</literal>, <literal>DELETE HISTORY</literal> and <literal>SYSTEM
+        VERSIONING</literal> are logged as well.  The default is
+        <literal>on</literal>.
+        Only superusers and users with the appropriate <literal>SET</literal>
+        privilege can change this setting.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-log-hostname" xreflabel="log_hostname">
       <term><varname>log_hostname</varname> (<type>boolean</type>)
       <indexterm>
@@ -10443,7 +10472,9 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
         that time, as if the clause <link
         linkend="sql-select-period-clause"><literal>FOR SYSTEM_TIME AS
         OF</literal></link> was written after the name of each of them.  This
-        includes queries in views and functions.  A clause that is written in the query has
+        includes queries in views and functions, except for functions declared as
+        <literal>SECURITY DEFINER</literal> that are called by another user than
+        their owner.  A clause that is written in the query has
         precedence.  Other tables, and functions such as
         <function>now()</function>, aren't affected.  The default is an empty
         string, with which queries see the current rows.
@@ -10452,8 +10483,8 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
        <para>
         As long as the parameter is set, <command>INSERT</command>,
         <command>UPDATE</command>, <command>DELETE</command>,
-        <command>MERGE</command> and <command>COPY FROM</command> on tables with
-        system versioning fail.  Checks of foreign keys, and commands such as
+        <command>MERGE</command>, <command>COPY FROM</command>, and commands that
+        change the history of tables with system versioning fail.  Checks of foreign keys, and commands such as
         <command>REFRESH MATERIALIZED VIEW</command> and <command>CREATE
         INDEX</command>, use the current rows nevertheless.
        </para>

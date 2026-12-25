@@ -1,0 +1,226 @@
+<!--
+doc/src/sgml/ref/delete_history.sgml
+PostgreSQL documentation
+-->
+
+<refentry id="sql-deletehistory">
+ <indexterm zone="sql-deletehistory">
+  <primary>DELETE HISTORY</primary>
+ </indexterm>
+
+ <refmeta>
+  <refentrytitle>DELETE HISTORY</refentrytitle>
+  <manvolnum>7</manvolnum>
+  <refmiscinfo>SQL - Language Statements</refmiscinfo>
+ </refmeta>
+
+ <refnamediv>
+  <refname>DELETE HISTORY</refname>
+  <refpurpose>delete old versions of rows of a table with system versioning</refpurpose>
+ </refnamediv>
+
+ <refsynopsisdiv>
+<synopsis>
+[ WITH [ RECURSIVE ] <replaceable class="parameter">with_query</replaceable> [, ...] ]
+DELETE HISTORY FROM <replaceable class="parameter">table_name</replaceable> [ [ AS ] <replaceable class="parameter">alias</replaceable> ]
+    [ FOR SYSTEM_TIME BEFORE <replaceable class="parameter">time</replaceable> | BEFORE SYSTEM_TIME <replaceable class="parameter">time</replaceable> ]
+    [ USING <replaceable class="parameter">from_item</replaceable> [, ...] ]
+    [ WHERE <replaceable class="parameter">condition</replaceable> ]
+    [ WITH REASON <replaceable class="parameter">reason</replaceable> ]
+    [ RETURNING [ WITH ( { OLD | NEW } AS <replaceable class="parameter">output_alias</replaceable> [, ...] ) ]
+                { * | <replaceable class="parameter">output_expression</replaceable> [ [ AS ] <replaceable class="parameter">output_name</replaceable> ] } [, ...] ]
+</synopsis>
+ </refsynopsisdiv>
+
+ <refsect1>
+  <title>Description</title>
+
+  <para>
+   <command>DELETE HISTORY</command> deletes old versions of rows from the
+   history table of a table with <link
+   linkend="ddl-system-versioning">system versioning</link>.  It never deletes
+   current rows.  Without <literal>BEFORE</literal> and
+   <literal>WHERE</literal>, it deletes all old versions.
+  </para>
+
+  <para>
+   Queries <literal>FOR SYSTEM_TIME</literal> don't find the deleted versions
+   any more.  The versions before and after them stay as they are, so there is a
+   time in which the row seems not to have existed.  The function <link
+   linkend="functions-pg-system-time"><function>pg_history_complete</function></link>
+   tells whether a time is affected.  See <xref
+   linkend="ddl-system-versioning-erasure"/> for what else has to be considered
+   if personal data is to be deleted.
+  </para>
+
+  <para>
+   You must have the <literal>DELETE HISTORY</literal> privilege on the table,
+   which its owner doesn't have automatically.  You must also have the
+   <literal>SELECT</literal> privilege for any table in the
+   <literal>USING</literal> clause, and the <literal>SELECT HISTORY</literal>
+   privilege for the columns that are read in the
+   <replaceable class="parameter">condition</replaceable> or in
+   <literal>RETURNING</literal>.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Parameters</title>
+
+  <variablelist>
+   <varlistentry>
+    <term><replaceable class="parameter">table_name</replaceable></term>
+    <listitem>
+     <para>
+      The name (optionally schema-qualified) of a table with system versioning.
+      It can't be a partition: the old versions of all partitions are in a
+      single history table, so name the partitioned table.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">alias</replaceable></term>
+    <listitem>
+     <para>
+      A substitute name for the table.  When it is given, it hides the name of
+      the table.  The key word <literal>AS</literal> can be omitted if the alias
+      is not a key word.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>BEFORE</literal> <replaceable class="parameter">time</replaceable></term>
+    <listitem>
+     <para>
+      Only versions that ended at this time or earlier are deleted.  So all
+      queries as of this time or a later one return the same result as before.
+      The two spellings have the same meaning.  The expression can't contain
+      columns, subqueries, or volatile functions.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">from_item</replaceable></term>
+    <listitem>
+     <para>
+      A table expression, as in <xref linkend="sql-delete"/>, that allows columns
+      of other tables to appear in the
+      <replaceable class="parameter">condition</replaceable>.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">condition</replaceable></term>
+    <listitem>
+     <para>
+      An expression that returns a value of type <type>boolean</type>.  It is
+      evaluated for each version of a row on its own.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><literal>WITH REASON</literal> <replaceable class="parameter">reason</replaceable></term>
+    <listitem>
+     <para>
+      A string constant that is stored in <link
+      linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>
+      together with the other facts about the command.  It should be something
+      like a file number, but nothing that has to be deleted some day itself,
+      such as the name of a person.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry>
+    <term><replaceable class="parameter">output_expression</replaceable></term>
+    <listitem>
+     <para>
+      An expression to be computed and returned for each deleted version, as in
+      <xref linkend="sql-delete"/>.  It can use the columns of the history
+      table.
+     </para>
+    </listitem>
+   </varlistentry>
+  </variablelist>
+ </refsect1>
+
+ <refsect1>
+  <title>Outputs</title>
+
+  <para>
+   On successful completion, a <command>DELETE HISTORY</command> command returns
+   a command tag of the form
+<screen>
+DELETE HISTORY <replaceable class="parameter">count</replaceable>
+</screen>
+   The <replaceable class="parameter">count</replaceable> is the number of
+   deleted versions.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Notes</title>
+
+  <para>
+   Foreign keys don't matter for old versions.  A query as of an earlier time can
+   thus return rows that reference a row that doesn't exist in the result.
+  </para>
+
+  <para>
+   The command can't be used in <literal>WITH</literal>, nor in rules, nor in the
+   SQL-standard body of a function.  Triggers aren't fired.  To see the number of
+   rows and the plan beforehand, use <command>SELECT</command> with <literal>FOR
+   SYSTEM_TIME ALL</literal> and the same condition, or
+   <command>EXPLAIN</command>.
+  </para>
+
+  <para>
+   A concurrent transaction that changes a row adds an old version.  If
+   <command>DELETE HISTORY</command> doesn't see it yet, it survives, as if the
+   change had come afterwards.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Examples</title>
+
+  <para>
+   Delete all old versions of the contracts of a customer:
+<programlisting>
+DELETE HISTORY FROM contracts WHERE customer_id = 12345 WITH REASON 'case 2026-0417';
+</programlisting>
+  </para>
+
+  <para>
+   Delete everything that was replaced more than ten years ago:
+<programlisting>
+DELETE HISTORY FROM contracts FOR SYSTEM_TIME BEFORE now() - interval '10 years';
+</programlisting>
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>Compatibility</title>
+
+  <para>
+   This command is a <productname>PostgreSQL</productname> extension.  The
+   spelling <literal>BEFORE SYSTEM_TIME</literal> is that of
+   <productname>MariaDB</productname>.
+  </para>
+ </refsect1>
+
+ <refsect1>
+  <title>See Also</title>
+
+  <simplelist type="inline">
+   <member><xref linkend="sql-redacthistory"/></member>
+   <member><xref linkend="sql-erase"/></member>
+   <member><xref linkend="sql-delete"/></member>
+  </simplelist>
+ </refsect1>
+</refentry>

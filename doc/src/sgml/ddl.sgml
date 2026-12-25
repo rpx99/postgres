@@ -2415,6 +2415,128 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-privileges">
+    <title>Privileges for Old Versions</title>
+
+    <para>
+     Old versions often contain what somebody wanted to get rid of, so the
+     ordinary privileges of a table don't give access to them.  There are three
+     more privileges for them, see <xref linkend="ddl-priv"/>:
+
+<programlisting>
+GRANT SELECT HISTORY    ON prices TO auditor;
+GRANT DELETE HISTORY    ON prices TO data_protection;
+GRANT SYSTEM VERSIONING ON prices TO maintenance;
+</programlisting>
+
+     They are not included in <literal>GRANT ALL</literal>.  The history table
+     doesn't have privileges of its own; whoever reads it directly needs
+     <literal>SELECT HISTORY</literal> on the table.  <link
+     linkend="ddl-rowsecurity">Row security policies</link> of the table apply to
+     its old versions, too, unless there are policies <link
+     linkend="sql-createpolicy-history"><literal>FOR HISTORY</literal></link>.
+    </para>
+
+    <para>
+     The owner of the table can read its old versions, but can't delete them, nor
+     suspend system versioning.  Owners can grant themselves the privileges for
+     that, but this leaves a trace in the server log if <xref
+     linkend="guc-log-history-changes"/> is on.  Also, they can still change old
+     versions by commands such as <literal>ALTER COLUMN ... TYPE ...
+     USING</literal>, and drop the table.  So if this has to be a boundary rather
+     than a hurdle, let a role own the table that nobody uses for daily work.
+     Superusers aren't restricted by privileges.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-system-versioning-erasure">
+    <title>Deleting Old Versions and Personal Data</title>
+
+    <para>
+     The history grows with each change.  Three commands remove something from it,
+     although old versions can't be changed otherwise:
+
+     <itemizedlist>
+      <listitem>
+       <para>
+        <xref linkend="sql-deletehistory"/> deletes old versions, for example
+        those that are older than the time for which they must be kept.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        <xref linkend="sql-redacthistory"/> sets columns to null in old versions,
+        for example if a name has to go, but amounts must be kept.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        <xref linkend="sql-erase"/> deletes current rows and their old versions.
+       </para>
+      </listitem>
+     </itemizedlist>
+
+     Each command applies to one table.  Foreign keys don't have an effect on the
+     history, so if several tables contain data of a person, use a transaction
+     with a command for each of them.  To remove a value from the current rows and
+     from old versions, use <command>UPDATE</command> first, and <command>REDACT
+     HISTORY</command> afterwards.
+    </para>
+
+    <para>
+     The catalog <link
+     linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>
+     keeps a record of all these commands, but not of their conditions.  The
+     function <function>pg_history_complete</function> tells whether they affected
+     the state of a table at a certain time.
+    </para>
+
+    <para>
+     Before the transaction commits, the statistics of the tables are removed and
+     computed again, because they can contain some of the deleted values.  This is
+     like <xref linkend="sql-analyze"/>, so it can take a moment, and it has to
+     wait for a concurrent <command>VACUUM</command> or
+     <command>ANALYZE</command> of the same table.  To delete the data of many
+     people, use a single command or transaction rather than many of them.
+    </para>
+
+    <para>
+     Deleted values can still exist in other places:
+
+     <itemizedlist>
+      <listitem>
+       <para>
+        The files of the tables and indexes contain the deleted rows until
+        <command>VACUUM</command> removes them.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        The write-ahead log and its archive contain them until these files are
+        removed.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        So do backups.  Keep a list of the deletions outside of the database, and
+        repeat them after restoring a backup.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        The server log can contain the commands with their conditions, see <xref
+        linkend="guc-log-history-changes"/>.
+       </para>
+      </listitem>
+     </itemizedlist>
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-partitioning">
     <title>Partitioned Tables</title>
 
@@ -2459,6 +2581,16 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
        Tables in inheritance hierarchies other than partitioning, typed
        tables, foreign tables, and temporary tables with <literal>ON COMMIT
        DELETE ROWS</literal> can't have system versioning.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       If a publication <literal>FOR ALL TABLES</literal> publishes deletes or
+       updates, the commands that delete or redact old versions need a <link
+       linkend="sql-altertable-replica-identity"><literal>REPLICA
+       IDENTITY</literal></link> of the history table, such as
+       <literal>FULL</literal>.
       </para>
      </listitem>
 
@@ -2855,7 +2987,9 @@ ALTER TABLE products RENAME TO items;
    <literal>TRUNCATE</literal>, <literal>REFERENCES</literal>, <literal>TRIGGER</literal>,
    <literal>CREATE</literal>, <literal>CONNECT</literal>, <literal>TEMPORARY</literal>,
    <literal>EXECUTE</literal>, <literal>USAGE</literal>, <literal>SET</literal>,
-   <literal>ALTER SYSTEM</literal>, and <literal>MAINTAIN</literal>.
+   <literal>ALTER SYSTEM</literal>, <literal>MAINTAIN</literal>,
+   <literal>SELECT HISTORY</literal>, <literal>DELETE HISTORY</literal>, and
+   <literal>SYSTEM VERSIONING</literal>.
    The privileges applicable to a particular
    object vary depending on the object's type (table, function, etc.).
    More detail about the meanings of these privileges appears below.
@@ -3168,6 +3302,48 @@ REVOKE ALL ON accounts FROM PUBLIC;
      </para>
     </listitem>
    </varlistentry>
+
+   <varlistentry id="ddl-priv-select-history">
+    <term><literal>SELECT HISTORY</literal></term>
+    <listitem>
+     <para>
+      Allows reading old versions of the rows of a table with <link
+      linkend="ddl-system-versioning">system versioning</link>, for any column or
+      specific column(s).  <command>SELECT ... FOR SYSTEM_TIME</command> requires
+      the <literal>SELECT</literal> privilege, too.  The owner of the table always
+      has this privilege.  This and the next two privileges are not included in
+      <literal>ALL PRIVILEGES</literal> of <command>GRANT</command>, but
+      <literal>REVOKE ALL</literal> revokes them.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="ddl-priv-delete-history">
+    <term><literal>DELETE HISTORY</literal></term>
+    <listitem>
+     <para>
+      Allows <xref linkend="sql-deletehistory"/>, <xref
+      linkend="sql-redacthistory"/>, and, together with
+      <literal>DELETE</literal>, <xref linkend="sql-erase"/>, which delete or
+      redact old versions of rows.  (Any nontrivial command of that kind requires
+      <literal>SELECT HISTORY</literal> as well, since it must reference columns
+      to determine which versions to change.)  It is also needed to drop a column
+      together with its history.  The owner of the table doesn't have this
+      privilege unless it is granted explicitly.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="ddl-priv-system-versioning">
+    <term><literal>SYSTEM VERSIONING</literal></term>
+    <listitem>
+     <para>
+      Allows the owner of a table to suspend, resume, or drop its system
+      versioning.  It doesn't have any effect for other roles.  The owner doesn't
+      have this privilege unless it is granted explicitly.
+     </para>
+    </listitem>
+   </varlistentry>
   </variablelist>
 
    The privileges required by other commands are listed on the
@@ -3323,6 +3499,21 @@ REVOKE ALL ON accounts FROM PUBLIC;
       <entry><literal>m</literal></entry>
       <entry><literal>TABLE</literal></entry>
      </row>
+     <row>
+      <entry><literal>SELECT HISTORY</literal></entry>
+      <entry><literal>h</literal></entry>
+      <entry><literal>TABLE</literal>, table column</entry>
+     </row>
+     <row>
+      <entry><literal>DELETE HISTORY</literal></entry>
+      <entry><literal>H</literal></entry>
+      <entry><literal>TABLE</literal></entry>
+     </row>
+     <row>
+      <entry><literal>SYSTEM VERSIONING</literal></entry>
+      <entry><literal>v</literal></entry>
+      <entry><literal>TABLE</literal></entry>
+     </row>
      </tbody>
    </tgroup>
   </table>
@@ -3413,13 +3604,13 @@ REVOKE ALL ON accounts FROM PUBLIC;
      </row>
      <row>
       <entry><literal>TABLE</literal> (and table-like objects)</entry>
-      <entry><literal>arwdDxtm</literal></entry>
+      <entry><literal>arwdDxtmhHv</literal></entry>
       <entry>none</entry>
       <entry><literal>\dp</literal></entry>
      </row>
      <row>
       <entry>Table column</entry>
-      <entry><literal>arwx</literal></entry>
+      <entry><literal>arwxh</literal></entry>
       <entry>none</entry>
       <entry><literal>\dp</literal></entry>
      </row>

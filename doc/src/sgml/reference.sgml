@@ -131,6 +131,7 @@
    &deallocate;
    &declare;
    &delete;
+   &deleteHistory;
    &discard;
    &do;
    &dropAccessMethod;
@@ -177,6 +178,7 @@
    &dropUserMapping;
    &dropView;
    &end;
+   &erase;
    &execute;
    &explain;
    &fetch;
@@ -192,6 +194,7 @@
    &prepare;
    &prepareTransaction;
    &reassignOwned;
+   &redactHistory;
    &refreshMaterializedView;
    &reindex;
    &releaseSavepoint;

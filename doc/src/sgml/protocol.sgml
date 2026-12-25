@@ -4620,6 +4620,13 @@ psql "dbname=postgres replication=database" -c "IDENTIFY_SYSTEM;"
        </para>
 
        <para>
+        For the commands <command>DELETE HISTORY</command>, <command>REDACT
+        HISTORY</command>, and <command>ERASE</command>, the tag is the name of
+        the command, followed by a space and the number of rows deleted or
+        changed.
+       </para>
+
+       <para>
         For an <command>UPDATE</command> command, the tag is
         <literal>UPDATE <replaceable>rows</replaceable></literal> where
         <replaceable>rows</replaceable> is the number of rows updated.

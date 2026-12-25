@@ -734,6 +734,23 @@ GRANT pg_signal_backend TO admin_user;
      </listitem>
     </varlistentry>
 
+    <varlistentry id="predefined-role-pg-read-all-history" xreflabel="pg_read_all_history">
+     <term><varname>pg_read_all_history</varname></term>
+     <listitem>
+      <para>
+       <literal>pg_read_all_history</literal> allows reading the old versions of
+       the rows of all tables with <link linkend="ddl-system-versioning">system
+       versioning</link>, as if having the <literal>SELECT HISTORY</literal>
+       privilege on them, and the catalog <link
+       linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>.
+       Reading a table <literal>FOR SYSTEM_TIME</literal> takes the
+       <literal>SELECT</literal> privilege as well, which
+       <literal>pg_read_all_data</literal> includes.  That role in turn doesn't
+       include old versions.  Row-level security (RLS) policies aren't bypassed.
+      </para>
+     </listitem>
+    </varlistentry>
+
     <varlistentry id="predefined-role-pg-read-server-files" xreflabel="pg_read_server_files">
      <term><varname>pg_read_server_files</varname></term>
      <term><varname>pg_write_server_files</varname></term>

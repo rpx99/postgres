@@ -23,7 +23,7 @@ PostgreSQL documentation
 <synopsis>
 CREATE POLICY <replaceable class="parameter">name</replaceable> ON <replaceable class="parameter">table_name</replaceable>
     [ AS { PERMISSIVE | RESTRICTIVE } ]
-    [ FOR { ALL | SELECT | INSERT | UPDATE | DELETE } ]
+    [ FOR { ALL | SELECT | INSERT | UPDATE | DELETE | HISTORY } ]
     [ TO { <replaceable class="parameter">role_name</replaceable> | PUBLIC | CURRENT_ROLE | CURRENT_USER | SESSION_USER } [, ...] ]
     [ USING ( <replaceable class="parameter">using_expression</replaceable> ) ]
     [ WITH CHECK ( <replaceable class="parameter">check_expression</replaceable> ) ]
@@ -449,6 +449,33 @@ CREATE POLICY <replaceable class="parameter">name</replaceable> ON <replaceable 
          CHECK</literal> expression, as it only applies in cases where
          records are being deleted from the relation, so that there is no
          new row to check.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="sql-createpolicy-history">
+      <term><literal>HISTORY</literal></term>
+      <listitem>
+       <para>
+         The other policies of a table with <link
+         linkend="ddl-system-versioning">system versioning</link> apply to the
+         old versions of its rows as well: those for <literal>SELECT</literal> and
+         <literal>ALL</literal> when old versions are read, and those for
+         <literal>DELETE</literal> and <literal>ALL</literal> in addition when
+         <command>DELETE HISTORY</command>, <command>REDACT HISTORY</command>, or
+         <command>ERASE</command> changes them.  Each version is checked with the
+         values that it has.  So somebody can still see an old version that used
+         to be theirs, although the current row isn't theirs any more.
+       </para>
+       <para>
+         As soon as there is a policy for <literal>HISTORY</literal>, only
+         policies of this kind apply to old versions, for reading and for
+         changing them.  This holds for all roles, even if the policy itself is
+         meant for others: without a permissive policy for
+         <literal>HISTORY</literal> that applies to them, they don't see any old
+         versions.  Current rows aren't affected.  A policy for
+         <literal>HISTORY</literal> cannot have a <literal>WITH CHECK</literal>
+         expression.
        </para>
       </listitem>
      </varlistentry>
