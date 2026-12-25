@@ -1,0 +1,396 @@
+Parsed test spec with 2 sessions
+
+starting permutation: rc1 old1 b2 upd2 old1 c2 old1 all1 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 1|11
+ 2|20
+ 2|21
+(4 rows)
+
+step c1: COMMIT;
+
+starting permutation: rr1 old1 b2 upd2 old1 c2 old1 all1 c1 all1
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 1|11
+ 2|20
+ 2|21
+(4 rows)
+
+
+starting permutation: sr1 old1 b2 upd2 old1 c2 old1 all1 c1 all1
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 1|11
+ 2|20
+ 2|21
+(4 rows)
+
+
+starting permutation: rr1 now1 b2 upd2 del2 c2 old1 all1 c1 old1 all1
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step now1: SELECT id, x FROM ps ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step del2: DELETE FROM ps WHERE id = 2;
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step all1: SELECT id, x FROM ps FOR SYSTEM_TIME ALL ORDER BY id, x;
+id| x
+--+--
+ 1|10
+ 1|11
+ 2|20
+(3 rows)
+
+
+starting permutation: b2 upd2 del2 rc1 old1 c2 old1 c1
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step del2: DELETE FROM ps WHERE id = 2;
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: b2 upd2 del2 rr1 old1 c2 old1 c1
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step del2: DELETE FROM ps WHERE id = 2;
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: b2 upd2 del2 sr1 old1 c2 old1 c1
+step b2: BEGIN;
+step upd2: UPDATE ps SET x = x + 1;
+step del2: DELETE FROM ps WHERE id = 2;
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c2: COMMIT;
+step old1: SELECT id, x FROM ps FOR SYSTEM_TIME AS OF old() ORDER BY id;
+id| x
+--+--
+ 1|10
+ 2|20
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: rc1 b2 tgt2 join1 c2 target1 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step tgt2: UPDATE target SET x = 100 WHERE id = 1;
+step join1: UPDATE target t SET x = t.x + o.x FROM ps FOR SYSTEM_TIME AS OF old() o WHERE t.id = o.id; <waiting ...>
+step c2: COMMIT;
+step join1: <... completed>
+step target1: SELECT * FROM target ORDER BY id;
+id|  x
+--+---
+ 1|110
+ 2| 20
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: rc1 b2 tgt2 upd2 join1 c2 target1 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step tgt2: UPDATE target SET x = 100 WHERE id = 1;
+step upd2: UPDATE ps SET x = x + 1;
+step join1: UPDATE target t SET x = t.x + o.x FROM ps FOR SYSTEM_TIME AS OF old() o WHERE t.id = o.id; <waiting ...>
+step c2: COMMIT;
+step join1: <... completed>
+step target1: SELECT * FROM target ORDER BY id;
+id|  x
+--+---
+ 1|110
+ 2| 20
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: rr1 b2 tgt2 join1 c2 c1
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2: BEGIN;
+step tgt2: UPDATE target SET x = 100 WHERE id = 1;
+step join1: UPDATE target t SET x = t.x + o.x FROM ps FOR SYSTEM_TIME AS OF old() o WHERE t.id = o.id; <waiting ...>
+step c2: COMMIT;
+step join1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+
+starting permutation: sr1 b2 tgt2 join1 c2 c1
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2: BEGIN;
+step tgt2: UPDATE target SET x = 100 WHERE id = 1;
+step join1: UPDATE target t SET x = t.x + o.x FROM ps FOR SYSTEM_TIME AS OF old() o WHERE t.id = o.id; <waiting ...>
+step c2: COMMIT;
+step join1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+
+starting permutation: rc1 join1 b2 tgt2 c1 c2 target1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step join1: UPDATE target t SET x = t.x + o.x FROM ps FOR SYSTEM_TIME AS OF old() o WHERE t.id = o.id;
+step b2: BEGIN;
+step tgt2: UPDATE target SET x = 100 WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step tgt2: <... completed>
+step c2: COMMIT;
+step target1: SELECT * FROM target ORDER BY id;
+id|  x
+--+---
+ 1|100
+ 2| 20
+(2 rows)
+
+
+starting permutation: rc1 b2 move2 lock1 c2 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step move2: UPDATE pv SET valid_from = '2020-08-01' WHERE valid_from = '2020-01-01';
+step lock1: SELECT id, x, valid_from FROM pv FOR valid_time AS OF '2020-06-01' FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step lock1: <... completed>
+id|x|valid_from
+--+-+----------
+(0 rows)
+
+step c1: COMMIT;
+
+starting permutation: rc1 b2 other2 lock1 c2 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step other2: UPDATE pv SET x = 7 WHERE valid_from = '2020-01-01';
+step lock1: SELECT id, x, valid_from FROM pv FOR valid_time AS OF '2020-06-01' FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step lock1: <... completed>
+id|x|valid_from
+--+-+----------
+ 1|7|01-01-2020
+(1 row)
+
+step c1: COMMIT;
+
+starting permutation: rr1 b2 move2 lock1 c2 c1
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2: BEGIN;
+step move2: UPDATE pv SET valid_from = '2020-08-01' WHERE valid_from = '2020-01-01';
+step lock1: SELECT id, x, valid_from FROM pv FOR valid_time AS OF '2020-06-01' FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step lock1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+
+starting permutation: sr1 b2 move2 lock1 c2 c1
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2: BEGIN;
+step move2: UPDATE pv SET valid_from = '2020-08-01' WHERE valid_from = '2020-01-01';
+step lock1: SELECT id, x, valid_from FROM pv FOR valid_time AS OF '2020-06-01' FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step lock1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+
+starting permutation: rc1 lock1 b2 move2 c1 c2
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step lock1: SELECT id, x, valid_from FROM pv FOR valid_time AS OF '2020-06-01' FOR UPDATE;
+id|x|valid_from
+--+-+----------
+ 1|1|01-01-2020
+(1 row)
+
+step b2: BEGIN;
+step move2: UPDATE pv SET valid_from = '2020-08-01' WHERE valid_from = '2020-01-01'; <waiting ...>
+step c1: COMMIT;
+step move2: <... completed>
+step c2: COMMIT;
+
+starting permutation: rc1 b2 move2 clip1 c2 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step move2: UPDATE pv SET valid_from = '2020-08-01' WHERE valid_from = '2020-01-01';
+step clip1: SELECT id, x, valid_from, valid_to FROM pv FOR PORTION OF valid_time FROM '2020-06-01' TO '2021-06-01' ORDER BY valid_from FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step clip1: <... completed>
+id|x|valid_from|  valid_to
+--+-+----------+----------
+ 1|1|08-01-2020|01-01-2021
+ 1|2|01-01-2021|06-01-2021
+(2 rows)
+
+step c1: COMMIT;
+
+starting permutation: rc1 b2 other2 clip1 c2 c1
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2: BEGIN;
+step other2: UPDATE pv SET x = 7 WHERE valid_from = '2020-01-01';
+step clip1: SELECT id, x, valid_from, valid_to FROM pv FOR PORTION OF valid_time FROM '2020-06-01' TO '2021-06-01' ORDER BY valid_from FOR UPDATE; <waiting ...>
+step c2: COMMIT;
+step clip1: <... completed>
+id|x|valid_from|  valid_to
+--+-+----------+----------
+ 1|7|06-01-2020|01-01-2021
+ 1|2|01-01-2021|06-01-2021
+(2 rows)
+
+step c1: COMMIT;

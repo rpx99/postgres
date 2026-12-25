@@ -144,6 +144,7 @@ test: system-versioning
 test: system-versioning-keys
 test: system-versioning-columns
 test: system-versioning-suspend
+test: period-select
 test: system-versioning-partition
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
