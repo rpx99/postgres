@@ -666,6 +666,10 @@ CREATE VIEW pg_file_settings AS
 
 REVOKE ALL ON pg_file_settings FROM PUBLIC;
 
+-- who had what erased is nobody else's business
+REVOKE ALL ON pg_history_erasure FROM PUBLIC;
+GRANT SELECT ON pg_history_erasure TO pg_read_all_history;
+
 CREATE VIEW pg_hba_file_rules AS
    SELECT * FROM pg_hba_file_rules() AS A;
 

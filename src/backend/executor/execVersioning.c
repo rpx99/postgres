@@ -14,6 +14,7 @@
  *		ExecVersioningSaveOldRow	remember the old row after the change
  *		ExecVersioningRowStart		get the start of system time for a new row
  *		ExecVersioningCheckKey		check a new row against the history
+ *		ExecVersioningCountChange	count rows of DELETE HISTORY and the like
  *		ExecVersioningFlush			write the old rows to the history table
  *
  * NOTES
@@ -144,6 +145,16 @@ typedef struct ResultRelVersioning
 	Size		nbytes;
 	BulkInsertState bistate;
 } ResultRelVersioning;
+
+/*
+ * Where DELETE HISTORY, REDACT HISTORY and ERASE find the system time of a row
+ */
+typedef struct HistoryRowTimes
+{
+	TupleTableSlot *slot;
+	AttrNumber	startattno;
+	AttrNumber	endattno;		/* 0 for a current row */
+} HistoryRowTimes;
 
 static ResultRelVersioning *GetVersioning(ResultRelInfo *resultRelInfo,
 										  EState *estate);
@@ -891,6 +902,81 @@ ExecVersioningRecheckKey(Relation rel, Relation index, TupleTableSlot *slot)
 	ExecDropSingleTupleTableSlot(keyslot);
 	index_close(key->index, NoLock);
 	table_close(histrel, NoLock);
+}
+
+/*
+ * ExecVersioningCountChange
+ *		Count a row that DELETE HISTORY, REDACT HISTORY or ERASE has just
+ *		changed.  tupleid is its old version.
+ */
+void
+ExecVersioningCountChange(ResultRelInfo *resultRelInfo, EState *estate,
+						  ItemPointer tupleid)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	HistoryRowTimes *times = resultRelInfo->ri_HistoryRowTimes;
+	HistoryChangeCounts *counts = estate->es_history_counts;
+	TimestampTz start;
+	bool		isnull;
+
+	if (times == NULL)
+	{
+		MemoryContext oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
+		bool		history = rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
+		Oid			relid = RelationGetRelid(rel);
+		FormData_pg_period period;
+
+		if (history)
+			relid = GetSystemVersionedTable(relid);
+		if (!GetSystemPeriod(relid, &period))
+			elog(ERROR, "table \"%s\" has no system-time period",
+				 RelationGetRelationName(rel));
+
+		times = palloc0_object(HistoryRowTimes);
+		times->slot = table_slot_create(rel, &estate->es_tupleTable);
+		times->startattno = period.perstart;
+		if (history)
+		{
+			times->startattno = get_attnum(RelationGetRelid(rel),
+										   get_attname(relid, period.perstart, false));
+			times->endattno = get_attnum(RelationGetRelid(rel),
+										 get_attname(relid, period.perend, false));
+		}
+		resultRelInfo->ri_HistoryRowTimes = times;
+
+		if (counts == NULL)
+		{
+			counts = palloc0_object(HistoryChangeCounts);
+			TIMESTAMP_NOEND(counts->start);
+			TIMESTAMP_NOBEGIN(counts->end);
+			estate->es_history_counts = counts;
+		}
+		counts->relids = list_append_unique_oid(counts->relids,
+												RelationGetRelid(rel));
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (!table_tuple_fetch_row_version(rel, tupleid, SnapshotAny, times->slot))
+		elog(ERROR, "failed to fetch old row of table \"%s\"",
+			 RelationGetRelationName(rel));
+
+	start = DatumGetTimestampTz(slot_getattr(times->slot, times->startattno,
+											 &isnull));
+	Assert(!isnull);
+	counts->start = Min(counts->start, start);
+	if (times->endattno != 0)
+	{
+		TimestampTz end;
+
+		end = DatumGetTimestampTz(slot_getattr(times->slot, times->endattno,
+											   &isnull));
+		Assert(!isnull);
+		counts->end = Max(counts->end, end);
+		counts->nhistory++;
+	}
+	else
+		counts->ncurrent++;
+	ExecClearTuple(times->slot);
 }
 
 /*

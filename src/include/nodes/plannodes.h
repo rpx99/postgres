@@ -83,6 +83,9 @@ typedef struct PlannedStmt
 	/* do I set the command result tag? */
 	bool		canSetTag;
 
+	/* is this a DELETE HISTORY, REDACT HISTORY or ERASE? */
+	HistoryChange *historyChange;
+
 	/* redo plan when TransactionXmin changes? */
 	bool		transientPlan;
 
@@ -340,6 +343,8 @@ typedef struct ModifyTable
 	CmdType		operation;
 	/* do we set the command tag/es_processed? */
 	bool		canSetTag;
+	/* part of a DELETE HISTORY, REDACT HISTORY or ERASE? */
+	HistoryCommand historyCommand;
 	/* Parent RT index for use of EXPLAIN */
 	Index		nominalRelation;
 	/* Root RT index, if partitioned/inherited */

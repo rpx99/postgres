@@ -21,6 +21,7 @@
 #include "parser/parse_coerce.h"
 #include "parser/parse_collate.h"
 #include "parser/parse_cte.h"
+#include "parser/parse_history.h"
 #include "parser/parse_expr.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
@@ -141,6 +142,14 @@ transformWithClause(ParseState *pstate, WithClause *withClause)
 
 		cte->cterecursive = false;
 		cte->cterefcount = 0;
+
+		/* The executor keeps the record for the main command only */
+		if (IsA(cte->ctequery, HistoryStmt))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("%s is not supported in WITH",
+							HistoryCommandName(((HistoryStmt *) cte->ctequery)->command)),
+					 parser_errposition(pstate, cte->location)));
 
 		if (!IsA(cte->ctequery, SelectStmt))
 		{

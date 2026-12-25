@@ -20,6 +20,19 @@
 	((rel)->rd_rel->relversioning == RELVERSIONING_CURRENT)
 
 extern bool IndexHasHistoryKey(Relation index);
+
+/*
+ * What DELETE HISTORY, REDACT HISTORY or ERASE did
+ */
+typedef struct HistoryChangeCounts
+{
+	int64		ncurrent;		/* number of current rows */
+	int64		nhistory;		/* number of old versions */
+	TimestampTz start;			/* lowest start of system time of them */
+	TimestampTz end;			/* highest end of the old versions */
+	List	   *relids;			/* OIDs of the tables with changes */
+} HistoryChangeCounts;
+
 extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
@@ -35,6 +48,8 @@ extern void ExecVersioningCheckKey(ResultRelInfo *resultRelInfo,
 								   TupleTableSlot *slot, bool update);
 extern void ExecVersioningRecheckKey(Relation rel, Relation index,
 									 TupleTableSlot *slot);
+extern void ExecVersioningCountChange(ResultRelInfo *resultRelInfo,
+									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningFlush(EState *estate);
 extern void ExecVersioningClose(EState *estate);
 

@@ -310,7 +310,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 		DropdbStmt DropTableSpaceStmt
 		DropTransformStmt
 		DropUserMappingStmt ExplainStmt FetchStmt
-		GrantStmt GrantRoleStmt ImportForeignSchemaStmt IndexStmt InsertStmt
+		GrantStmt GrantRoleStmt HistoryStmt ImportForeignSchemaStmt IndexStmt InsertStmt
 		ListenStmt LoadStmt LockStmt MergeStmt NotifyStmt ExplainableStmt PreparableStmt
 		CreateFunctionStmt AlterFunctionStmt ReindexStmt RemoveAggrStmt
 		RemoveFuncStmt RemoveOperStmt RenameStmt RepackStmt ReturnStmt RevokeStmt RevokeRoleStmt
@@ -575,7 +575,9 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <alias>	for_portion_of_opt_alias
 %type <list>	for_period_list
 %type <node>	for_period
-%type <alias>	for_period_alias_clause
+%type <alias>	for_period_alias_clause history_alias
+%type <node>	history_before
+%type <str>		opt_with_reason
 %type <node>	for_portion_of_clause
 %type <node>	tablesample_clause opt_repeatable_clause
 %type <target>	target_el set_target insert_column_item
@@ -749,7 +751,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	DETACH DICTIONARY DISABLE_P DISCARD DISTINCT DO DOCUMENT_P DOMAIN_P
 	DOUBLE_P DROP
 
-	EACH ELSE EMPTY_P ENABLE_P ENCODING ENCRYPTED END_P ENFORCED ENUM_P ERROR_P
+	EACH ELSE EMPTY_P ENABLE_P ENCODING ENCRYPTED END_P ENFORCED ENUM_P ERASE ERROR_P
 	ESCAPE EVENT EXCEPT EXCLUDE EXCLUDING EXCLUSIVE EXECUTE EXISTS EXPLAIN
 	EXPRESSION EXTENSION EXTERNAL EXTRACT
 
@@ -793,7 +795,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	QUOTE QUOTES
 
-	RANGE READ REAL REASSIGN RECURSIVE REF_P REFERENCES REFERENCING
+	RANGE READ REAL REASON REASSIGN RECURSIVE REDACT REF_P REFERENCES REFERENCING
 	REFRESH REINDEX RELATIVE_P RELEASE RENAME REPACK REPEATABLE REPLACE REPLICA
 	RESET RESPECT_P RESTART RESTRICT RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWS RULE
@@ -1117,6 +1119,7 @@ stmt:
 			| FetchStmt
 			| GrantStmt
 			| GrantRoleStmt
+			| HistoryStmt
 			| ImportForeignSchemaStmt
 			| IndexStmt
 			| InsertStmt
@@ -12634,6 +12637,7 @@ ExplainableStmt:
 			| UpdateStmt
 			| DeleteStmt
 			| MergeStmt
+			| HistoryStmt
 			| DeclareCursorStmt
 			| CreateAsStmt
 			| CreateMatViewStmt
@@ -12668,7 +12672,8 @@ PreparableStmt:
 			| InsertStmt
 			| UpdateStmt
 			| DeleteStmt
-			| MergeStmt						/* by default all are $$=$1 */
+			| MergeStmt
+			| HistoryStmt					/* by default all are $$=$1 */
 		;
 
 /*****************************************************************************
@@ -13025,6 +13030,97 @@ DeleteStmt: opt_with_clause DELETE_P FROM relation_expr_opt_alias
 					n->withClause = $1;
 					$$ = (Node *) n;
 				}
+		;
+
+/*****************************************************************************
+ *
+ *		QUERY:
+ *				DELETE HISTORY, REDACT HISTORY and ERASE
+ *
+ *****************************************************************************/
+
+HistoryStmt: opt_with_clause DELETE_P HISTORY FROM qualified_name history_alias
+			history_before using_clause where_clause opt_with_reason
+			returning_clause
+				{
+					HistoryStmt *n = (HistoryStmt *) $7;
+
+					n->command = HISTORY_CMD_DELETE;
+					n->relation = $5;
+					n->relation->alias = $6;
+					n->usingClause = $8;
+					n->whereClause = $9;
+					n->reason = $10;
+					n->returningClause = $11;
+					n->withClause = $1;
+					$$ = (Node *) n;
+				}
+			| REDACT HISTORY qualified_name '(' insert_column_list ')'
+			where_clause opt_with_reason
+				{
+					HistoryStmt *n = makeNode(HistoryStmt);
+
+					n->command = HISTORY_CMD_REDACT;
+					n->relation = $3;
+					n->columns = $5;
+					n->whereClause = $7;
+					n->reason = $8;
+					n->location = -1;
+					$$ = (Node *) n;
+				}
+			| ERASE FROM qualified_name history_alias where_clause
+			opt_with_reason
+				{
+					HistoryStmt *n = makeNode(HistoryStmt);
+
+					n->command = HISTORY_CMD_ERASE;
+					n->relation = $3;
+					n->relation->alias = $4;
+					n->whereClause = $5;
+					n->reason = $6;
+					n->location = -1;
+					$$ = (Node *) n;
+				}
+		;
+
+/* As in for_period_alias_clause, a keyword needs AS */
+history_alias:
+			AS ColId								{ $$ = makeAlias($2, NIL); }
+			| IDENT									{ $$ = makeAlias($1, NIL); }
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+history_before:
+			FOR ColId BEFORE a_expr
+				{
+					HistoryStmt *n = makeNode(HistoryStmt);
+
+					n->beforePeriod = $2;
+					n->before = $4;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| BEFORE ColId a_expr
+				{
+					HistoryStmt *n = makeNode(HistoryStmt);
+
+					n->beforePeriod = $2;
+					n->before = $3;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+			| /*EMPTY*/
+				{
+					HistoryStmt *n = makeNode(HistoryStmt);
+
+					n->location = -1;
+					$$ = (Node *) n;
+				}
+		;
+
+opt_with_reason:
+			WITH REASON Sconst						{ $$ = $3; }
+			| /*EMPTY*/								{ $$ = NULL; }
 		;
 
 using_clause:
@@ -18586,6 +18682,7 @@ unreserved_keyword:
 			| ENCRYPTED
 			| ENFORCED
 			| ENUM_P
+			| ERASE
 			| ERROR_P
 			| ESCAPE
 			| EVENT
@@ -18730,8 +18827,10 @@ unreserved_keyword:
 			| QUOTES
 			| RANGE
 			| READ
+			| REASON
 			| REASSIGN
 			| RECURSIVE
+			| REDACT
 			| REF_P
 			| REFERENCING
 			| REFRESH
@@ -19181,6 +19280,7 @@ bare_label_keyword:
 			| END_P
 			| ENFORCED
 			| ENUM_P
+			| ERASE
 			| ERROR_P
 			| ESCAPE
 			| EVENT
@@ -19375,8 +19475,10 @@ bare_label_keyword:
 			| RANGE
 			| READ
 			| REAL
+			| REASON
 			| REASSIGN
 			| RECURSIVE
+			| REDACT
 			| REF_P
 			| REFERENCES
 			| REFERENCING

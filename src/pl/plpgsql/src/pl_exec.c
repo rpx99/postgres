@@ -4302,7 +4302,10 @@ exec_stmt_execsql(PLpgSQL_execstate *estate,
 			if (plansource->commandTag == CMDTAG_INSERT ||
 				plansource->commandTag == CMDTAG_UPDATE ||
 				plansource->commandTag == CMDTAG_DELETE ||
-				plansource->commandTag == CMDTAG_MERGE)
+				plansource->commandTag == CMDTAG_MERGE ||
+				plansource->commandTag == CMDTAG_DELETE_HISTORY ||
+				plansource->commandTag == CMDTAG_REDACT_HISTORY ||
+				plansource->commandTag == CMDTAG_ERASE)
 			{
 				stmt->mod_stmt = true;
 				break;

@@ -1265,10 +1265,11 @@ static const VersionedQuery Query_for_list_of_subscriptions[] = {
 static const char *const sql_commands[] = {
 	"ABORT", "ALTER", "ANALYZE", "BEGIN", "CALL", "CHECKPOINT", "CLOSE", "CLUSTER",
 	"COMMENT", "COMMIT", "COPY", "CREATE", "DEALLOCATE", "DECLARE",
-	"DELETE FROM", "DISCARD", "DO", "DROP", "END", "EXECUTE", "EXPLAIN",
+	"DELETE FROM", "DELETE HISTORY FROM", "DISCARD", "DO", "DROP", "END",
+	"ERASE FROM", "EXECUTE", "EXPLAIN",
 	"FETCH", "GRANT", "IMPORT FOREIGN SCHEMA", "INSERT INTO", "LISTEN", "LOAD", "LOCK",
 	"MERGE INTO", "MOVE", "NOTIFY", "PREPARE",
-	"REASSIGN", "REFRESH MATERIALIZED VIEW", "REINDEX", "RELEASE", "REPACK",
+	"REASSIGN", "REDACT HISTORY", "REFRESH MATERIALIZED VIEW", "REINDEX", "RELEASE", "REPACK",
 	"RESET", "REVOKE", "ROLLBACK",
 	"SAVEPOINT", "SECURITY LABEL", "SELECT", "SET", "SHOW", "START",
 	"TABLE", "TRUNCATE", "UNLISTEN", "UPDATE", "VACUUM", "VALUES",
@@ -4326,7 +4327,7 @@ match_previous_words(int pattern_id,
 /* DELETE --- can be inside EXPLAIN, RULE, etc */
 	/* Complete DELETE with "FROM" */
 	else if (Matches("DELETE"))
-		COMPLETE_WITH("FROM");
+		COMPLETE_WITH("FROM", "HISTORY FROM");
 	/* Complete DELETE FROM with a list of tables */
 	else if (TailMatches("DELETE", "FROM"))
 		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_updatables);
@@ -4351,6 +4352,36 @@ match_previous_words(int pattern_id,
 	/* Complete DELETE FROM <table> USING with relations supporting SELECT */
 	else if (TailMatches("DELETE", "FROM", MatchAny, "USING"))
 		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_selectables);
+
+/* DELETE HISTORY, REDACT HISTORY, ERASE --- can be inside EXPLAIN */
+	else if (Matches("DELETE", "HISTORY"))
+		COMPLETE_WITH("FROM");
+	else if (TailMatches("DELETE", "HISTORY", "FROM"))
+		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_tables);
+	else if (TailMatches("DELETE", "HISTORY", "FROM", MatchAny))
+		COMPLETE_WITH("BEFORE SYSTEM_TIME", "FOR SYSTEM_TIME BEFORE",
+					  "RETURNING", "USING", "WHERE", "WITH REASON");
+	else if (TailMatches("DELETE", "HISTORY", "FROM", MatchAny, "FOR"))
+		COMPLETE_WITH("SYSTEM_TIME BEFORE");
+	else if (TailMatches("DELETE", "HISTORY", "FROM", MatchAny, "USING"))
+		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_selectables);
+	else if (Matches("REDACT"))
+		COMPLETE_WITH("HISTORY");
+	else if (TailMatches("REDACT", "HISTORY"))
+		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_tables);
+	else if (TailMatches("REDACT", "HISTORY", MatchAny))
+		COMPLETE_WITH("(");
+	else if (TailMatches("REDACT", "HISTORY", MatchAny, "("))
+		COMPLETE_WITH_ATTR(prev2_wd);
+	else if (TailMatches("REDACT", "HISTORY", MatchAny, MatchAny) &&
+			 ends_with(prev_wd, ')'))
+		COMPLETE_WITH("WHERE");
+	else if (Matches("ERASE"))
+		COMPLETE_WITH("FROM");
+	else if (TailMatches("ERASE", "FROM"))
+		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_tables);
+	else if (TailMatches("ERASE", "FROM", MatchAny))
+		COMPLETE_WITH("WHERE");
 
 /* DISCARD */
 	else if (Matches("DISCARD"))

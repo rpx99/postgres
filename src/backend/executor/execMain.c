@@ -46,6 +46,7 @@
 #include "catalog/partition.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
+#include "commands/historycmds.h"
 #include "commands/matview.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
@@ -390,6 +391,18 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 					dest);
 
 	/*
+	 * ERASE deletes the old versions in a CTE, but they are part of the
+	 * result.
+	 */
+	if (queryDesc->plannedstmt->historyChange &&
+		queryDesc->plannedstmt->historyChange->command == HISTORY_CMD_ERASE)
+	{
+		ExecPostprocessPlan(estate);
+		if (estate->es_history_counts)
+			estate->es_processed += estate->es_history_counts->nhistory;
+	}
+
+	/*
 	 * Update es_total_processed to keep track of the number of tuples
 	 * processed across multiple ExecutorRun() calls.
 	 */
@@ -460,6 +473,11 @@ standard_ExecutorFinish(QueryDesc *queryDesc)
 	/* Write old rows of system-versioned tables to the history */
 	if (estate->es_versioned_result_relations != NIL)
 		ExecVersioningFlush(estate);
+
+	/* Keep a record of changes of the history itself */
+	if (queryDesc->plannedstmt->historyChange)
+		RecordHistoryChange(queryDesc->plannedstmt->historyChange,
+							estate->es_history_counts);
 
 	/* Execute queued AFTER triggers, unless told not to */
 	if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
@@ -1150,8 +1168,12 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			if (onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
 				CheckCmdReplicaIdentity(resultRel, CMD_DELETE);
 
-			/* The history is written by the system only. */
-			if (resultRel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+			/*
+			 * The history is written by the system only, except for the
+			 * commands that are made to change it.
+			 */
+			if (resultRel->rd_rel->relversioning == RELVERSIONING_HISTORY &&
+				(mtnode == NULL || mtnode->historyCommand == HISTORY_CMD_NONE))
 				ereport(ERROR,
 						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 						 errmsg("cannot change history table \"%s\"",
@@ -1162,7 +1184,7 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			 * Someone who looks at the past could easily base a change on
 			 * outdated values.
 			 */
-			if (resultRel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+			if (resultRel->rd_rel->relversioning != RELVERSIONING_NONE &&
 				default_system_time[0] != '\0' && !IsLogicalWorker())
 				ereport(ERROR,
 						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),

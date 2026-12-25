@@ -45,6 +45,7 @@
 #include "parser/parse_cte.h"
 #include "parser/parse_expr.h"
 #include "parser/parse_func.h"
+#include "parser/parse_history.h"
 #include "parser/parse_merge.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_param.h"
@@ -356,6 +357,7 @@ transformStmt(ParseState *pstate, Node *parseTree)
 			case T_UpdateStmt:
 			case T_DeleteStmt:
 			case T_MergeStmt:
+			case T_HistoryStmt:
 				(void) test_raw_expression_coverage(parseTree, NULL);
 				break;
 			default:
@@ -388,6 +390,10 @@ transformStmt(ParseState *pstate, Node *parseTree)
 
 		case T_MergeStmt:
 			result = transformMergeStmt(pstate, (MergeStmt *) parseTree);
+			break;
+
+		case T_HistoryStmt:
+			result = transformHistoryStmt(pstate, (HistoryStmt *) parseTree);
 			break;
 
 		case T_SelectStmt:
@@ -483,6 +489,7 @@ stmt_requires_parse_analysis(RawStmt *parseTree)
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:
+		case T_HistoryStmt:
 		case T_SelectStmt:
 		case T_ReturnStmt:
 		case T_PLAssignStmt:

@@ -3868,12 +3868,16 @@ PQcmdTuples(PGresult *res)
 			goto interpret_error;	/* no space? */
 		p++;
 	}
+	else if (strncmp(res->cmdStatus, "DELETE HISTORY ", 15) == 0 ||
+			 strncmp(res->cmdStatus, "REDACT HISTORY ", 15) == 0)
+		p = res->cmdStatus + 15;
 	else if (strncmp(res->cmdStatus, "SELECT ", 7) == 0 ||
 			 strncmp(res->cmdStatus, "DELETE ", 7) == 0 ||
 			 strncmp(res->cmdStatus, "UPDATE ", 7) == 0)
 		p = res->cmdStatus + 7;
 	else if (strncmp(res->cmdStatus, "FETCH ", 6) == 0 ||
-			 strncmp(res->cmdStatus, "MERGE ", 6) == 0)
+			 strncmp(res->cmdStatus, "MERGE ", 6) == 0 ||
+			 strncmp(res->cmdStatus, "ERASE ", 6) == 0)
 		p = res->cmdStatus + 6;
 	else if (strncmp(res->cmdStatus, "MOVE ", 5) == 0 ||
 			 strncmp(res->cmdStatus, "COPY ", 5) == 0)

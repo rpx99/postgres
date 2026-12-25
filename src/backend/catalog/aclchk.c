@@ -68,6 +68,7 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/extension.h"
+#include "commands/historycmds.h"
 #include "commands/proclang.h"
 #include "commands/tablespace.h"
 #include "foreign/foreign.h"
@@ -1645,6 +1646,67 @@ expand_all_col_privileges(Oid table_oid, Form_pg_class classForm,
 }
 
 /*
+ * HistoryPrivilegesDiffer
+ *		Does anybody have privileges for the history in one of the ACLs that
+ *		they don't have in the other one?
+ */
+static bool
+HistoryPrivilegesDiffer(const Acl *a, const Acl *b)
+{
+	const AclMode mask = ACL_HISTORY_RIGHTS_RELATION;
+	const AclItem *aitems = ACL_DAT(a);
+	const AclItem *bitems = ACL_DAT(b);
+
+	for (int i = 0; i < ACL_NUM(a); i++)
+	{
+		AclMode		other = ACL_NO_RIGHTS;
+
+		if ((ACLITEM_GET_PRIVS(aitems[i]) & mask) == 0)
+			continue;
+		for (int j = 0; j < ACL_NUM(b); j++)
+		{
+			if (bitems[j].ai_grantee == aitems[i].ai_grantee &&
+				bitems[j].ai_grantor == aitems[i].ai_grantor)
+				other = bitems[j].ai_privs;
+		}
+		if ((aitems[i].ai_privs ^ other) &
+			(mask | ACL_GRANT_OPTION_FOR(mask)))
+			return true;
+	}
+	return false;
+}
+
+/*
+ * LogHistoryPrivileges
+ *		Write to the server log if a GRANT or REVOKE has changed privileges for
+ *		the history of a table.
+ *
+ * The owner lacks some of them on purpose, but can grant them.  So that should
+ * leave a trace.
+ */
+static void
+LogHistoryPrivileges(Oid relid, const char *relname, const char *colname,
+					 const Acl *old_acl, const Acl *new_acl)
+{
+	char	   *acl;
+
+	if (!log_history_changes ||
+		(!HistoryPrivilegesDiffer(old_acl, new_acl) &&
+		 !HistoryPrivilegesDiffer(new_acl, old_acl)))
+		return;
+
+	acl = OidOutputFunctionCall(F_ARRAY_OUT, PointerGetDatum(new_acl));
+	ereport(LOG,
+			(colname ?
+			 errmsg("privileges for the history of column \"%s\" of table \"%s.%s\" changed by role \"%s\", now %s",
+					colname, get_namespace_name(get_rel_namespace(relid)),
+					relname, GetUserNameFromId(GetUserId(), false), acl) :
+			 errmsg("privileges for the history of table \"%s.%s\" changed by role \"%s\", now %s",
+					get_namespace_name(get_rel_namespace(relid)),
+					relname, GetUserNameFromId(GetUserId(), false), acl)));
+}
+
+/*
  *	This processes attributes, but expects to be called from
  *	ExecGrant_Relation, not directly from ExecuteGrantStmt.
  */
@@ -1656,6 +1718,7 @@ ExecGrant_Attribute(InternalGrant *istmt, Oid relOid, const char *relname,
 	HeapTuple	attr_tuple;
 	Form_pg_attribute pg_attribute_tuple;
 	Acl		   *old_acl;
+	Acl		   *orig_acl;
 	Acl		   *new_acl;
 	Acl		   *merged_acl;
 	Datum		aclDatum;
@@ -1735,6 +1798,7 @@ ExecGrant_Attribute(InternalGrant *istmt, Oid relOid, const char *relname,
 	/*
 	 * Generate new ACL.
 	 */
+	orig_acl = aclcopy(old_acl);
 	new_acl = merge_acl_with_grant(old_acl, istmt->is_grant,
 								   istmt->grant_option,
 								   istmt->behavior, istmt->grantees,
@@ -1746,6 +1810,10 @@ ExecGrant_Attribute(InternalGrant *istmt, Oid relOid, const char *relname,
 	 * shared dependency information.
 	 */
 	nnewmembers = aclmembers(new_acl, &newmembers);
+
+	LogHistoryPrivileges(relOid, relname,
+						 NameStr(pg_attribute_tuple->attname),
+						 orig_acl, new_acl);
 
 	/* finished building new ACL value, now insert it */
 
@@ -2045,6 +2113,9 @@ ExecGrant_Relation(InternalGrant *istmt)
 			 * the shared dependency information.
 			 */
 			nnewmembers = aclmembers(new_acl, &newmembers);
+
+			LogHistoryPrivileges(relOid, NameStr(pg_class_tuple->relname), NULL,
+								 old_rel_acl, new_acl);
 
 			/* finished building new ACL value, now insert it */
 			replaces[Anum_pg_class_relacl - 1] = true;

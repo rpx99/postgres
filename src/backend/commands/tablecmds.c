@@ -66,6 +66,7 @@
 #include "commands/comment.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
+#include "commands/historycmds.h"
 #include "commands/repack.h"
 #include "commands/sequence.h"
 #include "commands/tablecmds.h"
@@ -12230,6 +12231,7 @@ AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
 	MoveHistoryRows(histrel, roothistrel, NIL);
 
 	TransferVersioningGaps(partrelid, rootversioning.svrelid, false);
+	TransferHistoryErasures(partrelid, rootversioning.svrelid, false);
 	RemoveSystemVersioning(partrelid);
 	SeparateHistoryTable(partrelid, histrel);
 	table_close(roothistrel, NoLock);
@@ -12353,6 +12355,7 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 	if (versioning->svsuspended)
 		SetSystemVersioningSuspended(partrelid, true);
 	TransferVersioningGaps(versioning->svrelid, partrelid, true);
+	TransferHistoryErasures(versioning->svrelid, partrelid, true);
 	CommandCounterIncrement();
 
 	CreateHistoryFKIndexes(wqueue, partrelid);

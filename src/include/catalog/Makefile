@@ -68,6 +68,7 @@ CATALOG_HEADERS := \
 	pg_period.h \
 	pg_system_versioning.h \
 	pg_versioning_gap.h \
+	pg_history_erasure.h \
 	pg_policy.h \
 	pg_replication_origin.h \
 	pg_default_acl.h \

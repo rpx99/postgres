@@ -680,6 +680,12 @@ typedef struct ResultRelInfo
 	/* does the relation have an application-time period? */
 	bool		ri_hasPeriod;
 
+	/* is it the system-versioned table of an ERASE? */
+	bool		ri_eraseHistory;
+
+	/* for DELETE HISTORY, REDACT HISTORY and ERASE; see execVersioning.c */
+	struct HistoryRowTimes *ri_HistoryRowTimes;
+
 	/* partition check expression state (NULL if not set up yet) */
 	ExprState  *ri_PartitionCheckExpr;
 
@@ -786,6 +792,9 @@ typedef struct EState
 												 * versioning, one for each
 												 * result relation that needed
 												 * it */
+	struct HistoryChangeCounts *es_history_counts;	/* what DELETE HISTORY,
+													 * REDACT HISTORY or ERASE
+													 * did, or NULL */
 
 	PartitionDirectory es_partition_directory;	/* for PartitionDesc lookup */
 

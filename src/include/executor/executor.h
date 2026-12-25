@@ -241,13 +241,17 @@ ExecGetJunkAttribute(TupleTableSlot *slot, AttrNumber attno, bool *isNull)
  * command on a table with an application-time period, must fail with a
  * serialization error at every isolation level.
  *
+ * So must ERASE, because the other command has added an old version to the
+ * history that we cannot see and would leave behind.
+ *
  * Other commands on tables that merely have a range column behave as ever.
  */
 static inline bool
 ExecFailOnConcurrentChange(ResultRelInfo *resultRelInfo)
 {
 	return resultRelInfo->ri_forPortionOf != NULL ||
-		resultRelInfo->ri_hasPeriod;
+		resultRelInfo->ri_hasPeriod ||
+		resultRelInfo->ri_eraseHistory;
 }
 
 /*

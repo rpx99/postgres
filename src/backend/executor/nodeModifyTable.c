@@ -2549,7 +2549,8 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			  ItemPointer tupleid, bool changingPart)
 {
 	EState	   *estate = context->estate;
-	bool		versioned = RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc);
+	bool		versioned = RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc) &&
+		!resultRelInfo->ri_eraseHistory;
 	uint32		options = 0;
 	TM_Result	result;
 
@@ -2676,6 +2677,15 @@ ExecDelete(ModifyTableContext *context,
 	{
 		if (tmresult)
 			*tmresult = result;
+
+		/* Nobody would notice that the row is still there */
+		if (result == TM_Ok && resultRelInfo->ri_eraseHistory)
+			ereport(ERROR,
+					(errcode(ERRCODE_TRIGGERED_DATA_CHANGE_VIOLATION),
+					 errmsg("a trigger prevented %s from deleting a row of table \"%s\"",
+							"ERASE",
+							RelationGetRelationName(resultRelationDesc))));
+
 		if (result == TM_SelfModified && changingPart &&
 			resultRelInfo->ri_forPortionOf)
 			ExecForPortionOfCheckAmbiguous(context->mtstate, resultRelInfo,
@@ -2912,6 +2922,9 @@ ldelete:
 
 	if (canSetTag)
 		(estate->es_processed)++;
+
+	if (((ModifyTable *) context->mtstate->ps.plan)->historyCommand != HISTORY_CMD_NONE)
+		ExecVersioningCountChange(resultRelInfo, estate, tupleid);
 
 	/* Tell caller that the delete actually happened. */
 	if (tupleDeleted)
@@ -3854,6 +3867,9 @@ redo_act:
 
 	if (canSetTag)
 		(estate->es_processed)++;
+
+	if (((ModifyTable *) context->mtstate->ps.plan)->historyCommand != HISTORY_CMD_NONE)
+		ExecVersioningCountChange(resultRelInfo, estate, tupleid);
 
 	ExecUpdateEpilogue(context, &updateCxt, resultRelInfo, tupleid, oldtuple,
 					   slot);
@@ -6355,6 +6371,10 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 		/* Initialize the usesFdwDirectModify flag */
 		resultRelInfo->ri_usesFdwDirectModify =
 			bms_is_member(i, fdwDirectModifyPlans);
+
+		resultRelInfo->ri_eraseHistory =
+			node->historyCommand == HISTORY_CMD_ERASE &&
+			RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc);
 
 		/*
 		 * Verify result relation is a valid target for the current operation

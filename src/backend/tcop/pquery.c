@@ -168,7 +168,9 @@ ProcessQuery(PlannedStmt *plan,
 	{
 		CommandTag	tag;
 
-		if (queryDesc->operation == CMD_SELECT)
+		if (queryDesc->plannedstmt->historyChange)
+			tag = HistoryCommandTag(queryDesc->plannedstmt->historyChange->command);
+		else if (queryDesc->operation == CMD_SELECT)
 			tag = CMDTAG_SELECT;
 		else if (queryDesc->operation == CMD_INSERT)
 			tag = CMDTAG_INSERT;

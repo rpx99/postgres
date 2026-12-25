@@ -1,0 +1,975 @@
+--
+-- Privileges for the history of system-versioned tables, row-level security
+-- for old versions, and DELETE HISTORY, REDACT HISTORY and ERASE
+--
+SET datestyle = 'ISO, YMD';
+CREATE ROLE regress_he_owner;
+CREATE ROLE regress_he_user;
+CREATE ROLE regress_he_auditor;
+CREATE SCHEMA he AUTHORIZATION regress_he_owner;
+GRANT USAGE ON SCHEMA he TO PUBLIC;
+SET search_path = he, public;
+-- what is in the log, without times
+CREATE VIEW he.log AS
+  SELECT hetable, hekind, herole, hecurrent, hehistory,
+         hestart < heend AS range, heend <= hetime AS past, hereason
+  FROM pg_history_erasure WHERE heschema = 'he' ORDER BY oid;
+SET ROLE regress_he_owner;
+CREATE TABLE cust (
+  id int PRIMARY KEY,
+  name text,
+  email text UNIQUE,
+  amount int,
+  upname text GENERATED ALWAYS AS (upper(name)) STORED,
+  lowmail text GENERATED ALWAYS AS (lower(email)) VIRTUAL
+) WITH SYSTEM VERSIONING;
+INSERT INTO cust (id, name, email, amount)
+  SELECT g, 'Name ' || g, 'Mail' || g, g * 100 FROM generate_series(1, 9) g;
+UPDATE cust SET amount = amount + 1;
+UPDATE cust SET amount = amount + 1 WHERE id <= 5;
+RESET ROLE;
+SELECT id, count(*) FROM cust_history GROUP BY id ORDER BY id;
+ id | count 
+----+-------
+  1 |     2
+  2 |     2
+  3 |     2
+  4 |     2
+  5 |     2
+  6 |     1
+  7 |     1
+  8 |     1
+  9 |     1
+(9 rows)
+
+--
+-- Privileges
+--
+-- GRANT ALL doesn't contain them, and the owner has only SELECT HISTORY
+GRANT ALL ON cust TO regress_he_user;
+SELECT r, p, has_table_privilege(r, 'he.cust', p)
+FROM unnest(ARRAY['regress_he_user', 'regress_he_owner']) r,
+     unnest(ARRAY['SELECT', 'SELECT HISTORY', 'DELETE HISTORY', 'SYSTEM VERSIONING']) WITH ORDINALITY u(p, n)
+ORDER BY r, n;
+        r         |         p         | has_table_privilege 
+------------------+-------------------+---------------------
+ regress_he_owner | SELECT            | t
+ regress_he_owner | SELECT HISTORY    | t
+ regress_he_owner | DELETE HISTORY    | f
+ regress_he_owner | SYSTEM VERSIONING | f
+ regress_he_user  | SELECT            | t
+ regress_he_user  | SELECT HISTORY    | f
+ regress_he_user  | DELETE HISTORY    | f
+ regress_he_user  | SYSTEM VERSIONING | f
+(8 rows)
+
+-- every action fails without its privilege
+SET ROLE regress_he_user;
+SELECT count(*) FROM cust;
+ count 
+-------
+     9
+(1 row)
+
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL;
+ERROR:  permission denied for table cust
+SELECT count(*) FROM cust FOR SYSTEM_TIME AS OF now();
+ERROR:  permission denied for table cust
+SELECT count(*) FROM cust_history;
+ERROR:  permission denied for table cust
+SET default_system_time = '2020-01-01';
+SELECT count(*) FROM cust;
+ERROR:  permission denied for table cust
+RESET default_system_time;
+SELECT pg_history_complete('cust', now());
+ERROR:  permission denied for table cust
+DELETE HISTORY FROM cust;
+ERROR:  permission denied for table cust
+DELETE HISTORY FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME now();
+ERROR:  permission denied for table cust
+REDACT HISTORY cust (name, upname) WHERE id = 1;
+ERROR:  permission denied for table cust
+ERASE FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+EXPLAIN (COSTS OFF) ERASE FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+ALTER TABLE cust SET SYSTEM VERSIONING SUSPEND;
+ERROR:  must be owner of table cust
+SELECT count(*) FROM pg_history_erasure;
+ERROR:  permission denied for table pg_history_erasure
+-- these change the current rows as before
+BEGIN;
+UPDATE cust SET amount = 0 WHERE id = 9;
+DELETE FROM cust WHERE id = 9;
+ROLLBACK;
+RESET ROLE;
+SET ROLE regress_he_owner;
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL;
+ count 
+-------
+    23
+(1 row)
+
+DELETE HISTORY FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+REDACT HISTORY cust (amount) WHERE id = 1;
+ERROR:  permission denied for table cust
+ERASE FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+ALTER TABLE cust SET SYSTEM VERSIONING SUSPEND;
+ERROR:  permission denied for table cust
+ALTER TABLE cust SET SYSTEM VERSIONING RESUME;
+ERROR:  permission denied for table cust
+ALTER TABLE cust DROP SYSTEM VERSIONING KEEP HISTORY;
+ERROR:  permission denied for table cust
+ALTER TABLE cust DROP SYSTEM VERSIONING DROP HISTORY;
+ERROR:  permission denied for table cust
+ALTER TABLE cust DROP COLUMN amount DROP HISTORY;
+ERROR:  permission denied for table cust
+-- nor by the usual commands
+DELETE FROM cust_history;
+ERROR:  cannot change history table "cust_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+UPDATE cust_history SET name = 'x';
+ERROR:  cannot change history table "cust_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+INSERT INTO cust_history SELECT * FROM cust_history;
+ERROR:  cannot insert a non-DEFAULT value into column "lowmail"
+DETAIL:  Column "lowmail" is a generated column.
+TRUNCATE cust_history;
+ERROR:  cannot truncate history table "cust_history"
+RESET ROLE;
+-- nor are there statistics for others
+ANALYZE cust, cust_history;
+SET ROLE regress_he_user;
+SELECT DISTINCT tablename FROM pg_stats WHERE tablename IN ('cust', 'cust_history');
+ tablename 
+-----------
+ cust
+(1 row)
+
+RESET ROLE;
+-- DELETE HISTORY without SELECT HISTORY is enough if nothing is read
+GRANT DELETE HISTORY ON cust TO regress_he_user;
+SET ROLE regress_he_user;
+BEGIN;
+DELETE HISTORY FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+ROLLBACK;
+BEGIN;
+DELETE HISTORY FROM cust RETURNING id;
+ERROR:  permission denied for table cust
+ROLLBACK;
+BEGIN;
+REDACT HISTORY cust (amount) WHERE id = 1;
+ERROR:  permission denied for table cust
+ROLLBACK;
+BEGIN;
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME '2020-01-01';
+REDACT HISTORY cust (amount) WHERE true;
+DELETE HISTORY FROM cust;
+ROLLBACK;
+RESET ROLE;
+-- privileges for columns
+GRANT SELECT HISTORY (id) ON cust TO regress_he_user;
+SET ROLE regress_he_user;
+BEGIN;
+DELETE HISTORY FROM cust WHERE id = 1;
+ROLLBACK;
+BEGIN;
+DELETE HISTORY FROM cust WHERE amount = 100;
+ERROR:  permission denied for table cust
+ROLLBACK;
+BEGIN;
+ERASE FROM cust WHERE id = 1;
+ROLLBACK;
+RESET ROLE;
+-- ERASE needs both
+REVOKE DELETE ON cust FROM regress_he_user;
+SET ROLE regress_he_user;
+ERASE FROM cust WHERE id = 1;
+ERROR:  permission denied for table cust
+RESET ROLE;
+-- SYSTEM VERSIONING doesn't replace ownership
+GRANT SYSTEM VERSIONING ON cust TO regress_he_user;
+SET ROLE regress_he_user;
+ALTER TABLE cust SET SYSTEM VERSIONING SUSPEND;
+ERROR:  must be owner of table cust
+RESET ROLE;
+-- the owner can grant it
+SET ROLE regress_he_owner;
+BEGIN;
+GRANT SYSTEM VERSIONING ON cust TO regress_he_owner;
+ALTER TABLE cust SET SYSTEM VERSIONING SUSPEND;
+ALTER TABLE cust SET SYSTEM VERSIONING RESUME;
+ALTER TABLE cust DROP SYSTEM VERSIONING DROP HISTORY;
+ROLLBACK;
+BEGIN;
+GRANT DELETE HISTORY ON cust TO regress_he_owner;
+ALTER TABLE cust DROP COLUMN amount DROP HISTORY;
+ROLLBACK;
+-- the history table doesn't have privileges of its own
+GRANT SELECT ON cust_history TO regress_he_user;
+ERROR:  cannot change privileges for history table "cust_history"
+HINT:  Grant or revoke SELECT HISTORY or DELETE HISTORY on table "cust" instead.
+REVOKE ALL ON cust_history FROM regress_he_user;
+ERROR:  cannot change privileges for history table "cust_history"
+HINT:  Grant or revoke SELECT HISTORY or DELETE HISTORY on table "cust" instead.
+RESET ROLE;
+-- REVOKE ALL contains them
+SELECT relacl FROM pg_class WHERE oid = 'he.cust'::regclass;
+                                         relacl                                          
+-----------------------------------------------------------------------------------------
+ {regress_he_owner=arwdDxtm/regress_he_owner,regress_he_user=arwDxtmHv/regress_he_owner}
+(1 row)
+
+REVOKE ALL ON cust FROM regress_he_user;
+SELECT relacl FROM pg_class WHERE oid = 'he.cust'::regclass;
+                    relacl                    
+----------------------------------------------
+ {regress_he_owner=arwdDxtm/regress_he_owner}
+(1 row)
+
+SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'he.cust'::regclass AND attacl IS NOT NULL;
+ attname | attacl 
+---------+--------
+(0 rows)
+
+-- they don't make sense for other objects
+GRANT SELECT HISTORY ON SCHEMA he TO regress_he_user;
+ERROR:  invalid privilege type SELECT HISTORY for schema
+GRANT DELETE HISTORY (id) ON cust TO regress_he_user;
+ERROR:  syntax error at or near "("
+LINE 1: GRANT DELETE HISTORY (id) ON cust TO regress_he_user;
+                             ^
+-- predefined role; pg_read_all_data isn't enough
+GRANT pg_read_all_data TO regress_he_auditor;
+SET ROLE regress_he_auditor;
+SELECT count(*) FROM cust;
+ count 
+-------
+     9
+(1 row)
+
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL;
+ERROR:  permission denied for table cust
+RESET ROLE;
+GRANT pg_read_all_history TO regress_he_auditor;
+SET ROLE regress_he_auditor;
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL;
+ count 
+-------
+    23
+(1 row)
+
+SELECT count(*) FROM pg_history_erasure WHERE heschema = 'he';
+ count 
+-------
+     0
+(1 row)
+
+DELETE HISTORY FROM cust;
+ERROR:  permission denied for table cust
+RESET ROLE;
+-- a SECURITY DEFINER function doesn't show old versions to its caller
+SET ROLE regress_he_owner;
+CREATE FUNCTION amounts() RETURNS bigint LANGUAGE sql SECURITY DEFINER
+  SET search_path = he
+  AS 'SELECT sum(amount) FROM cust WHERE id = 1';
+CREATE FUNCTION amounts2() RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+  AS 'BEGIN RETURN (SELECT sum(amount) FROM he.cust WHERE id = 1); END';
+CREATE FUNCTION amounts3() RETURNS bigint LANGUAGE sql SECURITY DEFINER
+  SET default_system_time = '2020-01-01' SET search_path = he
+  AS 'SELECT count(*) FROM cust';
+RESET ROLE;
+SET ROLE regress_he_user;
+SET default_system_time = '2020-01-01';
+SELECT amounts(), amounts2(), amounts3();
+ amounts | amounts2 | amounts3 
+---------+----------+----------
+     102 |      102 |        0
+(1 row)
+
+SHOW default_system_time;
+  default_system_time   
+------------------------
+ 2020-01-01 00:00:00-08
+(1 row)
+
+RESET default_system_time;
+SELECT amounts(), amounts2(), amounts3();
+ amounts | amounts2 | amounts3 
+---------+----------+----------
+     102 |      102 |        0
+(1 row)
+
+RESET ROLE;
+--
+-- DELETE HISTORY
+--
+GRANT DELETE, DELETE HISTORY, SYSTEM VERSIONING ON cust TO regress_he_owner;
+SET ROLE regress_he_owner;
+EXPLAIN (COSTS OFF) DELETE HISTORY FROM cust WHERE amount = 1;
+             QUERY PLAN              
+-------------------------------------
+ Delete on cust_history cust
+   ->  Seq Scan on cust_history cust
+         Filter: (amount = 1)
+(3 rows)
+
+DELETE HISTORY FROM cust WHERE id = 1 WITH REASON 'case 1'
+  RETURNING id, amount, sys_start < sys_end AS ok;
+ id | amount | ok 
+----+--------+----
+  1 |    100 | t
+  1 |    101 | t
+(2 rows)
+
+SELECT id, amount FROM cust FOR SYSTEM_TIME ALL WHERE id IN (1, 2) ORDER BY id, amount;
+ id | amount 
+----+--------
+  1 |    102
+  2 |    200
+  2 |    201
+  2 |    202
+(4 rows)
+
+-- with an alias, and other tables
+DELETE HISTORY FROM cust AS c USING generate_series(2, 2) g
+  WHERE c.id = g AND cust.amount = 200;
+ERROR:  missing FROM-clause entry for table "cust"
+LINE 2:   WHERE c.id = g AND cust.amount = 200;
+                             ^
+DELETE HISTORY FROM cust AS c USING generate_series(2, 2) g
+  WHERE c.id = g AND c.amount = 200 RETURNING c.id, c.amount, g;
+ id | amount | g 
+----+--------+---
+  2 |    200 | 2
+(1 row)
+
+WITH x AS (SELECT 2 AS i) DELETE HISTORY FROM cust c USING x WHERE id = i;
+-- BEFORE
+DELETE HISTORY FROM cust FOR SYSTEM_TIME BEFORE '2020-01-01';
+DELETE HISTORY FROM cust c FOR SYSTEM_TIME BEFORE now() WHERE c.id = 3 AND c.amount = 300;
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME
+  (SELECT min(sys_end) FROM cust FOR SYSTEM_TIME ALL WHERE id = 3) WHERE id = 3;
+ERROR:  cannot use subquery in period clause
+LINE 2:   (SELECT min(sys_end) FROM cust FOR SYSTEM_TIME ALL WHERE i...
+          ^
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME NULL;
+ERROR:  time for period "system_time" must not be null
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME 5;
+ERROR:  period "system_time" needs a time of type timestamp with time zone, not integer
+LINE 1: DELETE HISTORY FROM cust BEFORE SYSTEM_TIME 5;
+                                                    ^
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME clock_timestamp();
+ERROR:  period clauses cannot contain volatile functions
+LINE 1: DELETE HISTORY FROM cust BEFORE SYSTEM_TIME clock_timestamp(...
+                                                    ^
+DELETE HISTORY FROM cust BEFORE valid_time '2020-01-01';
+ERROR:  BEFORE can only be used with system time
+LINE 1: DELETE HISTORY FROM cust BEFORE valid_time '2020-01-01';
+                                 ^
+DELETE HISTORY FROM cust BEFORE SYSTEM_TIME sys_start;
+ERROR:  cannot use column reference in period clause
+LINE 1: DELETE HISTORY FROM cust BEFORE SYSTEM_TIME sys_start;
+                                                    ^
+-- current rows are still there
+SELECT id, amount FROM cust FOR SYSTEM_TIME ALL WHERE id IN (1, 2, 3) ORDER BY id, amount;
+ id | amount 
+----+--------
+  1 |    102
+  2 |    202
+  3 |    301
+  3 |    302
+(4 rows)
+
+--
+-- REDACT HISTORY
+--
+REDACT HISTORY cust (id) WHERE id = 4;
+ERROR:  cannot redact column "id" because it is part of the primary key
+LINE 1: REDACT HISTORY cust (id) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (sys_start) WHERE id = 4;
+ERROR:  cannot redact column "sys_start" because it is part of a period
+LINE 1: REDACT HISTORY cust (sys_start) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (sys_end) WHERE id = 4;
+ERROR:  cannot redact column "sys_end" because it is part of a period
+LINE 1: REDACT HISTORY cust (sys_end) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (nix) WHERE id = 4;
+ERROR:  column "nix" of relation "cust" does not exist
+LINE 1: REDACT HISTORY cust (nix) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (ctid) WHERE id = 4;
+ERROR:  cannot assign to system column "ctid"
+LINE 1: REDACT HISTORY cust (ctid) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (email[1]) WHERE id = 4;
+ERROR:  cannot redact a part of column "email"
+LINE 1: REDACT HISTORY cust (email[1]) WHERE id = 4;
+                             ^
+REDACT HISTORY cust (email, email) WHERE id = 4;
+ERROR:  column "email" specified more than once
+LINE 1: REDACT HISTORY cust (email, email) WHERE id = 4;
+                                    ^
+REDACT HISTORY cust (lowmail) WHERE id = 4;
+ERROR:  cannot redact virtual generated column "lowmail"
+HINT:  Redact the columns it is computed from.
+REDACT HISTORY cust (name) WHERE id = 4;	-- upname reveals it
+ERROR:  cannot redact the history without generated column "upname"
+DETAIL:  Column "upname" is computed from a column that is to be redacted.
+HINT:  Add it to the list of columns.
+REDACT HISTORY cust (name, upname);
+ERROR:  REDACT HISTORY requires a WHERE clause
+HINT:  Use WHERE true if all rows are meant.
+REDACT HISTORY cust (name, upname, email) WHERE id = 4 WITH REASON 'case 2';
+SELECT id, name, upname, email, lowmail, amount FROM cust FOR SYSTEM_TIME ALL
+  WHERE id = 4 ORDER BY amount;
+ id |  name  | upname | email | lowmail | amount 
+----+--------+--------+-------+---------+--------
+  4 |        |        |       |         |    400
+  4 |        |        |       |         |    401
+  4 | Name 4 | NAME 4 | Mail4 | mail4   |    402
+(3 rows)
+
+-- the current row, too: first UPDATE, then REDACT HISTORY
+BEGIN;
+UPDATE cust SET name = NULL, email = NULL WHERE id = 4;
+REDACT HISTORY cust (name, upname, email) WHERE id = 4 WITH REASON 'case 2';
+COMMIT;
+SELECT count(*), count(name), count(upname), count(email) FROM cust FOR SYSTEM_TIME ALL
+  WHERE id = 4;
+ count | count | count | count 
+-------+-------+-------+-------
+     4 |     0 |     0 |     0
+(1 row)
+
+--
+-- ERASE
+--
+EXPLAIN (COSTS OFF) ERASE FROM cust WHERE id = 5;
+                  QUERY PLAN                   
+-----------------------------------------------
+ Delete on cust
+   CTE *history*
+     ->  Delete on cust_history cust_1
+           ->  Seq Scan on cust_history cust_1
+                 Filter: (id = 5)
+   ->  Seq Scan on cust
+         Filter: (id = 5)
+(7 rows)
+
+ERASE FROM cust;
+ERROR:  ERASE requires a WHERE clause
+HINT:  Use WHERE true if all rows are meant.
+ERASE FROM cust WHERE id = 5 WITH REASON 'case 3';
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL WHERE id = 5;
+ count 
+-------
+     0
+(1 row)
+
+ERASE FROM cust AS c WHERE c.id = 5;	-- nothing left
+-- a row that the same transaction has changed
+BEGIN;
+UPDATE cust SET amount = 0 WHERE id = 6;
+UPDATE cust SET amount = 1 WHERE id = 6;
+ERASE FROM cust WHERE id = 6;
+COMMIT;
+SELECT count(*) FROM cust FOR SYSTEM_TIME ALL WHERE id = 6;
+ count 
+-------
+     0
+(1 row)
+
+-- it can come back
+INSERT INTO cust (id, name) VALUES (5, 'new');
+SELECT id, name FROM cust FOR SYSTEM_TIME ALL WHERE id = 5;
+ id | name 
+----+------
+  5 | new
+(1 row)
+
+-- not with RETURNING, and not in WITH
+ERASE FROM cust WHERE id = 7 RETURNING *;
+ERROR:  syntax error at or near "RETURNING"
+LINE 1: ERASE FROM cust WHERE id = 7 RETURNING *;
+                                     ^
+WITH e AS (DELETE HISTORY FROM cust WHERE id = 7 RETURNING *) SELECT * FROM e;
+ERROR:  DELETE HISTORY is not supported in WITH
+LINE 1: WITH e AS (DELETE HISTORY FROM cust WHERE id = 7 RETURNING *...
+             ^
+-- prepared, and in functions
+PREPARE er(int) AS ERASE FROM cust WHERE id = $1;
+EXECUTE er(7);
+DO $$
+DECLARE
+  n int;
+  a int;
+  reason text := 'erase';		-- not reserved
+BEGIN
+  DELETE HISTORY FROM cust WHERE id = 8 RETURNING amount INTO a;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'deleted %, amount %', n, a;
+  ERASE FROM cust WHERE id = 8;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE 'erased %', n;
+END
+$$;
+NOTICE:  deleted 1, amount 800
+NOTICE:  erased 1
+CREATE FUNCTION er2() RETURNS void BEGIN ATOMIC ERASE FROM cust WHERE id = 7; END;
+ERROR:  ERASE is not yet supported in unquoted SQL function body
+-- no change of the past while looking at it
+SET default_system_time = '2020-01-01';
+DELETE HISTORY FROM cust WHERE id = 9;
+ERROR:  cannot change table "cust_history" while "default_system_time" is set
+HINT:  Use RESET default_system_time to return to the present.
+REDACT HISTORY cust (amount) WHERE id = 9;
+ERROR:  cannot change table "cust_history" while "default_system_time" is set
+HINT:  Use RESET default_system_time to return to the present.
+ERASE FROM cust WHERE id = 9;
+ERROR:  cannot change table "cust_history" while "default_system_time" is set
+HINT:  Use RESET default_system_time to return to the present.
+RESET default_system_time;
+BEGIN READ ONLY;
+DELETE HISTORY FROM cust WHERE id = 9;
+ERROR:  cannot execute DELETE HISTORY in a read-only transaction
+ROLLBACK;
+BEGIN READ ONLY;
+ERASE FROM cust WHERE id = 9;
+ERROR:  cannot execute ERASE in a read-only transaction
+ROLLBACK;
+-- a rolled back command doesn't leave a record
+BEGIN;
+ERASE FROM cust WHERE id = 9 WITH REASON 'rolled back';
+ROLLBACK;
+-- wrong tables
+DELETE HISTORY FROM cust_history;
+ERROR:  "cust_history" is a history table
+LINE 1: DELETE HISTORY FROM cust_history;
+                            ^
+HINT:  Use DELETE HISTORY with the system-versioned table "cust".
+ERASE FROM cust_history WHERE true;
+ERROR:  "cust_history" is a history table
+LINE 1: ERASE FROM cust_history WHERE true;
+                   ^
+HINT:  Use ERASE with the system-versioned table "cust".
+DELETE HISTORY FROM pg_class;
+ERROR:  table "pg_class" does not have system versioning
+LINE 1: DELETE HISTORY FROM pg_class;
+                            ^
+REDACT HISTORY nix (a) WHERE true;
+ERROR:  relation "nix" does not exist
+LINE 1: REDACT HISTORY nix (a) WHERE true;
+                       ^
+RESET ROLE;
+--
+-- Records
+--
+SELECT * FROM he.log;
+ hetable | hekind |      herole      | hecurrent | hehistory | range | past | hereason 
+---------+--------+------------------+-----------+-----------+-------+------+----------
+ cust    | d      | regress_he_owner |         0 |         2 | t     | t    | case 1
+ cust    | d      | regress_he_owner |         0 |         1 | t     | t    | 
+ cust    | d      | regress_he_owner |         0 |         1 | t     | t    | 
+ cust    | d      | regress_he_owner |         0 |         0 |       |      | 
+ cust    | d      | regress_he_owner |         0 |         1 | t     | t    | 
+ cust    | r      | regress_he_owner |         0 |         2 | t     | t    | case 2
+ cust    | r      | regress_he_owner |         0 |         3 | t     | t    | case 2
+ cust    | e      | regress_he_owner |         1 |         2 | t     | t    | case 3
+ cust    | e      | regress_he_owner |         0 |         0 |       |      | 
+ cust    | e      | regress_he_owner |         1 |         2 | t     | t    | 
+ cust    | e      | regress_he_owner |         1 |         1 | t     | t    | 
+ cust    | d      | regress_he_owner |         0 |         1 | t     | t    | 
+ cust    | e      | regress_he_owner |         1 |         0 | t     | t    | 
+(13 rows)
+
+SELECT count(*) FROM pg_history_erasure
+  WHERE heschema = 'he' AND herelid <> 'he.cust'::regclass;
+ count 
+-------
+     0
+(1 row)
+
+CREATE TABLE compl (id int PRIMARY KEY, a text) WITH SYSTEM VERSIONING;
+INSERT INTO compl VALUES (1, 'a'), (2, 'a');
+SELECT clock_timestamp() AS t1 \gset
+UPDATE compl SET a = 'b';
+SELECT clock_timestamp() AS t2 \gset
+UPDATE compl SET a = 'c' WHERE id = 1;
+SELECT clock_timestamp() AS t3 \gset
+SELECT pg_history_complete('compl', '2020-01-01') AS t0,
+       pg_history_complete('compl', :'t1') AS t1, pg_history_complete('compl', :'t2') AS t2,
+       pg_history_complete('compl', :'t3') AS t3, pg_history_complete('compl', now());
+ t0 | t1 | t2 | t3 | pg_history_complete 
+----+----+----+----+---------------------
+ f  | t  | t  | t  | t
+(1 row)
+
+REDACT HISTORY compl (a) WHERE id = 3;	-- no rows
+SELECT pg_history_complete('compl', :'t1') AS t1;
+ t1 
+----
+ t
+(1 row)
+
+REDACT HISTORY compl (a) WHERE a = 'a' AND id = 2;
+SELECT pg_history_complete('compl', :'t1') AS t1, pg_history_complete('compl', :'t2') AS t2,
+       pg_history_complete('compl', :'t3') AS t3;
+ t1 | t2 | t3 
+----+----+----
+ f  | t  | t
+(1 row)
+
+DELETE HISTORY FROM compl WHERE a = 'b';
+SELECT pg_history_complete('compl', :'t1') AS t1, pg_history_complete('compl', :'t2') AS t2,
+       pg_history_complete('compl', :'t3') AS t3;
+ t1 | t2 | t3 
+----+----+----
+ f  | f  | t
+(1 row)
+
+ERASE FROM compl WHERE id = 2;
+SELECT pg_history_complete('compl', :'t3') AS t3, pg_history_complete('compl', clock_timestamp());
+ t3 | pg_history_complete 
+----+---------------------
+ f  | t
+(1 row)
+
+SELECT pg_history_complete('pg_class', now());
+ERROR:  table "pg_class" does not have system versioning
+SELECT pg_history_complete(0::regclass, now());
+ERROR:  relation with OID 0 does not exist
+-- the record outlives the table
+DROP TABLE compl;
+SELECT hetable, hekind, hecurrent, hehistory, range, past FROM he.log WHERE hetable = 'compl';
+ hetable | hekind | hecurrent | hehistory | range | past 
+---------+--------+-----------+-----------+-------+------
+ compl   | r      |         0 |         0 |       | 
+ compl   | r      |         0 |         1 | t     | t
+ compl   | d      |         0 |         1 | t     | t
+ compl   | e      |         1 |         1 | t     | t
+(4 rows)
+
+--
+-- Statistics don't keep the values
+--
+CREATE TABLE st (id int PRIMARY KEY, name text, k int) WITH SYSTEM VERSIONING;
+CREATE INDEX st_lower ON st (lower(name));
+CREATE STATISTICS st_ext (mcv) ON name, k FROM st;
+INSERT INTO st SELECT g, CASE WHEN g % 2 = 0 THEN 'Erika' ELSE 'Max' END, g % 2 FROM generate_series(1, 100) g;
+UPDATE st SET k = k;
+ANALYZE st, st_history;
+CREATE VIEW he.known AS
+  SELECT tablename, attname FROM pg_stats
+  WHERE schemaname = 'he' AND tablename LIKE 'st%' AND most_common_vals::text ILIKE '%erika%'
+  UNION ALL
+  SELECT statistics_name, 'ext' FROM pg_stats_ext
+  WHERE statistics_schemaname = 'he' AND most_common_vals::text ILIKE '%erika%'
+  ORDER BY 1, 2;
+SELECT * FROM he.known;
+ tablename  | attname 
+------------+---------
+ st         | name
+ st_ext     | ext
+ st_history | name
+ st_lower   | lower
+(4 rows)
+
+BEGIN;
+UPDATE st SET name = 'x' WHERE name = 'Erika';
+REDACT HISTORY st (name) WHERE name = 'Erika';
+COMMIT;
+SELECT * FROM he.known;
+ tablename | attname 
+-----------+---------
+(0 rows)
+
+SELECT tablename, attname, null_frac FROM pg_stats
+  WHERE schemaname = 'he' AND tablename LIKE 'st%' AND attname = 'name' ORDER BY 1;
+ tablename  | attname | null_frac 
+------------+---------+-----------
+ st         | name    |         0
+ st_history | name    | 0.6666667
+(2 rows)
+
+UPDATE st SET name = 'Erika';
+ANALYZE st;
+ERASE FROM st WHERE true;
+SELECT * FROM he.known;
+ tablename | attname 
+-----------+---------
+(0 rows)
+
+DROP TABLE st;
+--
+-- Row-level security applies to old versions
+--
+CREATE TABLE doc (id int PRIMARY KEY, who text, a text) WITH SYSTEM VERSIONING;
+INSERT INTO doc VALUES (1, 'regress_he_user', 'a'), (2, 'other', 'a'), (3, 'regress_he_user', 'a');
+UPDATE doc SET a = 'b';
+UPDATE doc SET who = 'other' WHERE id = 3;
+ALTER TABLE doc ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own ON doc USING (who = current_user);
+GRANT SELECT, DELETE, SELECT HISTORY, DELETE HISTORY ON doc TO regress_he_user;
+SET ROLE regress_he_user;
+SELECT id, a FROM doc FOR SYSTEM_TIME ALL ORDER BY id, a;
+ id | a 
+----+---
+  1 | a
+  1 | b
+  3 | a
+  3 | b
+(4 rows)
+
+SELECT id, a FROM doc_history ORDER BY id, a;
+ id | a 
+----+---
+  1 | a
+  3 | a
+  3 | b
+(3 rows)
+
+EXPLAIN (COSTS OFF) DELETE HISTORY FROM doc WHERE id = 1;
+                         QUERY PLAN                          
+-------------------------------------------------------------
+ Delete on doc_history doc
+   ->  Bitmap Heap Scan on doc_history doc
+         Recheck Cond: (id = 1)
+         Filter: (who = CURRENT_USER)
+         ->  Bitmap Index Scan on doc_history_id_sys_end_idx
+               Index Cond: (id = 1)
+(6 rows)
+
+BEGIN;
+DELETE HISTORY FROM doc;
+ROLLBACK;
+BEGIN;
+REDACT HISTORY doc (a) WHERE true;
+ROLLBACK;
+BEGIN;
+ERASE FROM doc WHERE true;
+ROLLBACK;
+RESET ROLE;
+-- statistics don't reveal what the policy hides
+ANALYZE doc, doc_history;
+SET ROLE regress_he_user;
+SELECT count(*) FROM pg_stats WHERE tablename IN ('doc', 'doc_history');
+ count 
+-------
+     0
+(1 row)
+
+RESET ROLE;
+-- a policy FOR HISTORY replaces them
+CREATE POLICY hist ON doc FOR HISTORY TO regress_he_user USING (id = 2);
+CREATE POLICY bad ON doc FOR HISTORY USING (true) WITH CHECK (true);
+ERROR:  WITH CHECK cannot be applied to HISTORY
+SELECT policyname, cmd, qual, with_check FROM pg_policies WHERE schemaname = 'he' ORDER BY 1;
+ policyname |   cmd   |         qual         | with_check 
+------------+---------+----------------------+------------
+ hist       | HISTORY | (id = 2)             | 
+ own        | ALL     | (who = CURRENT_USER) | 
+(2 rows)
+
+\d doc
+                                       Table "he.doc"
+  Column   |           Type           | Collation | Nullable |            Default            
+-----------+--------------------------+-----------+----------+-------------------------------
+ id        | integer                  |           | not null | 
+ who       | text                     |           |          | 
+ a         | text                     |           |          | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "doc_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+System versioning with history table: doc_history
+Policies:
+    POLICY "hist" FOR HISTORY
+      TO regress_he_user
+      USING ((id = 2))
+    POLICY "own"
+      USING ((who = CURRENT_USER))
+
+SET ROLE regress_he_user;
+SELECT id, a FROM doc ORDER BY id;
+ id | a 
+----+---
+  1 | b
+(1 row)
+
+SELECT id, a FROM doc FOR SYSTEM_TIME ALL ORDER BY id, a;
+ id | a 
+----+---
+  1 | b
+  2 | a
+(2 rows)
+
+SELECT id, a FROM doc_history ORDER BY id, a;
+ id | a 
+----+---
+  2 | a
+(1 row)
+
+BEGIN;
+DELETE HISTORY FROM doc RETURNING id;
+ id 
+----
+  2
+(1 row)
+
+ROLLBACK;
+RESET ROLE;
+-- for all others, there are no old versions now
+GRANT SELECT, SELECT HISTORY ON doc TO regress_he_auditor;
+SET ROLE regress_he_auditor;
+SELECT count(*) FROM doc FOR SYSTEM_TIME ALL;
+ count 
+-------
+     0
+(1 row)
+
+RESET ROLE;
+--
+-- Triggers, rules, foreign keys
+--
+CREATE TABLE trg (id int PRIMARY KEY, a int) WITH SYSTEM VERSIONING;
+CREATE TABLE trgref (id int REFERENCES trg ON DELETE CASCADE);
+INSERT INTO trg SELECT g, 0 FROM generate_series(1, 3) g;
+INSERT INTO trgref VALUES (1), (2);
+UPDATE trg SET a = 1;
+ALTER TABLE trg DROP COLUMN a KEEP HISTORY, ADD COLUMN b int;
+CREATE FUNCTION trgg() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% %', TG_WHEN, OLD.id;
+  IF OLD.id = 3 THEN RETURN NULL; END IF;
+  RETURN OLD;
+END
+$$;
+CREATE TRIGGER trg_b BEFORE DELETE ON trg FOR EACH ROW EXECUTE FUNCTION trgg();
+CREATE TRIGGER trg_a AFTER DELETE ON trg FOR EACH ROW EXECUTE FUNCTION trgg();
+-- a dropped column that lives on in the history
+REDACT HISTORY trg (a) WHERE id = 2;
+SELECT id, a FROM trg_history ORDER BY id;
+ id | a 
+----+---
+  1 | 0
+  2 |  
+  3 | 0
+(3 rows)
+
+ERASE FROM trg WHERE id = 1;
+NOTICE:  BEFORE 1
+NOTICE:  AFTER 1
+SELECT * FROM trgref;
+ id 
+----
+  2
+(1 row)
+
+ERASE FROM trg WHERE id = 3;	-- the trigger prevents it
+NOTICE:  BEFORE 3
+ERROR:  a trigger prevented ERASE from deleting a row of table "trg"
+SELECT count(*) FROM trg FOR SYSTEM_TIME ALL WHERE id = 3;
+ count 
+-------
+     2
+(1 row)
+
+CREATE RULE trg_r AS ON DELETE TO trg DO INSTEAD NOTHING;
+ERASE FROM trg WHERE id = 2;
+ERROR:  ERASE cannot be used with table "trg" because it has a rule for DELETE
+LINE 1: ERASE FROM trg WHERE id = 2;
+                   ^
+DROP TABLE trg, trgref;
+--
+-- Partitions
+--
+CREATE TABLE part (id int, k int, a text, PRIMARY KEY (id, k)) PARTITION BY LIST (k) WITH SYSTEM VERSIONING;
+CREATE TABLE part1 PARTITION OF part FOR VALUES IN (1);
+CREATE TABLE part2 PARTITION OF part FOR VALUES IN (2);
+INSERT INTO part VALUES (1, 1, 'a'), (1, 2, 'a'), (2, 2, 'a');
+UPDATE part SET a = 'b';
+ERASE FROM part1 WHERE id = 1;
+ERROR:  ERASE cannot be used with partition "part1"
+LINE 1: ERASE FROM part1 WHERE id = 1;
+                   ^
+HINT:  Use the partitioned table "part" instead.
+DELETE HISTORY FROM part2;
+ERROR:  DELETE HISTORY cannot be used with partition "part2"
+LINE 1: DELETE HISTORY FROM part2;
+                            ^
+HINT:  Use the partitioned table "part" instead.
+REDACT HISTORY part (k) WHERE id = 1;
+ERROR:  cannot redact column "k" because it is part of the primary key
+LINE 1: REDACT HISTORY part (k) WHERE id = 1;
+                             ^
+REDACT HISTORY part (a) WHERE id = 1 AND k = 1;
+ERASE FROM part WHERE id = 1 AND k = 2;
+SELECT * FROM part FOR SYSTEM_TIME ALL ORDER BY id, k, a;
+ id | k | a 
+----+---+---
+  1 | 1 | b
+  1 | 1 | 
+  2 | 2 | a
+  2 | 2 | b
+(4 rows)
+
+-- a detached partition takes the records along
+ALTER TABLE part DETACH PARTITION part2;
+SELECT hetable, herelid::regclass, hekind, hecurrent, hehistory FROM pg_history_erasure
+  WHERE heschema = 'he' AND hetable = 'part' ORDER BY herelid::regclass::text, hekind;
+ hetable | herelid | hekind | hecurrent | hehistory 
+---------+---------+--------+-----------+-----------
+ part    | part    | e      |         1 |         1
+ part    | part    | r      |         0 |         1
+ part    | part2   | e      |         1 |         1
+ part    | part2   | r      |         0 |         1
+(4 rows)
+
+DROP TABLE part, part2;
+--
+-- Application time: the whole row, whatever its valid time
+--
+CREATE TABLE bi (id int4range, vf date, vt date, a text, PERIOD FOR valid_time (vf, vt),
+  PRIMARY KEY (id, valid_time WITHOUT OVERLAPS)) WITH SYSTEM VERSIONING;
+INSERT INTO bi VALUES
+  ('[1,2)', '2020-01-01', '2030-01-01', 'a'), ('[2,3)', '2020-01-01', '2030-01-01', 'a');
+UPDATE bi FOR PORTION OF valid_time FROM '2024-01-01' TO '2025-01-01' SET a = 'b';
+REDACT HISTORY bi (vf) WHERE id = '[1,2)';
+ERROR:  cannot redact column "vf" because it is part of a period
+LINE 1: REDACT HISTORY bi (vf) WHERE id = '[1,2)';
+                           ^
+REDACT HISTORY bi (a) WHERE id = '[1,2)';
+ERASE FROM bi WHERE id = '[2,3)';
+SELECT id, vf, vt, a FROM bi FOR SYSTEM_TIME ALL ORDER BY id, vf, vt;
+  id   |     vf     |     vt     | a 
+-------+------------+------------+---
+ [1,2) | 2020-01-01 | 2024-01-01 | a
+ [1,2) | 2020-01-01 | 2030-01-01 | 
+ [1,2) | 2024-01-01 | 2025-01-01 | b
+ [1,2) | 2025-01-01 | 2030-01-01 | a
+(4 rows)
+
+DROP TABLE bi;
+-- clean up
+DROP SCHEMA he CASCADE;
+NOTICE:  drop cascades to 8 other objects
+DETAIL:  drop cascades to view log
+drop cascades to table cust
+drop cascades to function amounts()
+drop cascades to function amounts2()
+drop cascades to function amounts3()
+drop cascades to view known
+drop cascades to table doc
+drop cascades to function trgg()
+DROP ROLE regress_he_owner, regress_he_user, regress_he_auditor;

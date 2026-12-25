@@ -27,6 +27,7 @@ backend_sources += files(
   'extension.c',
   'foreigncmds.c',
   'functioncmds.c',
+  'historycmds.c',
   'indexcmds.c',
   'lockcmds.c',
   'matview.c',

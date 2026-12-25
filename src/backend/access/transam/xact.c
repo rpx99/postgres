@@ -38,6 +38,7 @@
 #include "catalog/pg_enum.h"
 #include "catalog/storage.h"
 #include "commands/async.h"
+#include "commands/historycmds.h"
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
 #include "common/pg_prng.h"
@@ -2321,6 +2322,12 @@ CommitTransaction(void)
 		AfterTriggerFireDeferred();
 
 		/*
+		 * Renew the statistics of tables from which DELETE HISTORY and the
+		 * like have removed values.
+		 */
+		PreCommit_HistoryChanges();
+
+		/*
 		 * Close open portals (converting holdable ones into static portals).
 		 * If there weren't any, we are done ... otherwise loop back to check
 		 * if they queued deferred triggers.  Lather, rinse, repeat.
@@ -2531,6 +2538,7 @@ CommitTransaction(void)
 	AtEOXact_Files(true);
 	AtEOXact_ComboCid();
 	AtEOXact_SystemTime();
+	AtEOXact_HistoryChanges();
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	AtEOXact_PgStat(true, is_parallel_worker);
@@ -2605,6 +2613,12 @@ PrepareTransaction(void)
 		 * Fire all currently pending deferred triggers.
 		 */
 		AfterTriggerFireDeferred();
+
+		/*
+		 * Renew the statistics of tables from which DELETE HISTORY and the
+		 * like have removed values.
+		 */
+		PreCommit_HistoryChanges();
 
 		/*
 		 * Close open portals (converting holdable ones into static portals).
@@ -2829,6 +2843,7 @@ PrepareTransaction(void)
 	AtEOXact_Files(true);
 	AtEOXact_ComboCid();
 	AtEOXact_SystemTime();
+	AtEOXact_HistoryChanges();
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	/* don't call AtEOXact_PgStat here; we fixed pgstat state above */
@@ -3061,6 +3076,7 @@ AbortTransaction(void)
 		AtEOXact_Files(false);
 		AtEOXact_ComboCid();
 		AtEOXact_SystemTime();
+		AtEOXact_HistoryChanges();
 		AtEOXact_HashTables(false);
 		AtEOXact_RI(false);
 		AtEOXact_PgStat(false, is_parallel_worker);

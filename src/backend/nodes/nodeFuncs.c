@@ -4344,6 +4344,26 @@ raw_expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_HistoryStmt:
+			{
+				HistoryStmt *stmt = (HistoryStmt *) node;
+
+				if (WALK(stmt->relation))
+					return true;
+				if (WALK(stmt->columns))
+					return true;
+				if (WALK(stmt->before))
+					return true;
+				if (WALK(stmt->usingClause))
+					return true;
+				if (WALK(stmt->whereClause))
+					return true;
+				if (WALK(stmt->returningClause))
+					return true;
+				if (WALK(stmt->withClause))
+					return true;
+			}
+			break;
 		case T_DeleteStmt:
 			{
 				DeleteStmt *stmt = (DeleteStmt *) node;

@@ -2374,6 +2374,27 @@ AlterObjectTypeCommandTag(ObjectType objtype)
 }
 
 /*
+ * HistoryCommandTag
+ *		CommandTag for a command that changes the history of a table
+ */
+CommandTag
+HistoryCommandTag(HistoryCommand command)
+{
+	switch (command)
+	{
+		case HISTORY_CMD_NONE:
+			break;
+		case HISTORY_CMD_DELETE:
+			return CMDTAG_DELETE_HISTORY;
+		case HISTORY_CMD_REDACT:
+			return CMDTAG_REDACT_HISTORY;
+		case HISTORY_CMD_ERASE:
+			return CMDTAG_ERASE;
+	}
+	return CMDTAG_UNKNOWN;
+}
+
+/*
  * CreateCommandTag
  *		utility to get a CommandTag for the command operation,
  *		given either a raw (un-analyzed) parsetree, an analyzed Query,
@@ -2401,6 +2422,10 @@ CreateCommandTag(Node *parsetree)
 
 		case T_DeleteStmt:
 			tag = CMDTAG_DELETE;
+			break;
+
+		case T_HistoryStmt:
+			tag = HistoryCommandTag(((HistoryStmt *) parsetree)->command);
 			break;
 
 		case T_UpdateStmt:
@@ -3170,13 +3195,17 @@ CreateCommandTag(Node *parsetree)
 							tag = CMDTAG_SELECT;
 						break;
 					case CMD_UPDATE:
-						tag = CMDTAG_UPDATE;
+						tag = stmt->historyChange ?
+							HistoryCommandTag(stmt->historyChange->command) :
+							CMDTAG_UPDATE;
 						break;
 					case CMD_INSERT:
 						tag = CMDTAG_INSERT;
 						break;
 					case CMD_DELETE:
-						tag = CMDTAG_DELETE;
+						tag = stmt->historyChange ?
+							HistoryCommandTag(stmt->historyChange->command) :
+							CMDTAG_DELETE;
 						break;
 					case CMD_MERGE:
 						tag = CMDTAG_MERGE;
@@ -3233,13 +3262,17 @@ CreateCommandTag(Node *parsetree)
 							tag = CMDTAG_SELECT;
 						break;
 					case CMD_UPDATE:
-						tag = CMDTAG_UPDATE;
+						tag = stmt->historyChange ?
+							HistoryCommandTag(stmt->historyChange->command) :
+							CMDTAG_UPDATE;
 						break;
 					case CMD_INSERT:
 						tag = CMDTAG_INSERT;
 						break;
 					case CMD_DELETE:
-						tag = CMDTAG_DELETE;
+						tag = stmt->historyChange ?
+							HistoryCommandTag(stmt->historyChange->command) :
+							CMDTAG_DELETE;
 						break;
 					case CMD_MERGE:
 						tag = CMDTAG_MERGE;
@@ -3293,6 +3326,7 @@ GetCommandLogLevel(Node *parsetree)
 		case T_DeleteStmt:
 		case T_UpdateStmt:
 		case T_MergeStmt:
+		case T_HistoryStmt:
 			lev = LOGSTMT_MOD;
 			break;
 

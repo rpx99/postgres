@@ -24,6 +24,32 @@
 #include "nodes/pg_list.h"
 
 
+/*
+ * HistoryCommand - commands that change the history of a system-versioned
+ * table, which only the system does otherwise
+ */
+typedef enum HistoryCommand
+{
+	HISTORY_CMD_NONE = 0,
+	HISTORY_CMD_DELETE,			/* DELETE HISTORY */
+	HISTORY_CMD_REDACT,			/* REDACT HISTORY */
+	HISTORY_CMD_ERASE,			/* ERASE */
+} HistoryCommand;
+
+/*
+ * HistoryChange - what DELETE HISTORY, REDACT HISTORY and ERASE need besides
+ * the query on the history table
+ */
+typedef struct HistoryChange
+{
+	NodeTag		type;
+	HistoryCommand command;
+	/* the system-versioned table */
+	Oid			relid pg_node_attr(query_jumble_ignore);
+	/* WITH REASON, or NULL */
+	char	   *reason pg_node_attr(query_jumble_ignore);
+} HistoryChange;
+
 typedef enum OverridingKind
 {
 	OVERRIDING_NOT_SET = 0,

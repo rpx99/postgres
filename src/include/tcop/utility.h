@@ -97,6 +97,8 @@ extern TupleDesc UtilityTupleDescriptor(Node *parsetree);
 
 extern Query *UtilityContainsQuery(Node *parsetree);
 
+extern CommandTag HistoryCommandTag(HistoryCommand command);
+
 extern CommandTag CreateCommandTag(Node *parsetree);
 
 static inline const char *

@@ -830,6 +830,8 @@ FDWCollateState
 FD_SET
 FILE
 FILETIME
+Form_pg_history_erasure
+FormData_pg_history_erasure
 FPI
 FSMAddress
 FSMPage
@@ -1201,6 +1203,11 @@ HASH_SEQ_STATUS
 HE
 HEntry
 HIST_ENTRY
+HistoryChange
+HistoryChangeCounts
+HistoryCommand
+HistoryRowTimes
+HistoryStmt
 HKEY
 HLOCAL
 HMAC_CTX

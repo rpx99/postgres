@@ -155,6 +155,9 @@ typedef struct Query
 	/* FOR PORTION OF clause for UPDATE/DELETE */
 	ForPortionOfExpr *forPortionOf;
 
+	/* is this a DELETE HISTORY, REDACT HISTORY or ERASE? */
+	HistoryChange *historyChange;
+
 	/* has aggregates in tlist or havingQual */
 	bool		hasAggs pg_node_attr(query_jumble_ignore);
 	/* has window functions in tlist */
@@ -2251,6 +2254,26 @@ typedef struct DeleteStmt
 	WithClause *withClause;		/* WITH clause */
 	ForPortionOfClause *forPortionOf;	/* FOR PORTION OF clause */
 } DeleteStmt;
+
+/* ----------------------
+ *		DELETE HISTORY, REDACT HISTORY and ERASE
+ * ----------------------
+ */
+typedef struct HistoryStmt
+{
+	NodeTag		type;
+	HistoryCommand command;
+	RangeVar   *relation;		/* system-versioned table */
+	List	   *columns;		/* columns to redact (list of ResTarget) */
+	char	   *beforePeriod;	/* period of BEFORE clause, or NULL */
+	Node	   *before;			/* time of BEFORE clause */
+	List	   *usingClause;	/* optional using clause for more tables */
+	Node	   *whereClause;	/* qualifications */
+	char	   *reason;			/* WITH REASON, or NULL */
+	ReturningClause *returningClause;	/* RETURNING clause */
+	WithClause *withClause;		/* WITH clause */
+	ParseLoc	location;		/* location of BEFORE clause, or -1 */
+} HistoryStmt;
 
 /* ----------------------
  *		Update Statement

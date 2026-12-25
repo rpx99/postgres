@@ -1009,12 +1009,13 @@ transformRangeTableSample(ParseState *pstate, RangeTableSample *rts)
 }
 
 /*
- * transformPeriodBound
+ * transformPeriodTime
  *
- * Transform one time of a period clause.
+ * Transform one time of a clause about the period of that name.
  */
-static Node *
-transformPeriodBound(ParseState *pstate, PeriodSelection *ps, Node *bound)
+Node *
+transformPeriodTime(ParseState *pstate, const char *name, Oid timetype,
+					Node *bound)
 {
 	Node	   *result;
 	Oid			type;
@@ -1032,15 +1033,15 @@ transformPeriodBound(ParseState *pstate, PeriodSelection *ps, Node *bound)
 	 * work, so implicit casts are good enough.
 	 */
 	result = coerce_to_target_type(pstate, result, type,
-								   ps->boundtype, -1,
+								   timetype, -1,
 								   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
 								   -1);
 	if (result == NULL)
 		ereport(ERROR,
 				(errcode(ERRCODE_DATATYPE_MISMATCH),
 				 errmsg("period \"%s\" needs a time of type %s, not %s",
-						ps->name,
-						format_type_be(ps->boundtype),
+						name,
+						format_type_be(timetype),
 						format_type_be(type)),
 				 parser_errposition(pstate, location)));
 
@@ -1136,8 +1137,10 @@ transformRangeForPeriod(ParseState *pstate, RangeForPeriod *rfp,
 						 parser_errposition(pstate, ps->location)));
 		}
 
-		ps->start = transformPeriodBound(pstate, ps, clause->start);
-		ps->end = transformPeriodBound(pstate, ps, clause->end);
+		ps->start = transformPeriodTime(pstate, ps->name, ps->boundtype,
+										clause->start);
+		ps->end = transformPeriodTime(pstate, ps->name, ps->boundtype,
+									  clause->end);
 
 		result = lappend(result, ps);
 	}

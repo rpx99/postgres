@@ -641,6 +641,8 @@
 #log_disconnections = off
 #log_duration = off # log statement duration
 #log_error_verbosity = default          # terse, default, or verbose messages
+#log_history_changes = on               # log DELETE HISTORY, REDACT HISTORY, ERASE
+                                        # and changes of history privileges
 #log_hostname = off
 #log_line_prefix = '%m [%p] '           # special values:
                                         #   %a = application name

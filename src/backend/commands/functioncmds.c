@@ -965,11 +965,11 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 				pstate->p_sourcetext = queryString;
 				sql_fn_parser_setup(pstate, pinfo);
 				q = transformStmt(pstate, stmt);
-				if (q->commandType == CMD_UTILITY)
+				if (q->commandType == CMD_UTILITY || q->historyChange != NULL)
 					ereport(ERROR,
 							errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 							errmsg("%s is not yet supported in unquoted SQL function body",
-								   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+								   GetCommandTagName(CreateCommandTag((Node *) q))));
 				transformed_stmts = lappend(transformed_stmts, q);
 				free_parsestate(pstate);
 			}
@@ -984,11 +984,11 @@ interpret_AS_clause(Oid languageOid, const char *languageName,
 			pstate->p_sourcetext = queryString;
 			sql_fn_parser_setup(pstate, pinfo);
 			q = transformStmt(pstate, sql_body_in);
-			if (q->commandType == CMD_UTILITY)
+			if (q->commandType == CMD_UTILITY || q->historyChange != NULL)
 				ereport(ERROR,
 						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						errmsg("%s is not yet supported in unquoted SQL function body",
-							   GetCommandTagName(CreateCommandTag(q->utilityStmt))));
+							   GetCommandTagName(CreateCommandTag((Node *) q))));
 			free_parsestate(pstate);
 
 			*sql_body_out = (Node *) q;

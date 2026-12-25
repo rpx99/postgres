@@ -1748,6 +1748,12 @@
   boot_val => '"postgresql-%Y-%m-%d_%H%M%S.log"',
 },
 
+{ name => 'log_history_changes', type => 'bool', context => 'PGC_SUSET', group => 'LOGGING_WHAT',
+  short_desc => 'Logs commands that delete or redact the history of a system-versioned table, and changes of the privileges for that.',
+  variable => 'log_history_changes',
+  boot_val => 'true',
+},
+
 { name => 'log_hostname', type => 'bool', context => 'PGC_SIGHUP', group => 'LOGGING_WHAT',
   short_desc => 'Logs the host name in the connection logs.',
   long_desc => 'By default, connection logs only show the IP address of the connecting host. If you want them to show the host name you can turn this on, but depending on your host name resolution setup it might impose a non-negligible performance penalty.',
