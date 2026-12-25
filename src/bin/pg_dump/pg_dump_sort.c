@@ -90,6 +90,8 @@ enum dbObjectTypePriorities
 	PRIO_RULE,
 	PRIO_TRIGGER,
 	PRIO_FK_CONSTRAINT,
+	PRIO_SYSTEM_VERSIONING,
+	PRIO_HISTORY_ERASURES,
 	PRIO_POLICY,
 	PRIO_PUBLICATION,
 	PRIO_PUBLICATION_REL,
@@ -152,6 +154,8 @@ static const int dbObjectTypePriority[] =
 	[DO_REL_STATS] = PRIO_STATISTICS_DATA_DATA,
 	[DO_SUBSCRIPTION] = PRIO_SUBSCRIPTION,
 	[DO_SUBSCRIPTION_REL] = PRIO_SUBSCRIPTION_REL,
+	[DO_SYSTEM_VERSIONING] = PRIO_SYSTEM_VERSIONING,
+	[DO_HISTORY_ERASURES] = PRIO_HISTORY_ERASURES,
 };
 
 StaticAssertDecl(lengthof(dbObjectTypePriority) == NUM_DUMPABLE_OBJECT_TYPES,
@@ -1753,6 +1757,16 @@ describeDumpableObject(DumpableObject *obj, char *buf, int bufsize)
 		case DO_LARGE_OBJECT_DATA:
 			snprintf(buf, bufsize,
 					 "LARGE OBJECT DATA  (ID %d)",
+					 obj->dumpId);
+			return;
+		case DO_SYSTEM_VERSIONING:
+			snprintf(buf, bufsize,
+					 "SYSTEM VERSIONING %s  (ID %d)",
+					 obj->name, obj->dumpId);
+			return;
+		case DO_HISTORY_ERASURES:
+			snprintf(buf, bufsize,
+					 "HISTORY ERASURES  (ID %d)",
 					 obj->dumpId);
 			return;
 		case DO_POLICY:

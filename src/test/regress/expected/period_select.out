@@ -1133,7 +1133,7 @@ ERROR:  cannot drop column valid_time of table ps_v because other objects depend
 DETAIL:  view ps_def depends on period valid_time on table ps_v
 HINT:  Use DROP ... CASCADE to drop the dependent objects too.
 DROP VIEW ps_def;
--- pg_dump can't handle system versioning yet, but it should see the rest
+-- keep a view for testing pg_dump
 DROP TABLE ps_t, ps_b, ps_v2 CASCADE;
 NOTICE:  drop cascades to 7 other objects
 DETAIL:  drop cascades to view ps_types

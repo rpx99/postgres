@@ -86,9 +86,11 @@ typedef enum
 	DO_REL_STATS,
 	DO_SUBSCRIPTION,
 	DO_SUBSCRIPTION_REL,		/* see note for SubRelInfo */
+	DO_SYSTEM_VERSIONING,
+	DO_HISTORY_ERASURES,
 } DumpableObjectType;
 
-#define NUM_DUMPABLE_OBJECT_TYPES (DO_SUBSCRIPTION_REL + 1)
+#define NUM_DUMPABLE_OBJECT_TYPES (DO_HISTORY_ERASURES + 1)
 
 /*
  * DumpComponents is a bitmask of the potentially dumpable components of
@@ -342,6 +344,8 @@ typedef struct _tableInfo
 	bool		dummy_view;		/* view's real definition must be postponed */
 	bool		postponed_def;	/* matview must be postponed into post-data */
 	bool		ispartition;	/* is table a partition? */
+	char		relversioning;	/* is it system-versioned or a history? */
+	Oid			versionedtab;	/* for a history table, OID of the table */
 	bool		unsafe_partitions;	/* is it an unsafe partitioned table? */
 
 	int			numParents;		/* number of (immediate) parent tables */
@@ -383,6 +387,9 @@ typedef struct _tableInfo
 	struct _attrDefInfo **attrdefs; /* DEFAULT expressions */
 	struct _constraintInfo *checkexprs; /* CHECK constraints */
 	struct _periodInfo *period; /* application-time period, or NULL */
+	struct _periodInfo *sysperiod;	/* system-time period, or NULL */
+	struct _versioningInfo *versioning; /* set for a table to be dumped with
+										 * system versioning, and its history */
 	struct _relStatsInfo *stats;	/* only set for matviews */
 	bool		needs_override; /* has GENERATED ALWAYS AS IDENTITY */
 	char	   *amname;			/* relation access method */
@@ -420,6 +427,20 @@ typedef struct _periodInfo
 	struct _constraintInfo *percheckinfo;	/* set if to be dumped separately */
 	bool		perinvalid;		/* are there constraints that are NOT VALID? */
 } PeriodInfo;
+
+/*
+ * System versioning connects a table with its history table.  Both are dumped
+ * and loaded like ordinary tables, and then this restores the connection.
+ */
+typedef struct _versioningInfo
+{
+	DumpableObject dobj;		/* note: dobj.name is name of the table */
+	TableInfo  *svtable;		/* the table */
+	TableInfo  *svhistory;		/* its history table */
+	char		svconflict;		/* what to do about time conflicts */
+	bool		svvalid;		/* do the old versions satisfy the keys? */
+	char	   *svsince;		/* start of the complete history */
+} VersioningInfo;
 
 typedef struct _attrDefInfo
 {
@@ -705,6 +726,7 @@ typedef struct _PublicationInfo
 	bool		pubtruncate;
 	bool		pubviaroot;
 	PublishGencolsType pubgencols_type;
+	bool		pubhistory;
 	SimplePtrList except_tables;
 } PublicationInfo;
 
@@ -857,6 +879,7 @@ extern void processExtensionTables(Archive *fout, ExtensionInfo extinfo[],
 								   int numExtensions);
 extern void getEventTriggers(Archive *fout);
 extern void getPolicies(Archive *fout, TableInfo tblinfo[], int numTables);
+extern void getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables);
 extern void getPublications(Archive *fout);
 extern void getPublicationNamespaces(Archive *fout);
 extern void getPublicationTables(Archive *fout, TableInfo tblinfo[],

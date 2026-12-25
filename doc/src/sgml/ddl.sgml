@@ -2483,6 +2483,31 @@ SELECT * FROM pg_check_versioning('prices');
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-backup">
+    <title>Backup, Upgrade and Replication</title>
+
+    <para>
+     <xref linkend="app-pgdump"/> saves the history together with the table, and
+     restores both with the original system times.  So queries for a time in the
+     past have the same result in the restored database.  With
+     <option>--no-history</option>, the history is left out.  If you dump only a
+     partition, its old versions are missing, because the history belongs to the
+     partitioned table.
+    </para>
+
+    <para>
+     System time must not be in the future.  If the clock of the server where a
+     dump is restored is behind the one where it was made, restoring very
+     recent rows can fail.
+    </para>
+
+    <para>
+     <xref linkend="pgupgrade"/> takes over both tables without copying the
+     rows one by one.  Logical replication includes the history, see <xref
+     linkend="logical-replication-history"/>.
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-privileges">
     <title>Privileges for Old Versions</title>
 
@@ -2675,9 +2700,8 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
 
      <listitem>
       <para>
-       <xref linkend="app-pgdump"/> and <xref linkend="pgupgrade"/> can't
-       transfer tables with a system-time period, nor history tables.  They
-       fail if there is one, unless it is excluded.
+       <xref linkend="app-pgrestore"/> with <option>--table</option> restores
+       neither the history of the table nor system versioning.
       </para>
      </listitem>
 

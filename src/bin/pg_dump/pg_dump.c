@@ -56,6 +56,7 @@
 #include "catalog/pg_publication_d.h"
 #include "catalog/pg_shdepend_d.h"
 #include "catalog/pg_subscription_d.h"
+#include "catalog/pg_system_versioning_d.h"
 #include "catalog/pg_type_d.h"
 #include "common/connect.h"
 #include "common/int.h"
@@ -354,14 +355,17 @@ static void getDomainConstraints(Archive *fout, TypeInfo *tyinfo);
 static void getTableData(DumpOptions *dopt, TableInfo *tblinfo, int numTables, char relkind);
 static void makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo);
 static void buildMatViewRefreshDependencies(Archive *fout);
+static void addVersioningDependencies(void);
 static void getTableDataFKConstraints(void);
 static bool serverHasColumn(Archive *fout, const char *catalog,
 							const char *column);
-static void checkSystemVersioning(Archive *fout, TableInfo *tblinfo,
-								  int numTables);
 static void getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 					   const char *tbloids);
 static void appendPeriodDefinition(PQExpBuffer buf, const TableInfo *tbinfo);
+static void selectHistoryTables(DumpOptions *dopt, TableInfo *tblinfo,
+								int numTables);
+static void dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo);
+static void dumpHistoryErasures(Archive *fout, const DumpableObject *dobj);
 static bool columnCreatedInvisible(const DumpOptions *dopt,
 								   const TableInfo *tbinfo, int colno);
 static void determineNotNullFlags(Archive *fout, PGresult *res, int r,
@@ -528,6 +532,7 @@ main(int argc, char **argv)
 		{"use-set-session-authorization", no_argument, &dopt.use_setsessauth, 1},
 		{"no-comments", no_argument, &dopt.no_comments, 1},
 		{"no-data", no_argument, NULL, 19},
+		{"no-history", no_argument, &dopt.no_history, 1},
 		{"no-policies", no_argument, &dopt.no_policies, 1},
 		{"no-publications", no_argument, &dopt.no_publications, 1},
 		{"no-schema", no_argument, NULL, 20},
@@ -1167,6 +1172,7 @@ main(int argc, char **argv)
 	 * Collect dependency data to assist in ordering the objects.
 	 */
 	getDependencies(fout);
+	addVersioningDependencies();
 
 	/*
 	 * Collect ACLs, comments, and security labels, if wanted.
@@ -1367,6 +1373,8 @@ help(const char *progname)
 	printf(_("  --load-via-partition-root    load partitions via the root table\n"));
 	printf(_("  --no-comments                do not dump comment commands\n"));
 	printf(_("  --no-data                    do not dump data\n"));
+	printf(_("  --no-history                 do not dump old versions of rows of system-versioned\n"
+			 "                               tables\n"));
 	printf(_("  --no-policies                do not dump row security policies\n"));
 	printf(_("  --no-publications            do not dump publications\n"));
 	printf(_("  --no-schema                  do not dump schema\n"));
@@ -2600,15 +2608,18 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 	{
 		if (tbinfo->attisdropped[i])
 			continue;
-		if (tbinfo->attgenerated[i] && column_inserts)
+		attgenerated[nfields] = tbinfo->attgenerated[i];
+		/* We want to keep the start of system time */
+		if (attgenerated[nfields] == ATTRIBUTE_GENERATED_ROW_START)
+			attgenerated[nfields] = '\0';
+		if (attgenerated[nfields] && column_inserts)
 			continue;
 		if (nfields > 0)
 			appendPQExpBufferStr(q, ", ");
-		if (tbinfo->attgenerated[i])
+		if (attgenerated[nfields])
 			appendPQExpBufferStr(q, "NULL");
 		else
 			appendPQExpBufferStr(q, fmtId(tbinfo->attnames[i]));
-		attgenerated[nfields] = tbinfo->attgenerated[i];
 		nfields++;
 	}
 	/* Servers before 9.4 will complain about zero-column SELECT */
@@ -3092,6 +3103,24 @@ makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo)
 	if (simple_oid_list_member(&tabledata_exclude_oids,
 							   tbinfo->dobj.catId.oid))
 		return;
+
+	if (tbinfo->relversioning == RELVERSIONING_HISTORY)
+	{
+		/* Nor that of the table */
+		if (simple_oid_list_member(&tabledata_exclude_oids,
+								   tbinfo->versionedtab))
+			return;
+
+		/* COPY is the only way to add rows to it once it is connected */
+		if (!dopt->dumpSchema && dopt->dump_inserts)
+		{
+			pg_log_error("cannot dump the history of table \"%s\" as INSERT commands without the schema",
+						 findTableByOid(tbinfo->versionedtab)->dobj.name);
+			pg_log_error_hint("Use the option %s to leave out old versions of rows, or dump them as COPY commands.",
+							  "--no-history");
+			exit_nicely(1);
+		}
+	}
 
 	/* OK, let's dump it */
 	tdinfo = pg_malloc_object(TableDataInfo);
@@ -4566,6 +4595,7 @@ getPublications(Archive *fout)
 	int			i_pubtruncate;
 	int			i_pubviaroot;
 	int			i_pubgencols;
+	int			i_pubhistory;
 	int			i,
 				ntups;
 
@@ -4595,9 +4625,14 @@ getPublications(Archive *fout)
 		appendPQExpBuffer(query, "'%c' AS pubgencols, ", PUBLISH_GENCOLS_NONE);
 
 	if (fout->remoteVersion >= 190000)
-		appendPQExpBufferStr(query, "p.puballsequences ");
+		appendPQExpBufferStr(query, "p.puballsequences, ");
 	else
-		appendPQExpBufferStr(query, "false AS puballsequences ");
+		appendPQExpBufferStr(query, "false AS puballsequences, ");
+
+	if (serverHasColumn(fout, "pg_publication", "pubhistory"))
+		appendPQExpBufferStr(query, "p.pubhistory ");
+	else
+		appendPQExpBufferStr(query, "true AS pubhistory ");
 
 	appendPQExpBufferStr(query, "FROM pg_publication p");
 
@@ -4620,6 +4655,7 @@ getPublications(Archive *fout)
 	i_pubtruncate = PQfnumber(res, "pubtruncate");
 	i_pubviaroot = PQfnumber(res, "pubviaroot");
 	i_pubgencols = PQfnumber(res, "pubgencols");
+	i_pubhistory = PQfnumber(res, "pubhistory");
 
 	pubinfo = pg_malloc_array(PublicationInfo, ntups);
 
@@ -4648,6 +4684,8 @@ getPublications(Archive *fout)
 			(strcmp(PQgetvalue(res, i, i_pubviaroot), "t") == 0);
 		pubinfo[i].pubgencols_type =
 			*(PQgetvalue(res, i, i_pubgencols));
+		pubinfo[i].pubhistory =
+			(strcmp(PQgetvalue(res, i, i_pubhistory), "t") == 0);
 		pubinfo[i].except_tables = (SimplePtrList)
 		{
 			NULL, NULL
@@ -4804,6 +4842,9 @@ dumpPublication(Archive *fout, const PublicationInfo *pubinfo)
 
 	if (pubinfo->pubgencols_type == PUBLISH_GENCOLS_STORED)
 		appendPQExpBufferStr(query, ", publish_generated_columns = stored");
+
+	if (!pubinfo->pubhistory)
+		appendPQExpBufferStr(query, ", publish_history = false");
 
 	appendPQExpBufferStr(query, ");\n");
 
@@ -7382,6 +7423,10 @@ getTables(Archive *fout, int *numTables)
 	int			i_relacl;
 	int			i_acldefault;
 	int			i_ispartition;
+	int			i_relversioning;
+	int			i_svrelid;
+	bool		has_versioning = serverHasColumn(fout, "pg_class",
+												 "relversioning");
 
 	/*
 	 * Find all the tables and table-like objects.
@@ -7466,6 +7511,13 @@ getTables(Archive *fout, int *numTables)
 		appendPQExpBufferStr(query,
 							 "0 AS relminmxid, 0 AS tminmxid, ");
 
+	if (has_versioning)
+		appendPQExpBufferStr(query,
+							 "c.relversioning, sv.svrelid, ");
+	else
+		appendPQExpBufferStr(query,
+							 "'n' AS relversioning, NULL AS svrelid, ");
+
 	if (fout->remoteVersion >= 90300)
 		appendPQExpBufferStr(query,
 							 "array_remove(array_remove(c.reloptions,'check_option=local'),'check_option=cascaded') AS reloptions, "
@@ -7517,6 +7569,10 @@ getTables(Archive *fout, int *numTables)
 	if (fout->remoteVersion >= 90600)
 		appendPQExpBufferStr(query,
 							 "LEFT JOIN pg_am am ON (c.relam = am.oid)\n");
+
+	if (has_versioning)
+		appendPQExpBufferStr(query,
+							 "LEFT JOIN pg_system_versioning sv ON (c.oid = sv.svhistrelid)\n");
 
 	/*
 	 * We purposefully ignore toast OIDs for partitioned tables; the reason is
@@ -7606,6 +7662,8 @@ getTables(Archive *fout, int *numTables)
 	i_relacl = PQfnumber(res, "relacl");
 	i_acldefault = PQfnumber(res, "acldefault");
 	i_ispartition = PQfnumber(res, "ispartition");
+	i_relversioning = PQfnumber(res, "relversioning");
+	i_svrelid = PQfnumber(res, "svrelid");
 
 	if (dopt->lockWaitTimeout)
 	{
@@ -7626,9 +7684,6 @@ getTables(Archive *fout, int *numTables)
 
 	for (i = 0; i < ntups; i++)
 	{
-		int32		relallvisible = atoi(PQgetvalue(res, i, i_relallvisible));
-		int32		relallfrozen = atoi(PQgetvalue(res, i, i_relallfrozen));
-
 		tblinfo[i].dobj.objType = DO_TABLE;
 		tblinfo[i].dobj.catId.tableoid = atooid(PQgetvalue(res, i, i_reltableoid));
 		tblinfo[i].dobj.catId.oid = atooid(PQgetvalue(res, i, i_reloid));
@@ -7688,6 +7743,9 @@ getTables(Archive *fout, int *numTables)
 			tblinfo[i].amname = pg_strdup(PQgetvalue(res, i, i_amname));
 		tblinfo[i].is_identity_sequence = (strcmp(PQgetvalue(res, i, i_is_identity_sequence), "t") == 0);
 		tblinfo[i].ispartition = (strcmp(PQgetvalue(res, i, i_ispartition), "t") == 0);
+		tblinfo[i].relversioning = *(PQgetvalue(res, i, i_relversioning));
+		tblinfo[i].versionedtab = PQgetisnull(res, i, i_svrelid) ? InvalidOid :
+			atooid(PQgetvalue(res, i, i_svrelid));
 
 		/* other fields were zeroed above */
 
@@ -7698,6 +7756,16 @@ getTables(Archive *fout, int *numTables)
 			tblinfo[i].dobj.dump = DUMP_COMPONENT_NONE;
 		else
 			selectDumpableTable(&tblinfo[i], fout);
+	}
+
+	/* A history table goes together with its table */
+	if (has_versioning)
+		selectHistoryTables(dopt, tblinfo, ntups);
+
+	for (i = 0; i < ntups; i++)
+	{
+		int32		relallvisible = atoi(PQgetvalue(res, i, i_relallvisible));
+		int32		relallfrozen = atoi(PQgetvalue(res, i, i_relallfrozen));
 
 		/*
 		 * Now, consider the table "interesting" if we need to dump its
@@ -7721,8 +7789,9 @@ getTables(Archive *fout, int *numTables)
 		/* Tables have data */
 		tblinfo[i].dobj.components |= DUMP_COMPONENT_DATA;
 
-		/* Mark whether table has an ACL */
-		if (!PQgetisnull(res, i, i_relacl))
+		/* Mark whether table has an ACL; that of a history table is unused */
+		if (!PQgetisnull(res, i, i_relacl) &&
+			tblinfo[i].relversioning != RELVERSIONING_HISTORY)
 			tblinfo[i].dobj.components |= DUMP_COMPONENT_ACL;
 		tblinfo[i].hascolumnACLs = false;	/* may get set later */
 
@@ -7798,11 +7867,71 @@ getTables(Archive *fout, int *numTables)
 
 	PQclear(res);
 
-	checkSystemVersioning(fout, tblinfo, ntups);
-
 	destroyPQExpBuffer(query);
 
 	return tblinfo;
+}
+
+/*
+ * selectHistoryTables
+ *	  let the choice of tables apply to their history tables
+ *
+ * The history is dumped along with its table, unless the user has explicitly
+ * excluded it.  Without its table, it's only dumped if the user has named it.
+ * Then it becomes an ordinary table.
+ */
+static void
+selectHistoryTables(DumpOptions *dopt, TableInfo *tblinfo, int numTables)
+{
+	for (int i = 0; i < numTables; i++)
+	{
+		TableInfo  *history = &tblinfo[i];
+		TableInfo  *table = NULL;
+		int			low = 0;
+		int			high = numTables - 1;
+
+		if (history->relversioning != RELVERSIONING_HISTORY)
+			continue;
+
+		/* We rely on tblinfo[] being in OID order */
+		while (low <= high)
+		{
+			int			mid = low + (high - low) / 2;
+
+			if (tblinfo[mid].dobj.catId.oid == history->versionedtab)
+			{
+				table = &tblinfo[mid];
+				break;
+			}
+			else if (tblinfo[mid].dobj.catId.oid < history->versionedtab)
+				low = mid + 1;
+			else
+				high = mid - 1;
+		}
+		if (table == NULL)
+			pg_fatal("table with OID %u for history table \"%s\" not found",
+					 history->versionedtab, history->dobj.name);
+
+		if (table->dobj.dump != DUMP_COMPONENT_NONE)
+		{
+			if (dopt->no_history ||
+				simple_oid_list_member(&table_exclude_oids,
+									   history->dobj.catId.oid))
+				history->dobj.dump = DUMP_COMPONENT_NONE;
+			else
+				history->dobj.dump = table->dobj.dump;
+		}
+		else if (history->dobj.dump != DUMP_COMPONENT_NONE &&
+				 !simple_oid_list_member(&table_include_oids,
+										 history->dobj.catId.oid))
+		{
+			if (!simple_oid_list_member(&table_exclude_oids,
+										table->dobj.catId.oid))
+				pg_log_warning("history table \"%s\" is not dumped, because its table \"%s\" isn't",
+							   history->dobj.name, table->dobj.name);
+			history->dobj.dump = DUMP_COMPONENT_NONE;
+		}
+	}
 }
 
 /*
@@ -9442,53 +9571,356 @@ getTransforms(Archive *fout)
 }
 
 /*
- * checkSystemVersioning
- *	  fail if a table to be dumped has system versioning
- *
- * There is no way yet to restore the times of the rows, and the history.  It
- * would be dangerous to leave them out silently.
+ * getSystemVersioning
+ *	  get information about the connection of tables with their history
  */
-static void
-checkSystemVersioning(Archive *fout, TableInfo *tblinfo, int numTables)
+void
+getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables)
 {
+	DumpOptions *dopt = fout->dopt;
 	PGresult   *res;
 
 	if (!serverHasColumn(fout, "pg_class", "relversioning"))
 		return;
 
-	res = ExecuteSqlQuery(fout,
-						  "SELECT oid FROM pg_catalog.pg_class "
-						  "WHERE relversioning <> 'n'\n"
-						  "UNION SELECT perrelid FROM pg_catalog.pg_period "
-						  "WHERE pertype = 's'\n"
-						  "ORDER BY 1",
-						  PGRES_TUPLES_OK);
+	/* The history of a partition is that of the partitioned table */
+	for (int i = 0; i < numTables && dopt->dumpData; i++)
+	{
+		const TableInfo *root = &tblinfo[i];
 
+		if (root->relversioning != RELVERSIONING_CURRENT ||
+			!root->ispartition || dopt->no_history ||
+			!(root->dobj.dump & DUMP_COMPONENT_DATA))
+			continue;
+		while (root->ispartition && root->numParents > 0)
+			root = root->parents[0];
+		if (root->dobj.dump == DUMP_COMPONENT_NONE)
+			pg_log_warning("old versions of rows of partition \"%s\" are not dumped, because its partitioned table \"%s\" isn't",
+						   tblinfo[i].dobj.name, root->dobj.name);
+	}
+
+	if (!dopt->dumpSchema)
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  serverHasColumn(fout, "pg_system_versioning", "svvalid") ?
+						  "SELECT tableoid, svrelid, svhistrelid, svconflict, "
+						  "svvalid, svsince\n"
+						  "FROM pg_catalog.pg_system_versioning ORDER BY svrelid" :
+						  "SELECT tableoid, svrelid, svhistrelid, svconflict, "
+						  "false AS svvalid, svsince\n"
+						  "FROM pg_catalog.pg_system_versioning "
+						  "ORDER BY svrelid",
+						  PGRES_TUPLES_OK);
 	for (int i = 0; i < PQntuples(res); i++)
 	{
-		Oid			relid = atooid(PQgetvalue(res, i, 0));
+		TableInfo  *table = findTableByOid(atooid(PQgetvalue(res, i, 1)));
+		TableInfo  *history = findTableByOid(atooid(PQgetvalue(res, i, 2)));
+		VersioningInfo *svinfo;
 
-		for (int j = 0; j < numTables; j++)
+		if (table == NULL || history == NULL)
+			pg_fatal("table with system versioning, OID %s, not found",
+					 PQgetvalue(res, i, 1));
+		if (!(table->dobj.dump & DUMP_COMPONENT_DEFINITION))
+			continue;
+
+		svinfo = pg_malloc0_object(VersioningInfo);
+		svinfo->dobj.objType = DO_SYSTEM_VERSIONING;
+		svinfo->dobj.catId.tableoid = atooid(PQgetvalue(res, i, 0));
+		svinfo->dobj.catId.oid = table->dobj.catId.oid;
+		AssignDumpId(&svinfo->dobj);
+		svinfo->dobj.name = table->dobj.name;
+		svinfo->dobj.namespace = table->dobj.namespace;
+		svinfo->dobj.dump = table->dobj.dump;
+		svinfo->svtable = table;
+		svinfo->svhistory = history;
+		svinfo->svconflict = PQgetvalue(res, i, 3)[0];
+		svinfo->svvalid = (PQgetvalue(res, i, 4)[0] == 't');
+		svinfo->svsince = pg_strdup(PQgetvalue(res, i, 5));
+		table->versioning = svinfo;
+		history->versioning = svinfo;
+	}
+	PQclear(res);
+
+	/* Records about tables that don't exist or have no history anymore */
+	if (dopt->include_everything && !dopt->no_history &&
+		(dopt->dumpData || dopt->binary_upgrade))
+	{
+		DumpableObject *dobj = pg_malloc0_object(DumpableObject);
+
+		dobj->objType = DO_HISTORY_ERASURES;
+		AssignDumpId(dobj);
+		dobj->name = pg_strdup("HISTORY ERASURES");
+		dobj->dump = DUMP_COMPONENT_DEFINITION;
+	}
+}
+
+/*
+ * addVersioningDependencies
+ *	  make sure that tables are complete before they get system versioning
+ *
+ * From then on, neither the history table nor the indexes and foreign keys
+ * that need an index of it can be restored in the usual way.
+ */
+static void
+addVersioningDependencies(void)
+{
+	DumpableObject **dobjs;
+	int			numObjs;
+	bool		found = false;
+
+	getDumpableObjects(&dobjs, &numObjs);
+
+	for (int i = 0; i < numObjs; i++)
+	{
+		DumpableObject *dobj = dobjs[i];
+		TableInfo  *tables[2] = {NULL, NULL};
+
+		switch (dobj->objType)
 		{
-			if (tblinfo[j].dobj.catId.oid != relid || !tblinfo[j].dobj.dump)
-				continue;
+			case DO_TABLE:
+				tables[0] = (TableInfo *) dobj;
+				break;
+			case DO_TABLE_DATA:
+				tables[0] = ((TableDataInfo *) dobj)->tdtable;
+				break;
+			case DO_TABLE_ATTACH:
+				tables[0] = ((TableAttachInfo *) dobj)->partitionTbl;
+				break;
+			case DO_INDEX:
+				tables[0] = ((IndxInfo *) dobj)->indextable;
+				break;
+			case DO_INDEX_ATTACH:
+				tables[0] = ((IndexAttachInfo *) dobj)->partitionIdx->indextable;
+				break;
+			case DO_CONSTRAINT:
+				tables[0] = ((ConstraintInfo *) dobj)->contable;
+				break;
+			case DO_FK_CONSTRAINT:
+				tables[0] = ((ConstraintInfo *) dobj)->contable;
+				tables[1] = findTableByOid(((ConstraintInfo *) dobj)->confrelid);
+				break;
+			case DO_SYSTEM_VERSIONING:
+				found = true;
+				break;
+			default:
+				break;
+		}
 
-			pg_log_error("dumping tables with system versioning is not supported yet");
-			pg_log_error_detail("Table \"%s.%s\" has system versioning, a system-time period, or is a history table.",
-								tblinfo[j].dobj.namespace->dobj.name,
-								tblinfo[j].dobj.name);
-			pg_log_error_hint("Use the option %s to leave out such tables, and save their contents by other means.",
-							  "--exclude-table");
-			exit_nicely(1);
+		for (int j = 0; j < 2; j++)
+		{
+			TableInfo  *table = tables[j];
+
+			if (table == NULL || table->relversioning == RELVERSIONING_NONE)
+				continue;
+			while (table->ispartition && table->numParents > 0)
+				table = table->parents[0];
+			if (table->versioning)
+				addObjectDependency(&table->versioning->dobj, dobj->dumpId);
 		}
 	}
 
+	/* A materialized view can have old versions of rows */
+	for (int i = 0; i < numObjs && found; i++)
+	{
+		if (dobjs[i]->objType != DO_REFRESH_MATVIEW)
+			continue;
+		for (int j = 0; j < numObjs; j++)
+		{
+			if (dobjs[j]->objType == DO_SYSTEM_VERSIONING)
+				addObjectDependency(dobjs[i], dobjs[j]->dumpId);
+		}
+	}
+
+	free(dobjs);
+}
+
+/*
+ * canReadHistoryErasures
+ *	  may we read pg_history_erasure?
+ */
+static bool
+canReadHistoryErasures(Archive *fout)
+{
+	static int	result = -1;
+
+	if (result < 0)
+	{
+		PGresult   *res;
+
+		res = ExecuteSqlQueryForSingleRow(fout,
+										  "SELECT pg_catalog.has_table_privilege("
+										  "'pg_catalog.pg_history_erasure', 'SELECT')");
+		result = (PQgetvalue(res, 0, 0)[0] == 't');
+		PQclear(res);
+		if (!result)
+		{
+			pg_log_warning("no permission to read \"%s\"",
+						   "pg_catalog.pg_history_erasure");
+			pg_log_warning_detail("After restoring the dump, the history of all tables will count as incomplete.");
+		}
+	}
+
+	return result;
+}
+
+/*
+ * appendHistoryErasures
+ *	  append commands to restore the entries of pg_history_erasure that meet a
+ *	  condition
+ *
+ * "table" is the qualified name of the table, or NULL.
+ */
+static void
+appendHistoryErasures(Archive *fout, PQExpBuffer buf, const char *condition,
+					  const char *table)
+{
+	PQExpBuffer query = createPQExpBuffer();
+	PGresult   *res;
+
+	appendPQExpBuffer(query,
+					  "SELECT heschema, hetable, hekind, herole, hetime, "
+					  "hecurrent, hehistory, hestart, heend, hereason\n"
+					  "FROM pg_catalog.pg_history_erasure\n"
+					  "WHERE %s ORDER BY hetime, oid", condition);
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+	for (int i = 0; i < PQntuples(res); i++)
+	{
+		appendPQExpBufferStr(buf, "SELECT pg_catalog.pg_restore_history_erasure(");
+		if (table)
+			appendStringLiteralAH(buf, table, fout);
+		else
+			appendPQExpBufferStr(buf, "NULL");
+		for (int j = 0; j < PQnfields(res); j++)
+		{
+			appendPQExpBufferStr(buf, ", ");
+			if (PQgetisnull(res, i, j))
+				appendPQExpBufferStr(buf, "NULL");
+			else
+				appendStringLiteralAH(buf, PQgetvalue(res, i, j), fout);
+		}
+		appendPQExpBufferStr(buf, ");\n");
+	}
 	PQclear(res);
+	destroyPQExpBuffer(query);
+}
+
+/*
+ * dumpSystemVersioning
+ *	  connect a table with its history table
+ */
+static void
+dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo)
+{
+	DumpOptions *dopt = fout->dopt;
+	const TableInfo *table = svinfo->svtable;
+	const TableInfo *history = svinfo->svhistory;
+	bool		history_exists = (history->dobj.dump & DUMP_COMPONENT_DEFINITION) != 0;
+	bool		has_rows = dopt->binary_upgrade || history->dataObj != NULL;
+	PQExpBuffer q = createPQExpBuffer();
+	PQExpBuffer delq = createPQExpBuffer();
+	char	   *qualrelname = pg_strdup(fmtQualifiedDumpable(table));
+
+	/* What we know about the old versions, if we have them */
+	if (has_rows)
+	{
+		PQExpBuffer query = createPQExpBuffer();
+		PGresult   *res;
+
+		appendPQExpBuffer(query,
+						  "SELECT vgrole, vgstart, vgend\n"
+						  "FROM pg_catalog.pg_versioning_gap\n"
+						  "WHERE vgrelid = '%u' ORDER BY vgstart, oid",
+						  table->dobj.catId.oid);
+		res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+		for (int i = 0; i < PQntuples(res); i++)
+		{
+			appendPQExpBufferStr(q, "SELECT pg_catalog.pg_restore_versioning_gap(");
+			appendStringLiteralAH(q, qualrelname, fout);
+			for (int j = 0; j < PQnfields(res); j++)
+			{
+				appendPQExpBufferStr(q, ", ");
+				appendStringLiteralAH(q, PQgetvalue(res, i, j), fout);
+			}
+			appendPQExpBufferStr(q, ");\n");
+		}
+		PQclear(res);
+
+		if (canReadHistoryErasures(fout))
+		{
+			printfPQExpBuffer(query, "herelid = '%u'", table->dobj.catId.oid);
+			appendHistoryErasures(fout, q, query->data, qualrelname);
+		}
+		destroyPQExpBuffer(query);
+	}
+
+	appendPQExpBuffer(q, "ALTER TABLE %s SET SYSTEM VERSIONING (HISTORY TABLE %s",
+					  qualrelname, fmtQualifiedDumpable(history));
+	if (history_exists)
+	{
+		if (!svinfo->svvalid)
+			appendPQExpBufferStr(q, ", HISTORY NOT VALID");
+	}
+	else if (history->reltablespace[0] != '\0' && !dopt->outputNoTablespaces)
+		appendPQExpBuffer(q, ", HISTORY TABLESPACE %s",
+						  fmtId(history->reltablespace));
+	if (svinfo->svconflict == TIME_CONFLICT_ADJUST)
+		appendPQExpBufferStr(q, ", TIME CONFLICT ADJUST");
+	if (has_rows && canReadHistoryErasures(fout))
+	{
+		appendPQExpBufferStr(q, ", HISTORY FROM ");
+		appendStringLiteralAH(q, svinfo->svsince, fout);
+	}
+	appendPQExpBufferStr(q, ");\n");
+
+	appendPQExpBuffer(delq, "ALTER TABLE %s DROP SYSTEM VERSIONING%s;\n",
+					  qualrelname,
+					  history_exists ? " KEEP HISTORY" : " DROP HISTORY");
+
+	if (svinfo->dobj.dump & DUMP_COMPONENT_DEFINITION)
+		ArchiveEntry(fout, svinfo->dobj.catId, svinfo->dobj.dumpId,
+					 ARCHIVE_OPTS(.tag = svinfo->dobj.name,
+								  .namespace = svinfo->dobj.namespace->dobj.name,
+								  .owner = table->rolname,
+								  .description = "SYSTEM VERSIONING",
+								  .section = SECTION_POST_DATA,
+								  .createStmt = q->data,
+								  .dropStmt = delq->data));
+
+	free(qualrelname);
+	destroyPQExpBuffer(q);
+	destroyPQExpBuffer(delq);
+}
+
+/*
+ * dumpHistoryErasures
+ *	  dump records about deletions from the history of tables that don't exist
+ *	  anymore, or don't have system versioning
+ */
+static void
+dumpHistoryErasures(Archive *fout, const DumpableObject *dobj)
+{
+	PQExpBuffer q;
+
+	if (!canReadHistoryErasures(fout))
+		return;
+
+	q = createPQExpBuffer();
+	appendHistoryErasures(fout, q,
+						  "NOT EXISTS (SELECT FROM pg_catalog.pg_system_versioning "
+						  "WHERE svrelid = herelid)", NULL);
+	if (q->len > 0)
+		ArchiveEntry(fout, nilCatalogId, dobj->dumpId,
+					 ARCHIVE_OPTS(.tag = "HISTORY ERASURES",
+								  .description = "HISTORY ERASURES",
+								  .section = SECTION_POST_DATA,
+								  .createStmt = q->data));
+	destroyPQExpBuffer(q);
 }
 
 /*
  * getPeriods
- *	  get information about the application-time periods of the given tables
+ *	  get information about the periods of the given tables
  *
  * tbloids is an array literal of the tables' OIDs.
  */
@@ -9498,7 +9930,7 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 {
 	PQExpBuffer q = createPQExpBuffer();
 	PGresult   *res;
-	int			curtblindx = -1;
+	int			curtblindx = 0;
 
 	appendPQExpBuffer(q,
 					  "SELECT p.perrelid, p.pername, p.perstart, p.perend, "
@@ -9506,11 +9938,11 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 					  "EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c\n"
 					  "WHERE NOT c.convalidated AND (c.oid = p.percheck OR\n"
 					  "c.conrelid = p.perrelid AND c.contype = 'n' AND\n"
-					  "c.conkey[1] IN (p.perstart, p.perend))) AS perinvalid\n"
+					  "c.conkey[1] IN (p.perstart, p.perend))) AS perinvalid, "
+					  "p.pertype\n"
 					  "FROM unnest('%s'::pg_catalog.oid[]) AS src(tbloid)\n"
 					  "JOIN pg_catalog.pg_period p ON (src.tbloid = p.perrelid)\n"
-					  "WHERE p.pertype = 'a'\n"
-					  "ORDER BY p.perrelid",
+					  "ORDER BY p.perrelid, p.pertype",
 					  tbloids);
 	res = ExecuteSqlQuery(fout, q->data, PGRES_TUPLES_OK);
 
@@ -9520,11 +9952,9 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 		PeriodInfo *period = pg_malloc_object(PeriodInfo);
 
 		/* We rely on tblinfo[] being in OID order */
-		while (++curtblindx < numTables)
-		{
-			if (tblinfo[curtblindx].dobj.catId.oid == perrelid)
-				break;
-		}
+		while (curtblindx < numTables &&
+			   tblinfo[curtblindx].dobj.catId.oid != perrelid)
+			curtblindx++;
 		if (curtblindx >= numTables)
 			pg_fatal("unrecognized table OID %u", perrelid);
 
@@ -9535,7 +9965,10 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 		period->percheck = atooid(PQgetvalue(res, i, 5));
 		period->percheckinfo = NULL;
 		period->perinvalid = (PQgetvalue(res, i, 6)[0] == 't');
-		tblinfo[curtblindx].period = period;
+		if (PQgetvalue(res, i, 7)[0] == 's')
+			tblinfo[curtblindx].sysperiod = period;
+		else
+			tblinfo[curtblindx].period = period;
 	}
 
 	PQclear(res);
@@ -9944,7 +10377,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			tbinfo->typstorage[j] = *(PQgetvalue(res, r, i_typstorage));
 			tbinfo->attidentity[j] = *(PQgetvalue(res, r, i_attidentity));
 			tbinfo->attgenerated[j] = *(PQgetvalue(res, r, i_attgenerated));
-			tbinfo->needs_override = tbinfo->needs_override || (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_ALWAYS);
+			tbinfo->needs_override = tbinfo->needs_override || (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_ALWAYS ||
+																tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_ROW_START);
 			tbinfo->attisdropped[j] = (PQgetvalue(res, r, i_attisdropped)[0] == 't');
 			tbinfo->attlen[j] = atoi(PQgetvalue(res, r, i_attlen));
 			tbinfo->attalign[j] = *(PQgetvalue(res, r, i_attalign));
@@ -12293,6 +12727,12 @@ dumpDumpableObject(Archive *fout, DumpableObject *dobj)
 			break;
 		case DO_POLICY:
 			dumpPolicy(fout, (const PolicyInfo *) dobj);
+			break;
+		case DO_SYSTEM_VERSIONING:
+			dumpSystemVersioning(fout, (const VersioningInfo *) dobj);
+			break;
+		case DO_HISTORY_ERASURES:
+			dumpHistoryErasures(fout, dobj);
 			break;
 		case DO_PUBLICATION:
 			dumpPublication(fout, (const PublicationInfo *) dobj);
@@ -17950,7 +18390,13 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 										  tbinfo->atttypnames[j]);
 					}
 
-					if (print_default)
+					if (tbinfo->sysperiod &&
+						j + 1 == tbinfo->sysperiod->perstart)
+						appendPQExpBufferStr(q, " GENERATED ALWAYS AS ROW START");
+					else if (tbinfo->sysperiod &&
+							 j + 1 == tbinfo->sysperiod->perend)
+						appendPQExpBufferStr(q, " GENERATED ALWAYS AS ROW END");
+					else if (print_default)
 					{
 						if (tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_STORED)
 							appendPQExpBuffer(q, " GENERATED ALWAYS AS (%s) STORED",
@@ -18025,6 +18471,17 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					if (tbinfo->notnull_noinh[j])
 						appendPQExpBufferStr(q, " NO INHERIT");
 				}
+			}
+
+			/* The columns for system time are there, now turn them into that */
+			if (tbinfo->sysperiod &&
+				shouldPrintColumn(dopt, tbinfo, tbinfo->sysperiod->perstart - 1))
+			{
+				appendPQExpBufferStr(q, ",\n    PERIOD FOR SYSTEM_TIME ");
+				appendPQExpBuffer(q, "(%s, ",
+								  fmtId(tbinfo->attnames[tbinfo->sysperiod->perstart - 1]));
+				appendPQExpBuffer(q, "%s)",
+								  fmtId(tbinfo->attnames[tbinfo->sysperiod->perend - 1]));
 			}
 
 			/*
@@ -18601,7 +19058,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 	if ((tbinfo->relkind == RELKIND_RELATION ||
 		 tbinfo->relkind == RELKIND_PARTITIONED_TABLE ||
 		 tbinfo->relkind == RELKIND_MATVIEW) &&
-		tbinfo->relreplident != REPLICA_IDENTITY_DEFAULT)
+		tbinfo->relreplident != REPLICA_IDENTITY_DEFAULT &&
+		tbinfo->relversioning != RELVERSIONING_HISTORY)
 	{
 		if (tbinfo->relreplident == REPLICA_IDENTITY_INDEX)
 		{
@@ -19015,7 +19473,8 @@ dumpIndex(Archive *fout, const IndxInfo *indxinfo)
 									"INDEX", qqindxname);
 
 		/* If the index defines identity, we need to record that. */
-		if (indxinfo->indisreplident)
+		if (indxinfo->indisreplident &&
+			tbinfo->relversioning != RELVERSIONING_HISTORY)
 		{
 			appendPQExpBuffer(q, "\nALTER TABLE ONLY %s REPLICA IDENTITY USING",
 							  fmtQualifiedDumpable(tbinfo));
@@ -19614,7 +20073,8 @@ dumpConstraint(Archive *fout, const ConstraintInfo *coninfo)
 		appendIndexStatTargets(q, indxinfo);
 
 		/* If the index defines identity, we need to record that. */
-		if (indxinfo->indisreplident)
+		if (indxinfo->indisreplident &&
+			tbinfo->relversioning != RELVERSIONING_HISTORY)
 		{
 			appendPQExpBuffer(q, "\nALTER TABLE ONLY %s REPLICA IDENTITY USING",
 							  fmtQualifiedDumpable(tbinfo));
@@ -21221,6 +21681,8 @@ addBoundaryDependencies(DumpableObject **dobjs, int numObjs,
 			case DO_EVENT_TRIGGER:
 			case DO_DEFAULT_ACL:
 			case DO_POLICY:
+			case DO_SYSTEM_VERSIONING:
+			case DO_HISTORY_ERASURES:
 			case DO_PUBLICATION:
 			case DO_PUBLICATION_REL:
 			case DO_PUBLICATION_TABLE_IN_SCHEMA:
@@ -21454,7 +21916,8 @@ fmtCopyColumnList(const TableInfo *ti, PQExpBuffer buffer)
 	{
 		if (attisdropped[i])
 			continue;
-		if (attgenerated[i])
+		if (attgenerated[i] &&
+			attgenerated[i] != ATTRIBUTE_GENERATED_ROW_START)
 			continue;
 		if (needComma)
 			appendPQExpBufferStr(buffer, ", ");

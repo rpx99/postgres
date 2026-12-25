@@ -604,7 +604,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       its rows are checked in the same way as by <link
       linkend="functions-pg-system-time"><function>pg_check_versioning</function></link>.
       Indexes that match the ones that the system needs are used, others are
-      created.  This is how <literal>DROP SYSTEM VERSIONING KEEP
+      created.  This is how <xref linkend="app-pgdump"/> restores a table with
+      its history, and how <literal>DROP SYSTEM VERSIONING KEEP
       HISTORY</literal> can be undone.
      </para>
 

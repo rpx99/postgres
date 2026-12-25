@@ -344,7 +344,7 @@ UPDATE ps_upd SET b = 1;
 ALTER TABLE ps_v DROP PERIOD FOR valid_time;
 DROP VIEW ps_def;
 
--- pg_dump can't handle system versioning yet, but it should see the rest
+-- keep a view for testing pg_dump
 DROP TABLE ps_t, ps_b, ps_v2 CASCADE;
 DROP VIEW ps_none, ps_range;
 DROP FUNCTION ps_time, ps_estimate;

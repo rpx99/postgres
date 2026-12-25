@@ -1094,6 +1094,18 @@ PostgreSQL documentation
      </varlistentry>
 
      <varlistentry>
+      <term><option>--no-history</option></term>
+      <listitem>
+       <para>
+        Do not dump the old versions of rows of tables with <link
+        linkend="ddl-system-versioning">system versioning</link>.  The tables
+        still have system versioning after the dump is restored, but their
+        history begins at that time.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry>
       <term><option>--no-publications</option></term>
       <listitem>
        <para>

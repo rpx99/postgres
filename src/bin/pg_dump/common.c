@@ -232,6 +232,9 @@ getSchemaData(Archive *fout, int *numTablesPtr)
 	pg_log_info("reading policies");
 	getPolicies(fout, tblinfo, numTables);
 
+	pg_log_info("reading system versioning");
+	getSystemVersioning(fout, tblinfo, numTables);
+
 	pg_log_info("reading publications");
 	getPublications(fout);
 

@@ -619,7 +619,9 @@ RestoreArchive(Archive *AHX)
 							 * we simply emit the original command for DEFAULT
 							 * objects (modulo the adjustment made above).
 							 *
-							 * Likewise, don't mess with DATABASE PROPERTIES.
+							 * Likewise, don't mess with DATABASE PROPERTIES,
+							 * nor with SYSTEM VERSIONING, which is not an
+							 * object.
 							 *
 							 * If we used CREATE OR REPLACE VIEW as a means of
 							 * quasi-dropping an ON SELECT rule, that should
@@ -634,6 +636,7 @@ RestoreArchive(Archive *AHX)
 							 */
 							if (strcmp(te->desc, "DEFAULT") == 0 ||
 								strcmp(te->desc, "DATABASE PROPERTIES") == 0 ||
+								strcmp(te->desc, "SYSTEM VERSIONING") == 0 ||
 								strncmp(dropStmt, "CREATE OR REPLACE VIEW", 22) == 0)
 								appendPQExpBufferStr(ftStmt, dropStmt);
 							else
@@ -3932,7 +3935,9 @@ _getObjectDescription(PQExpBuffer buf, const TocEntry *te)
 			 strcmp(type, "INDEX") == 0 ||
 			 strcmp(type, "RULE") == 0 ||
 			 strcmp(type, "TRIGGER") == 0 ||
+			 strcmp(type, "HISTORY ERASURES") == 0 ||
 			 strcmp(type, "ROW SECURITY") == 0 ||
+			 strcmp(type, "SYSTEM VERSIONING") == 0 ||
 			 strcmp(type, "POLICY") == 0 ||
 			 strcmp(type, "USER MAPPING") == 0)
 	{
