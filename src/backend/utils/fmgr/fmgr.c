@@ -27,6 +27,7 @@
 #include "nodes/miscnodes.h"
 #include "nodes/nodeFuncs.h"
 #include "pgstat.h"
+#include "rewrite/rewritePeriod.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgrtab.h"
@@ -642,6 +643,7 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 			   *lc2,
 			   *lc3;
 	int			save_nestlevel;
+	bool		restrict_periods;
 	PgStat_FunctionCallUsage fcusage;
 
 	if (!fcinfo->flinfo->fn_extra)
@@ -703,7 +705,20 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 
 	/* GetUserIdAndSecContext is cheap enough that no harm in a wasted call */
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	if (fcache->configNames != NIL) /* Need a new GUC nesting level */
+
+	/*
+	 * If the function is executed as another user, don't let the caller
+	 * choose the time that its queries see.  Otherwise a function that
+	 * returns some current rows would return old ones as well, although the
+	 * caller may lack the privilege to read them.
+	 */
+	restrict_periods = OidIsValid(fcache->userid) &&
+		fcache->userid != save_userid &&
+		((default_system_time && default_system_time[0] != '\0') ||
+		 (default_valid_time && default_valid_time[0] != '\0'));
+
+	if (fcache->configNames != NIL || restrict_periods) /* Need a new GUC
+														 * nesting level */
 		save_nestlevel = NewGUCNestLevel();
 	else
 		save_nestlevel = 0;		/* keep compiler quiet */
@@ -711,6 +726,10 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 	if (OidIsValid(fcache->userid))
 		SetUserIdAndSecContext(fcache->userid,
 							   save_sec_context | SECURITY_LOCAL_USERID_CHANGE);
+
+	/* The function's own settings can override this */
+	if (restrict_periods)
+		RestrictPeriodDefaults();
 
 	forthree(lc1, fcache->configNames,
 			 lc2, fcache->configHandles,
@@ -768,7 +787,7 @@ fmgr_security_definer(PG_FUNCTION_ARGS)
 
 	fcinfo->flinfo = save_flinfo;
 
-	if (fcache->configNames != NIL)
+	if (fcache->configNames != NIL || restrict_periods)
 		AtEOXact_GUC(true, save_nestlevel);
 	if (OidIsValid(fcache->userid))
 		SetUserIdAndSecContext(save_userid, save_sec_context);
