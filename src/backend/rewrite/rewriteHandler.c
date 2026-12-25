@@ -1918,6 +1918,7 @@ ApplyRetrieveRule(Query *parsetree,
 	 */
 	rte->tablesample = NULL;
 	rte->periodSelections = NIL;
+	rte->noPeriodDefaults = false;
 	rte->inh = false;			/* must not be set for a subquery */
 
 	/*
@@ -1985,6 +1986,7 @@ ApplyPeriodSelections(Query *parsetree, int rt_index, Relation relation)
 	rte->perminfoindex = 0;
 	rte->tablesample = NULL;
 	rte->periodSelections = NIL;
+	rte->noPeriodDefaults = false;
 
 	/* The table could have got more columns, as in ApplyRetrieveRule() */
 	while (list_length(rte->eref->colnames) < list_length(subquery->targetList))
@@ -2232,6 +2234,8 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		if (rt_index != origResultRelation &&
 			rt_index != parsetree->mergeTargetRelation)
 		{
+			AddDefaultPeriodSelections(rte, rel);
+
 			if (PeriodSelectionsNeedSubquery(rte))
 			{
 				ApplyPeriodSelections(parsetree, rt_index, rel);

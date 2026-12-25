@@ -242,6 +242,7 @@ CreateCachedPlan(const RawStmt *raw_parse_tree,
 	plansource->query_context = NULL;
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
+	memset(&plansource->rewritePeriodDefaults, 0, sizeof(PeriodDefaults));
 	plansource->dependsOnRLS = false;
 	plansource->gplan = NULL;
 	plansource->is_oneshot = false;
@@ -341,6 +342,7 @@ CreateOneShotCachedPlan(RawStmt *raw_parse_tree,
 	plansource->query_context = NULL;
 	plansource->rewriteRoleId = InvalidOid;
 	plansource->rewriteRowSecurity = false;
+	memset(&plansource->rewritePeriodDefaults, 0, sizeof(PeriodDefaults));
 	plansource->dependsOnRLS = false;
 	plansource->gplan = NULL;
 	plansource->is_oneshot = true;
@@ -461,6 +463,7 @@ CompleteCachedPlan(CachedPlanSource *plansource,
 		/* Update RLS info as well. */
 		plansource->rewriteRoleId = GetUserId();
 		plansource->rewriteRowSecurity = row_security;
+		GetPeriodDefaults(&plansource->rewritePeriodDefaults);
 
 		/*
 		 * Also save the current search_path in the query_context.  (This
@@ -743,6 +746,20 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 		plansource->is_valid = false;
 
 	/*
+	 * The rewriter also applies default_system_time and default_valid_time.
+	 * We don't track whether a query depends on them, since a session doesn't
+	 * change them often.
+	 */
+	if (plansource->is_valid)
+	{
+		PeriodDefaults current;
+
+		GetPeriodDefaults(&current);
+		if (!PeriodDefaultsEqual(&plansource->rewritePeriodDefaults, &current))
+			plansource->is_valid = false;
+	}
+
+	/*
 	 * If the query is currently valid, acquire locks on the referenced
 	 * objects; then check again.  We need to do it this way to cover the race
 	 * condition that an invalidation message arrives before we get the locks.
@@ -917,6 +934,9 @@ RevalidateCachedQuery(CachedPlanSource *plansource,
 	/* Update RLS info as well. */
 	plansource->rewriteRoleId = GetUserId();
 	plansource->rewriteRowSecurity = row_security;
+
+	/* And the times that the rewriter used */
+	GetPeriodDefaults(&plansource->rewritePeriodDefaults);
 
 	/*
 	 * Also save the current search_path in the query_context.  (This should
@@ -1742,6 +1762,7 @@ CopyCachedPlan(CachedPlanSource *plansource)
 	newsource->query_context = querytree_context;
 	newsource->rewriteRoleId = plansource->rewriteRoleId;
 	newsource->rewriteRowSecurity = plansource->rewriteRowSecurity;
+	newsource->rewritePeriodDefaults = plansource->rewritePeriodDefaults;
 	newsource->dependsOnRLS = plansource->dependsOnRLS;
 
 	newsource->gplan = NULL;

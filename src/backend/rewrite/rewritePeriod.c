@@ -55,22 +55,35 @@
 #include "catalog/pg_type.h"
 #include "miscadmin.h"
 #include "nodes/makefuncs.h"
+#include "nodes/miscnodes.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/optimizer.h"
 #include "parser/parse_coerce.h"
 #include "parser/parse_oper.h"
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
+#include "replication/logicalworker.h"
+#include "replication/walsender.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
 #include "rewrite/rewritePeriod.h"
 #include "utils/builtins.h"
+#include "utils/datetime.h"
 #include "utils/fmgroids.h"
+#include "utils/guc_hooks.h"
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
+
+/* GUC variables */
+char	   *default_system_time = NULL;
+char	   *default_valid_time = NULL;
+
+/* Values of these, only valid if the string isn't empty */
+static TimestampTz default_system_time_value;
+static Timestamp default_valid_time_value;
 
 typedef struct find_view_period_context
 {
@@ -888,6 +901,7 @@ make_history_query(Relation rel, RangeTblEntry *rte,
 	histrte->rellockmode = AccessShareLock;
 	histrte->inh = true;
 	histrte->inFromCl = true;
+	histrte->noPeriodDefaults = true;
 	histrte->eref = makeAlias(RelationGetRelationName(histrel), NIL);
 	for (i = 0; i < RelationGetNumberOfAttributes(histrel); i++)
 	{
@@ -1011,6 +1025,7 @@ make_versions_rte(Relation rel, RangeTblEntry *rte,
 	result->rtekind = RTE_SUBQUERY;
 	result->subquery = query;
 	result->inh = false;
+	result->noPeriodDefaults = false;
 	while (list_length(result->eref->colnames) < list_length(query->targetList))
 	{
 		TargetEntry *tle = list_nth_node(TargetEntry, query->targetList,
@@ -1074,6 +1089,103 @@ PeriodSelectionsNeedSubquery(RangeTblEntry *rte)
 }
 
 /*
+ * default_period_selection
+ *		Make a clause AS OF for one of the parameters.
+ */
+static PeriodSelection *
+default_period_selection(Relation rel, const char *name, Node *time)
+{
+	PeriodSelection *ps = makeNode(PeriodSelection);
+
+	ps->kind = PERIOD_SELECT_AS_OF;
+	ps->name = pstrdup(name);
+	ps->start = time;
+	ps->location = -1;
+	if (!LookupPeriodSelection(rel, ps))
+		elog(ERROR, "table \"%s\" has no period \"%s\"",
+			 RelationGetRelationName(rel), name);
+
+	return ps;
+}
+
+/*
+ * AddDefaultPeriodSelections
+ *		Apply default_system_time and default_valid_time to a table.
+ *
+ * They have no effect on a table that has its own clause for the period.
+ */
+void
+AddDefaultPeriodSelections(RangeTblEntry *rte, Relation rel)
+{
+	PeriodDefaults defaults;
+	FormData_pg_period period;
+	bool		has_system = false;
+	bool		has_application = false;
+
+	if (rte->noPeriodDefaults ||
+		(rte->relkind != RELKIND_RELATION &&
+		 rte->relkind != RELKIND_PARTITIONED_TABLE))
+		return;
+
+	GetPeriodDefaults(&defaults);
+	if (!defaults.has_system_time && !defaults.has_valid_time)
+		return;
+
+	foreach_node(PeriodSelection, ps, rte->periodSelections)
+	{
+		if (ps->system)
+			has_system = true;
+		else if (OidIsValid(ps->periodid))
+			has_application = true;
+	}
+
+	/*
+	 * A sample is taken from the table, not from its history.  ONLY doesn't
+	 * return anything from a partitioned table, whatever the time is.
+	 */
+	if (!has_system && defaults.has_system_time &&
+		rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		(rte->inh || rte->relkind != RELKIND_PARTITIONED_TABLE))
+	{
+		if (rte->tablesample)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("TABLESAMPLE cannot be used with a system-versioned table while \"%s\" is set",
+							"default_system_time")));
+
+		rte->periodSelections =
+			lappend(rte->periodSelections,
+					default_period_selection(rel, SYSTEM_PERIOD_NAME, (Node *)
+											 makeConst(TIMESTAMPTZOID, -1,
+													   InvalidOid,
+													   sizeof(TimestampTz),
+													   TimestampTzGetDatum(defaults.system_time),
+													   false, true)));
+	}
+
+	if (!has_application && defaults.has_valid_time &&
+		GetApplicationPeriod(RelationGetRelid(rel), &period))
+	{
+		Oid			boundtype = TupleDescAttr(RelationGetDescr(rel),
+											  period.perstart - 1)->atttypid;
+		Node	   *time;
+
+		time = (Node *) makeConst(TIMESTAMPOID, -1, InvalidOid,
+								  sizeof(Timestamp),
+								  TimestampGetDatum(defaults.valid_time), false, true);
+
+		/* It's one of date, timestamp and timestamptz */
+		time = coerce_to_target_type(NULL, time, TIMESTAMPOID, boundtype, -1,
+									 COERCION_EXPLICIT, COERCE_IMPLICIT_CAST,
+									 -1);
+		rte->periodSelections =
+			lappend(rte->periodSelections,
+					default_period_selection(rel, NameStr(period.pername),
+											 time));
+	}
+}
+
+/*
  * MakePeriodSubquery
  *		Make the subquery that replaces a table with period clauses.
  *
@@ -1094,6 +1206,7 @@ MakePeriodSubquery(Query *parsetree, int rt_index, Relation rel)
 
 	/* The original RTE goes into the subquery, without the clauses */
 	newrte = copyObject(rte);
+	newrte->noPeriodDefaults = true;
 	newrte->lateral = false;
 	perminfo = copyObject(getRTEPermissionInfo(parsetree->rteperminfos, rte));
 
@@ -1318,4 +1431,197 @@ PushDownPeriodSelections(Query *viewquery, List *selections, Relation view)
 							RelationGetRelationName(view), ps->name)));
 	}
 	pfree(context.found);
+}
+
+/*
+ * period_defaults_apply
+ *		Do default_system_time and default_valid_time apply at the moment?
+ *
+ * Referential integrity checks need the current rows.  They would fail if
+ * someone could hide rows from them.  The same goes for replication.
+ */
+static bool
+period_defaults_apply(void)
+{
+	return !InNoForceRLSOperation() && !am_walsender &&
+		!IsLogicalWorker();
+}
+
+/*
+ * GetPeriodDefaults
+ *		Get the default times that apply at the moment.
+ */
+void
+GetPeriodDefaults(PeriodDefaults *defaults)
+{
+	memset(defaults, 0, sizeof(PeriodDefaults));
+
+	/* Usually there are none */
+	if (default_system_time[0] == '\0' && default_valid_time[0] == '\0')
+		return;
+	if (!period_defaults_apply())
+		return;
+
+	if (default_system_time[0] != '\0')
+	{
+		defaults->has_system_time = true;
+		defaults->system_time = default_system_time_value;
+	}
+	if (default_valid_time[0] != '\0')
+	{
+		defaults->has_valid_time = true;
+		defaults->valid_time = default_valid_time_value;
+	}
+}
+
+/*
+ * PeriodDefaultsEqual
+ */
+bool
+PeriodDefaultsEqual(const PeriodDefaults *a, const PeriodDefaults *b)
+{
+	return a->has_system_time == b->has_system_time &&
+		a->has_valid_time == b->has_valid_time &&
+		a->system_time == b->system_time &&
+		a->valid_time == b->valid_time;
+}
+
+/*
+ * PeriodDefaultsAffect
+ *		Do the default times make a difference for this table?
+ */
+bool
+PeriodDefaultsAffect(Relation rel)
+{
+	PeriodDefaults defaults;
+
+	GetPeriodDefaults(&defaults);
+
+	return (defaults.has_system_time &&
+			rel->rd_rel->relversioning == RELVERSIONING_CURRENT) ||
+		(defaults.has_valid_time &&
+		 GetApplicationPeriod(RelationGetRelid(rel), NULL));
+}
+
+/*
+ * replace_guc_string
+ *		Replace the string that a check_hook has got.
+ */
+static bool
+replace_guc_string(char **newval, const char *str)
+{
+	char	   *copy = guc_strdup(LOG, str);
+
+	if (!copy)
+		return false;
+	guc_free(*newval);
+	*newval = copy;
+	return true;
+}
+
+/*
+ * GUC check_hook for default_system_time
+ *
+ * Store the time in a form that doesn't depend on other settings or on the
+ * current time.  Otherwise the string would mean something else in a parallel
+ * worker, or when the parameter is restored later.
+ */
+bool
+check_default_system_time(char **newval, void **extra, GucSource source)
+{
+	ErrorSaveContext escontext = {T_ErrorSaveContext};
+	Datum		value;
+	TimestampTz *result;
+	struct pg_tm tm;
+	fsec_t		fsec;
+	int			tz;
+	char		buf[MAXDATELEN + 1];
+
+	if ((*newval)[0] == '\0')
+		return true;
+
+	if (!DirectInputFunctionCallSafe(timestamptz_in, *newval, InvalidOid, -1,
+									 (Node *) &escontext, &value))
+		return false;
+
+	if (TIMESTAMP_NOT_FINITE(DatumGetTimestampTz(value)))
+	{
+		GUC_check_errdetail("The time must be finite.");
+		return false;
+	}
+
+	if (timestamp2tm(DatumGetTimestampTz(value), &tz, &tm, &fsec, NULL, NULL) != 0)
+		return false;
+	EncodeDateTime(&tm, fsec, true, tz, NULL, USE_ISO_DATES, buf);
+	if (!replace_guc_string(newval, buf))
+		return false;
+
+	result = (TimestampTz *) guc_malloc(LOG, sizeof(TimestampTz));
+	if (!result)
+		return false;
+	*result = DatumGetTimestampTz(value);
+	*extra = result;
+
+	return true;
+}
+
+/*
+ * GUC assign_hook for default_system_time
+ */
+void
+assign_default_system_time(const char *newval, void *extra)
+{
+	if (extra)
+		default_system_time_value = *(TimestampTz *) extra;
+}
+
+/*
+ * GUC check_hook for default_valid_time
+ */
+bool
+check_default_valid_time(char **newval, void **extra, GucSource source)
+{
+	ErrorSaveContext escontext = {T_ErrorSaveContext};
+	Datum		value;
+	Timestamp  *result;
+	struct pg_tm tm;
+	fsec_t		fsec;
+	char		buf[MAXDATELEN + 1];
+
+	if ((*newval)[0] == '\0')
+		return true;
+
+	if (!DirectInputFunctionCallSafe(timestamp_in, *newval, InvalidOid, -1,
+									 (Node *) &escontext, &value))
+		return false;
+
+	if (TIMESTAMP_NOT_FINITE(DatumGetTimestamp(value)))
+	{
+		GUC_check_errdetail("The time must be finite.");
+		return false;
+	}
+
+	if (timestamp2tm(DatumGetTimestamp(value), NULL, &tm, &fsec, NULL, NULL) != 0)
+		return false;
+	EncodeDateTime(&tm, fsec, false, 0, NULL, USE_ISO_DATES, buf);
+	if (!replace_guc_string(newval, buf))
+		return false;
+
+	result = (Timestamp *) guc_malloc(LOG, sizeof(Timestamp));
+	if (!result)
+		return false;
+	*result = DatumGetTimestamp(value);
+	*extra = result;
+
+	return true;
+}
+
+/*
+ * GUC assign_hook for default_valid_time
+ */
+void
+assign_default_valid_time(const char *newval, void *extra)
+{
+	if (extra)
+		default_valid_time_value = *(Timestamp *) extra;
 }

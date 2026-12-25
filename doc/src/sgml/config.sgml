@@ -10430,6 +10430,77 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-default-system-time" xreflabel="default_system_time">
+      <term><varname>default_system_time</varname> (<type>string</type>)
+      <indexterm>
+       <primary><varname>default_system_time</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        If this is set to a time, queries see tables with <link
+        linkend="ddl-system-versioning">system versioning</link> as they were at
+        that time, as if the clause <link
+        linkend="sql-select-period-clause"><literal>FOR SYSTEM_TIME AS
+        OF</literal></link> was written after the name of each of them.  This
+        includes queries in views and functions.  A clause that is written in the query has
+        precedence.  Other tables, and functions such as
+        <function>now()</function>, aren't affected.  The default is an empty
+        string, with which queries see the current rows.
+       </para>
+
+       <para>
+        As long as the parameter is set, <command>INSERT</command>,
+        <command>UPDATE</command>, <command>DELETE</command>,
+        <command>MERGE</command> and <command>COPY FROM</command> on tables with
+        system versioning fail.  Checks of foreign keys, and commands such as
+        <command>REFRESH MATERIALIZED VIEW</command> and <command>CREATE
+        INDEX</command>, use the current rows nevertheless.
+       </para>
+
+       <para>
+        The value is a <type>timestamp with time zone</type>.  It is converted
+        when it is set, so <literal>now</literal> stands for the time of the
+        <command>SET</command> command from then on.  It must be finite, and
+        it must not be in the future when a query is executed.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="guc-default-valid-time" xreflabel="default_valid_time">
+      <term><varname>default_valid_time</varname> (<type>string</type>)
+      <indexterm>
+       <primary><varname>default_valid_time</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        If this is set to a time, queries see only those rows of tables with an
+        application-time <link linkend="ddl-periods">period</link> that are
+        valid at that time, as if the clause <link
+        linkend="sql-select-period-clause"><literal>FOR
+        <replaceable>period</replaceable> AS OF</literal></link> was written
+        after the name of each of them.  This includes queries in views and
+        functions.  A clause that is written in the query has precedence.  Tables
+        that only have a range column aren't affected.  The default is an empty
+        string, with which queries see the rows for all times.
+       </para>
+
+       <para>
+        The parameter applies only to reading.  An <command>UPDATE</command> or
+        <command>DELETE</command> still finds the rows for all times in its
+        target table, and checks of constraints aren't affected either.
+       </para>
+
+       <para>
+        The value is a <type>timestamp without time zone</type>, which is
+        converted when it is set, and must be finite.  For a period of type
+        <type>timestamp with time zone</type>, it is taken as a time in the
+        current <xref linkend="guc-timezone"/>.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-default-table-access-method" xreflabel="default_table_access_method">
       <term><varname>default_table_access_method</varname> (<type>string</type>)
       <indexterm>

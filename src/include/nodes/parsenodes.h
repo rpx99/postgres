@@ -1219,6 +1219,8 @@ typedef struct RangeTblEntry
 	struct TableSampleClause *tablesample;
 	/* period clauses (list of PeriodSelection), until the rewriter */
 	List	   *periodSelections;
+	/* ignore default_system_time and default_valid_time? (set by rewriter) */
+	bool		noPeriodDefaults pg_node_attr(query_jumble_ignore);
 	/* does the UNION ALL above check the policies? (set by rewriter) */
 	bool		rowSecurityAbove pg_node_attr(query_jumble_ignore);
 

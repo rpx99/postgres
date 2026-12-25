@@ -1420,6 +1420,18 @@ setup_connection(Archive *AH, const char *dumpencoding,
 	PQclear(ExecuteSqlQueryForSingleRow(AH, ALWAYS_SECURE_SEARCH_PATH_SQL));
 
 	/*
+	 * Dump the actual contents of tables, even if the role or database has a
+	 * setting for time travel.
+	 */
+	if (AH->remoteVersion >= 190000)
+		PQclear(ExecuteSqlQuery(AH,
+								"SELECT pg_catalog.set_config(name, '', false) "
+								"FROM pg_catalog.pg_settings "
+								"WHERE name IN ('default_system_time', 'default_valid_time') "
+								"AND setting <> ''",
+								PGRES_TUPLES_OK));
+
+	/*
 	 * Set the client encoding if requested.
 	 */
 	if (dumpencoding)

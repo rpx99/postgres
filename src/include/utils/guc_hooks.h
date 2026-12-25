@@ -53,12 +53,18 @@ extern bool check_debug_io_direct(char **newval, void **extra, GucSource source)
 extern void assign_debug_io_direct(const char *newval, void *extra);
 extern bool check_log_connections(char **newval, void **extra, GucSource source);
 extern void assign_log_connections(const char *newval, void *extra);
+extern bool check_default_system_time(char **newval, void **extra,
+									  GucSource source);
+extern void assign_default_system_time(const char *newval, void *extra);
 extern bool check_default_table_access_method(char **newval, void **extra,
 											  GucSource source);
 extern bool check_default_tablespace(char **newval, void **extra,
 									 GucSource source);
 extern bool check_default_text_search_config(char **newval, void **extra, GucSource source);
 extern void assign_default_text_search_config(const char *newval, void *extra);
+extern bool check_default_valid_time(char **newval, void **extra,
+									 GucSource source);
+extern void assign_default_valid_time(const char *newval, void *extra);
 extern bool check_default_with_oids(bool *newval, void **extra,
 									GucSource source);
 extern const char *show_effective_wal_level(void);

@@ -809,6 +809,10 @@
 #default_transaction_isolation = 'read committed'
 #default_transaction_read_only = off
 #default_transaction_deferrable = off
+#default_system_time = ''               # as of when queries see
+                                        # system-versioned tables
+#default_valid_time = ''                # as of when queries see tables with
+                                        # an application-time period
 #session_replication_role = 'origin'
 #statement_timeout = 0                          # in milliseconds, 0 is disabled
 #transaction_timeout = 0                        # in milliseconds, 0 is disabled

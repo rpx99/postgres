@@ -2323,6 +2323,20 @@ SELECT * FROM contracts
     </para>
 
     <para>
+     If all queries are to see the same time, set the parameter <xref
+     linkend="guc-default-system-time"/>, and <xref
+     linkend="guc-default-valid-time"/> for the application time.  They apply
+     to all tables without a clause of their own, also in views and functions:
+
+<programlisting>
+BEGIN;
+SET LOCAL default_system_time = '2026-03-02 09:00:00+00';
+SELECT * FROM prices;
+COMMIT;
+</programlisting>
+    </para>
+
+    <para>
      The state at a recent time can still change, see <xref
      linkend="ddl-system-time-transactions"/>.  For reports that must be
      repeatable, use a time not later than

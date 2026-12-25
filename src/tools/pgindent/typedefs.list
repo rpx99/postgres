@@ -1915,6 +1915,7 @@ PACE_HEADER
 PACL
 PATH
 PCtxtHandle
+PeriodDefaults
 PeriodSelection
 PeriodSelectKind
 PERL_CONTEXT

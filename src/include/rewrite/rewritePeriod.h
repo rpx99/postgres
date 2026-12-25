@@ -14,12 +14,27 @@
 #ifndef REWRITEPERIOD_H
 #define REWRITEPERIOD_H
 
+#include "datatype/timestamp.h"
 #include "nodes/parsenodes.h"
 #include "nodes/primnodes.h"
 #include "utils/relcache.h"
 
+/* The times that apply to tables without a period clause */
+typedef struct PeriodDefaults
+{
+	bool		has_system_time;
+	bool		has_valid_time;
+	TimestampTz system_time;
+	Timestamp	valid_time;
+} PeriodDefaults;
+
+/* GUC variables */
+extern PGDLLIMPORT char *default_system_time;
+extern PGDLLIMPORT char *default_valid_time;
+
 extern bool LookupPeriodSelection(Relation rel, PeriodSelection *ps);
 extern bool PeriodSelectionsKeepKeys(List *selections);
+extern void AddDefaultPeriodSelections(RangeTblEntry *rte, Relation rel);
 extern bool PeriodSelectionsNeedSubquery(RangeTblEntry *rte);
 extern Query *MakePeriodSubquery(Query *parsetree, int rt_index, Relation rel);
 extern List *AdjustPoliciesForVersions(List *quals, int rt_index,
@@ -27,5 +42,10 @@ extern List *AdjustPoliciesForVersions(List *quals, int rt_index,
 extern void PushDownPeriodSelections(Query *viewquery, List *selections,
 									 Relation view);
 extern Expr *GetPeriodBoundExpr(Query *subquery);
+
+extern void GetPeriodDefaults(PeriodDefaults *defaults);
+extern bool PeriodDefaultsEqual(const PeriodDefaults *a,
+								const PeriodDefaults *b);
+extern bool PeriodDefaultsAffect(Relation rel);
 
 #endif							/* REWRITEPERIOD_H */

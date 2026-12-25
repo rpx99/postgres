@@ -58,7 +58,9 @@
 #include "nodes/queryjumble.h"
 #include "parser/parse_relation.h"
 #include "pgstat.h"
+#include "replication/logicalworker.h"
 #include "rewrite/rewriteHandler.h"
+#include "rewrite/rewritePeriod.h"
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/backend_status.h"
@@ -1112,6 +1114,20 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 						 errmsg("cannot change history table \"%s\"",
 								RelationGetRelationName(resultRel)),
 						 errdetail("The rows of a history table are written by system versioning only.")));
+
+			/*
+			 * Someone who looks at the past could easily base a change on
+			 * outdated values.
+			 */
+			if (resultRel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+				default_system_time[0] != '\0' && !IsLogicalWorker())
+				ereport(ERROR,
+						(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+						 errmsg("cannot change table \"%s\" while \"%s\" is set",
+								RelationGetRelationName(resultRel),
+								"default_system_time"),
+						 errhint("Use %s to return to the present.",
+								 "RESET default_system_time")));
 			break;
 		case RELKIND_SEQUENCE:
 			ereport(ERROR,

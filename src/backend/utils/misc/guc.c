@@ -41,6 +41,7 @@
 #include "mb/pg_wchar.h"
 #include "miscadmin.h"
 #include "parser/scansup.h"
+#include "rewrite/rewritePeriod.h"
 #include "port/pg_bitutils.h"
 #include "storage/fd.h"
 #include "storage/lwlock.h"
@@ -2156,6 +2157,27 @@ RestrictSearchPath(void)
 	if (!IsBootstrapProcessingMode())
 		set_config_option("search_path", GUC_SAFE_SEARCH_PATH, PGC_USERSET,
 						  PGC_S_SESSION, GUC_ACTION_SAVE, true, 0, false);
+
+	/* Maintenance is about the actual contents of tables */
+	RestrictPeriodDefaults();
+}
+
+/*
+ * Make sure that queries see the current contents of tables with system
+ * versioning or a period.  Like the above, this lasts until the end of the
+ * current GUC nest level.
+ */
+void
+RestrictPeriodDefaults(void)
+{
+	if (default_system_time && default_system_time[0] != '\0')
+		(void) set_config_option("default_system_time", "",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
+	if (default_valid_time && default_valid_time[0] != '\0')
+		(void) set_config_option("default_valid_time", "",
+								 PGC_USERSET, PGC_S_SESSION,
+								 GUC_ACTION_SAVE, true, 0, false);
 }
 
 /*

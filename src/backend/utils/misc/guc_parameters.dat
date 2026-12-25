@@ -763,6 +763,15 @@
   max => 'MAX_STATISTICS_TARGET',
 },
 
+{ name => 'default_system_time', type => 'string', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Sets the system time as of which queries see system-versioned tables.',
+  long_desc => 'An empty string means that queries see the current rows.',
+  variable => 'default_system_time',
+  boot_val => '""',
+  check_hook => 'check_default_system_time',
+  assign_hook => 'assign_default_system_time',
+},
+
 { name => 'default_table_access_method', type => 'string', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
   short_desc => 'Sets the default table access method for new tables.',
   flags => 'GUC_IS_NAME',
@@ -818,6 +827,15 @@
 # WITH OIDS support, and consequently default_with_oids, was removed
 # in PostgreSQL 12, but we tolerate the parameter being set to false
 # to avoid unnecessarily breaking older dump files.
+{ name => 'default_valid_time', type => 'string', context => 'PGC_USERSET', group => 'CLIENT_CONN_STATEMENT',
+  short_desc => 'Sets the time as of which queries see tables with an application-time period.',
+  long_desc => 'An empty string means that queries see the rows for all times.',
+  variable => 'default_valid_time',
+  boot_val => '""',
+  check_hook => 'check_default_valid_time',
+  assign_hook => 'assign_default_valid_time',
+},
+
 { name => 'default_with_oids', type => 'bool', context => 'PGC_USERSET', group => 'COMPAT_OPTIONS_PREVIOUS',
   short_desc => 'WITH OIDS is no longer supported; this can only be false.',
   flags => 'GUC_NO_SHOW_ALL | GUC_NOT_IN_SAMPLE',
