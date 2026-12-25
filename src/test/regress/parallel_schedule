@@ -133,9 +133,10 @@ test: partition_join partition_prune reloptions hash_part indexing partition_agg
 # ----------
 # Another group of parallel tests (compression)
 #
-# period_portion can't be in the same group as period, which lists all periods.
+# period_portion and period_constraint can't be in the same group as period,
+# which lists all periods.
 # ----------
-test: compression compression_lz4 compression_pglz cluster period_portion
+test: compression compression_lz4 compression_pglz cluster period_portion period_constraint
 
 # event_trigger depends on create_am and cannot run concurrently with
 # any test that runs DDL

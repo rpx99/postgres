@@ -119,6 +119,7 @@ static void UpdateIndexRelation(Oid indexoid, Oid heapoid,
 								bool primary,
 								bool isexclusion,
 								bool immediate,
+								bool stmtend,
 								bool isvalid,
 								bool isready);
 static void index_update_stats(Relation rel,
@@ -571,6 +572,7 @@ UpdateIndexRelation(Oid indexoid,
 					bool primary,
 					bool isexclusion,
 					bool immediate,
+					bool stmtend,
 					bool isvalid,
 					bool isready)
 {
@@ -644,6 +646,7 @@ UpdateIndexRelation(Oid indexoid,
 	values[Anum_pg_index_indisprimary - 1] = BoolGetDatum(primary);
 	values[Anum_pg_index_indisexclusion - 1] = BoolGetDatum(isexclusion);
 	values[Anum_pg_index_indimmediate - 1] = BoolGetDatum(immediate);
+	values[Anum_pg_index_indstmtend - 1] = BoolGetDatum(stmtend);
 	values[Anum_pg_index_indisclustered - 1] = BoolGetDatum(false);
 	values[Anum_pg_index_indisvalid - 1] = BoolGetDatum(isvalid);
 	values[Anum_pg_index_indcheckxmin - 1] = BoolGetDatum(false);
@@ -1059,6 +1062,7 @@ index_create(Relation heapRelation,
 						isprimary, is_exclusion,
 						(constr_flags & INDEX_CONSTR_CREATE_DEFERRABLE) == 0 &&
 						(flags & INDEX_CREATE_DEFERRABLE) == 0,
+						(constr_flags & INDEX_CONSTR_CREATE_STATEMENT_END) != 0,
 						!concurrent && !invalid,
 						!concurrent);
 
@@ -1664,6 +1668,8 @@ index_concurrently_swap(Oid newIndexId, Oid oldIndexId, const char *oldName)
 	oldIndexForm->indisexclusion = false;
 	newIndexForm->indimmediate = oldIndexForm->indimmediate;
 	oldIndexForm->indimmediate = true;
+	newIndexForm->indstmtend = oldIndexForm->indstmtend;
+	oldIndexForm->indstmtend = false;
 
 	/* Preserve indisreplident in the new index */
 	newIndexForm->indisreplident = oldIndexForm->indisreplident;
@@ -1911,6 +1917,8 @@ index_concurrently_set_dead(Oid heapId, Oid indexId)
  *		INDEX_CONSTR_CREATE_REMOVE_OLD_DEPS: remove existing dependencies
  *			of index on table's columns
  *		INDEX_CONSTR_CREATE_WITHOUT_OVERLAPS: constraint uses WITHOUT OVERLAPS
+ *		INDEX_CONSTR_CREATE_STATEMENT_END: constraint is checked at the end of
+ *			each statement; it is not DEFERRABLE
  * allow_system_table_mods: allow table to be a system catalog
  * is_internal: index is constructed due to internal process
  */
@@ -1935,12 +1943,16 @@ index_constraint_create(Relation heapRelation,
 	bool		islocal;
 	bool		noinherit;
 	bool		is_without_overlaps;
+	bool		statement_end;
 	int16		inhcount;
 
 	deferrable = (constr_flags & INDEX_CONSTR_CREATE_DEFERRABLE) != 0;
 	initdeferred = (constr_flags & INDEX_CONSTR_CREATE_INIT_DEFERRED) != 0;
 	mark_as_primary = (constr_flags & INDEX_CONSTR_CREATE_MARK_AS_PRIMARY) != 0;
 	is_without_overlaps = (constr_flags & INDEX_CONSTR_CREATE_WITHOUT_OVERLAPS) != 0;
+	statement_end = (constr_flags & INDEX_CONSTR_CREATE_STATEMENT_END) != 0;
+
+	Assert(!(deferrable && statement_end));
 
 	/* constraint creation support doesn't work while bootstrapping */
 	Assert(!IsBootstrapProcessingMode());
@@ -2047,11 +2059,12 @@ index_constraint_create(Relation heapRelation,
 	}
 
 	/*
-	 * If the constraint is deferrable, create the deferred uniqueness
-	 * checking trigger.  (The trigger will be given an internal dependency on
-	 * the constraint by CreateTrigger.)
+	 * If the constraint is deferrable, or checked at the end of the
+	 * statement, create the deferred uniqueness checking trigger.  (The
+	 * trigger will be given an internal dependency on the constraint by
+	 * CreateTrigger.)
 	 */
-	if (deferrable)
+	if (deferrable || statement_end)
 	{
 		CreateTrigStmt *trigger = makeNode(CreateTrigStmt);
 
@@ -2069,7 +2082,7 @@ index_constraint_create(Relation heapRelation,
 		trigger->columns = NIL;
 		trigger->whenClause = NULL;
 		trigger->transitionRels = NIL;
-		trigger->deferrable = true;
+		trigger->deferrable = deferrable;
 		trigger->initdeferred = initdeferred;
 		trigger->constrrel = NULL;
 

@@ -37,6 +37,7 @@
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_opclass.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "commands/comment.h"
@@ -1268,7 +1269,32 @@ DefineIndex(ParseState *pstate,
 	if (stmt->initdeferred)
 		constr_flags |= INDEX_CONSTR_CREATE_INIT_DEFERRED;
 	if (stmt->iswithoutoverlaps)
+	{
+		FormData_pg_period period;
+		AttrNumber	attnum;
+
 		constr_flags |= INDEX_CONSTR_CREATE_WITHOUT_OVERLAPS;
+
+		/*
+		 * A key on a period is checked at the end of each statement, so that
+		 * one statement can move adjacent rows.  Keys on ordinary range
+		 * columns keep being checked for each row.
+		 */
+		attnum = indexInfo->ii_IndexAttrNumbers[indexInfo->ii_NumIndexKeyAttrs - 1];
+		if (OidIsValid(parentIndexId))
+		{
+			/* a new partition might not have its period yet */
+			Relation	parentIndex = index_open(parentIndexId, NoLock);
+
+			if (parentIndex->rd_index->indstmtend)
+				constr_flags |= INDEX_CONSTR_CREATE_STATEMENT_END;
+			index_close(parentIndex, NoLock);
+		}
+		else if (!stmt->deferrable &&
+				 GetPeriodUsingColumn(tableId, attnum, &period) &&
+				 period.perrange == attnum)
+			constr_flags |= INDEX_CONSTR_CREATE_STATEMENT_END;
+	}
 
 	indexRelationId =
 		index_create(rel, indexRelationName, indexRelationId, parentIndexId,

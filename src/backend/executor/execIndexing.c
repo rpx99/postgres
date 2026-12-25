@@ -111,10 +111,12 @@
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/index.h"
+#include "commands/trigger.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "storage/lmgr.h"
+#include "utils/fmgroids.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
 #include "utils/multirangetypes.h"
@@ -146,6 +148,7 @@ static bool index_unchanged_by_update(ResultRelInfo *resultRelInfo,
 									  Relation indexRelation);
 static bool index_expression_changed_walker(Node *node,
 											Bitmapset *allUpdatedCols);
+static bool recheck_trigger_will_fire(ResultRelInfo *resultRelInfo, Oid indexoid);
 static void ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum attval,
 										char typtype, Oid atttypid);
 
@@ -470,6 +473,10 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 		 * An index for an exclusion constraint can't also be UNIQUE (not an
 		 * essential property, we just don't allow it in the grammar), so no
 		 * need to preserve the prior state of satisfiesConstraint.
+		 *
+		 * A constraint that is checked at the end of the statement works like
+		 * a deferred one here.  But it must never go unchecked, so if the
+		 * recheck trigger won't fire, check for each row instead.
 		 */
 		if (indexInfo->ii_ExclusionOps != NULL)
 		{
@@ -481,7 +488,10 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 				violationOK = true;
 				waitMode = CEOUC_LIVELOCK_PREVENTING_WAIT;
 			}
-			else if (!indexRelation->rd_index->indimmediate)
+			else if (!indexRelation->rd_index->indimmediate ||
+					 (indexRelation->rd_index->indstmtend &&
+					  recheck_trigger_will_fire(resultRelInfo,
+												RelationGetRelid(indexRelation))))
 			{
 				violationOK = true;
 				waitMode = CEOUC_NOWAIT;
@@ -513,7 +523,8 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			 * doesn't get here with one.
 			 */
 			result = lappend_oid(result, RelationGetRelid(indexRelation));
-			if ((indexRelation->rd_index->indimmediate || applyNoDupErr) &&
+			if (((indexRelation->rd_index->indimmediate &&
+				  !indexRelation->rd_index->indstmtend) || applyNoDupErr) &&
 				specConflict)
 				*specConflict = true;
 		}
@@ -1425,4 +1436,37 @@ ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum attval, char t
 				(errcode(ERRCODE_CHECK_VIOLATION),
 				 errmsg("empty WITHOUT OVERLAPS value found in column \"%s\" in relation \"%s\"",
 						NameStr(attname), RelationGetRelationName(rel))));
+}
+
+/*
+ * recheck_trigger_will_fire
+ *		Will the trigger that rechecks the given index's constraint be fired?
+ *
+ * It isn't if the user has disabled it, or if session_replication_role is
+ * "replica", as in logical replication workers.
+ */
+static bool
+recheck_trigger_will_fire(ResultRelInfo *resultRelInfo, Oid indexoid)
+{
+	TriggerDesc *trigdesc = resultRelInfo->ri_TrigDesc;
+
+	if (trigdesc == NULL)
+		return false;
+
+	for (int i = 0; i < trigdesc->numtriggers; i++)
+	{
+		Trigger    *trigger = &trigdesc->triggers[i];
+
+		if (trigger->tgfoid == F_UNIQUE_KEY_RECHECK &&
+			trigger->tgconstrindid == indexoid)
+		{
+			if (trigger->tgenabled == TRIGGER_FIRES_ALWAYS)
+				return true;
+			return trigger->tgenabled ==
+				(SessionReplicationRole == SESSION_REPLICATION_ROLE_REPLICA ?
+				 TRIGGER_FIRES_ON_REPLICA : TRIGGER_FIRES_ON_ORIGIN);
+		}
+	}
+
+	return false;
 }
