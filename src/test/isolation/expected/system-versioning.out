@@ -1,0 +1,1558 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1rc t1 b2rc u2 e2 u1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr u2 e2 u1 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s u2 e2 u1 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 e2 d1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step d1: DELETE FROM sv WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 e2 m1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step m1: MERGE INTO sv USING (VALUES (1)) x(i) ON id = i WHEN MATCHED THEN UPDATE SET v = 'm1';
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 e2 i1c e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step i1c: INSERT INTO sv VALUES (1, 'i1c') ON CONFLICT (id) DO UPDATE SET v = 'i1c';
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc i2 e2 d9 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step i2: INSERT INTO sv VALUES (9, 'i2');
+step e2: COMMIT;
+step d9: DELETE FROM sv WHERE id = 9;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era
+---+--+---+---
+sv | 1|old|now
+sv | 2|old|now
+sv | 9|i2 |now
+sva| 1|old|now
+sva| 2|old|now
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 u1 e2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step e2: COMMIT;
+step u1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr u2 u1 e2 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step e2: COMMIT;
+step u1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s u2 u1 e2 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step e2: COMMIT;
+step u1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 i1c e2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step i1c: INSERT INTO sv VALUES (1, 'i1c') ON CONFLICT (id) DO UPDATE SET v = 'i1c'; <waiting ...>
+step e2: COMMIT;
+step i1c: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 u1 r2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step u1: <... completed>
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr u2 u1 r2 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step u1: <... completed>
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s u2 u1 r2 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step u1: <... completed>
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b2rc t2 b1rc u1 e1 u2 e2 show
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t2: INSERT INTO tick VALUES (2);
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+step e1: COMMIT;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e2: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc u1 b2rc u2 e1 e2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1; <waiting ...>
+step e1: COMMIT;
+step u2: <... completed>
+step e2: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(6 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr u1 b2rr u2 e1 e2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1; <waiting ...>
+step e1: COMMIT;
+step u2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step e2: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s u1 b2s u2 e1 e2 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1; <waiting ...>
+step e1: COMMIT;
+step u2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step e2: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 u1 b2rc u2 e1 e2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1; <waiting ...>
+step e1: COMMIT;
+step u2: <... completed>
+step e2: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u1 |history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(6 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc u2 e2 sp1 u1 rb1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step sp1: SAVEPOINT s;
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step rb1: ROLLBACK TO s;
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 e2 i1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step i1: INSERT INTO sv VALUES (1, 'i1');
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr d2 e2 i1 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step i1: INSERT INTO sv VALUES (1, 'i1');
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s d2 e2 i1 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step i1: INSERT INTO sv VALUES (1, 'i1');
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 i1 e2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM sv WHERE id = 1;
+step i1: INSERT INTO sv VALUES (1, 'i1'); <waiting ...>
+step e2: COMMIT;
+step i1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr d2 i1 e2 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step d2: DELETE FROM sv WHERE id = 1;
+step i1: INSERT INTO sv VALUES (1, 'i1'); <waiting ...>
+step e2: COMMIT;
+step i1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s d2 i1 e2 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step d2: DELETE FROM sv WHERE id = 1;
+step i1: INSERT INTO sv VALUES (1, 'i1'); <waiting ...>
+step e2: COMMIT;
+step i1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 e2 k1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step k1: UPDATE sv SET id = 1 WHERE id = 2;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 e2 i1c e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step i1c: INSERT INTO sv VALUES (1, 'i1c') ON CONFLICT (id) DO UPDATE SET v = 'i1c';
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc b2rc d2 e2 i1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM sv WHERE id = 1;
+step e2: COMMIT;
+step i1: INSERT INTO sv VALUES (1, 'i1');
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|i1 |now    
+sv | 2|old|now    
+sva| 1|old|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc i2 e2 c1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step i2: INSERT INTO sv VALUES (9, 'i2');
+step e2: COMMIT;
+step c1: INSERT INTO child VALUES (1, 9);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT count(*) AS children FROM child;
+    SELECT id FROM child c WHERE NOT EXISTS (
+      SELECT FROM (SELECT id, sys_start AS s, sys_end AS e FROM sv
+                   UNION ALL SELECT id, sys_start, sys_end FROM sv_history) p
+      WHERE p.id = c.pid AND s <= c.sys_start AND c.sys_start < e);
+
+children
+--------
+       0
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr i2 e2 c1 e1 orphans
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step i2: INSERT INTO sv VALUES (9, 'i2');
+step e2: COMMIT;
+step c1: INSERT INTO child VALUES (1, 9);
+ERROR:  insert or update on table "child" violates foreign key constraint "child_pid_fkey"
+step e1: COMMIT;
+step orphans: 
+    SELECT count(*) AS children FROM child;
+    SELECT id FROM child c WHERE NOT EXISTS (
+      SELECT FROM (SELECT id, sys_start AS s, sys_end AS e FROM sv
+                   UNION ALL SELECT id, sys_start, sys_end FROM sv_history) p
+      WHERE p.id = c.pid AND s <= c.sys_start AND c.sys_start < e);
+
+children
+--------
+       0
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1s t1 b2s i2 e2 c1 e1 orphans
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step i2: INSERT INTO sv VALUES (9, 'i2');
+step e2: COMMIT;
+step c1: INSERT INTO child VALUES (1, 9);
+ERROR:  insert or update on table "child" violates foreign key constraint "child_pid_fkey"
+step e1: COMMIT;
+step orphans: 
+    SELECT count(*) AS children FROM child;
+    SELECT id FROM child c WHERE NOT EXISTS (
+      SELECT FROM (SELECT id, sys_start AS s, sys_end AS e FROM sv
+                   UNION ALL SELECT id, sys_start, sys_end FROM sv_history) p
+      WHERE p.id = c.pid AND s <= c.sys_start AND c.sys_start < e);
+
+children
+--------
+       0
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rc b2rc i2 e2 c1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step i2: INSERT INTO sv VALUES (9, 'i2');
+step e2: COMMIT;
+step c1: INSERT INTO child VALUES (1, 9);
+step e1: COMMIT;
+step orphans: 
+    SELECT count(*) AS children FROM child;
+    SELECT id FROM child c WHERE NOT EXISTS (
+      SELECT FROM (SELECT id, sys_start AS s, sys_end AS e FROM sv
+                   UNION ALL SELECT id, sys_start, sys_end FROM sv_history) p
+      WHERE p.id = c.pid AND s <= c.sys_start AND c.sys_start < e);
+
+children
+--------
+       1
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rc t1 c1o b2rc u2 e2 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step c1o: INSERT INTO child VALUES (1, 1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step e1: COMMIT;
+step orphans: 
+    SELECT count(*) AS children FROM child;
+    SELECT id FROM child c WHERE NOT EXISTS (
+      SELECT FROM (SELECT id, sys_start AS s, sys_end AS e FROM sv
+                   UNION ALL SELECT id, sys_start, sys_end FROM sv_history) p
+      WHERE p.id = c.pid AND s <= c.sys_start AND c.sys_start < e);
+
+children
+--------
+       1
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ua2 e2 ua1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ua2: UPDATE sva SET v = 'ua2' WHERE id = 1;
+step e2: COMMIT;
+step ua1: UPDATE sva SET v = 'ua1' WHERE id = 1;
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ua2|history
+sva| 1|ua1|now    
+sva| 2|old|now    
+(6 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr ua2 e2 ua1 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step ua2: UPDATE sva SET v = 'ua2' WHERE id = 1;
+step e2: COMMIT;
+step ua1: UPDATE sva SET v = 'ua1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ua2|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s ua2 e2 ua1 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step ua2: UPDATE sva SET v = 'ua2' WHERE id = 1;
+step e2: COMMIT;
+step ua1: UPDATE sva SET v = 'ua1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ua2|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ua2 ua1 e2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ua2: UPDATE sva SET v = 'ua2' WHERE id = 1;
+step ua1: UPDATE sva SET v = 'ua1' WHERE id = 1; <waiting ...>
+step e2: COMMIT;
+step ua1: <... completed>
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ua2|history
+sva| 1|ua1|now    
+sva| 2|old|now    
+(6 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ua2 e2 da1 ia1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ua2: UPDATE sva SET v = 'ua2' WHERE id = 1;
+step e2: COMMIT;
+step da1: DELETE FROM sva WHERE id = 1;
+step ia1: INSERT INTO sva VALUES (1, 'ia1');
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ua2|history
+sva| 1|ia1|now    
+sva| 2|old|now    
+(6 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc da2 e2 ia1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step da2: DELETE FROM sva WHERE id = 1;
+step e2: COMMIT;
+step ia1: INSERT INTO sva VALUES (1, 'ia1');
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ia1|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr da2 e2 ia1 e1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step da2: DELETE FROM sva WHERE id = 1;
+step e2: COMMIT;
+step ia1: INSERT INTO sva VALUES (1, 'ia1');
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ia1|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s da2 e2 ia1 e1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step da2: DELETE FROM sva WHERE id = 1;
+step e2: COMMIT;
+step ia1: INSERT INTO sva VALUES (1, 'ia1');
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|ia1|now    
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc da2 e2 ka1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step da2: DELETE FROM sva WHERE id = 1;
+step e2: COMMIT;
+step ka1: UPDATE sva SET id = 1 WHERE id = 2;
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 1|old|now    
+sva| 2|old|history
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc da2 ia1 e2 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step da2: DELETE FROM sva WHERE id = 1;
+step ia1: INSERT INTO sva VALUES (1, 'ia1'); <waiting ...>
+step e2: COMMIT;
+step ia1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 2|old|now    
+(4 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc da2 u2 e2 ia1 time1 u1 e1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step da2: DELETE FROM sva WHERE id = 1;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step ia1: INSERT INTO sva VALUES (1, 'ia1');
+step time1: SELECT pg_system_time() = (SELECT max(sys_start) FROM sv) AS same;
+same
+----
+t   
+(1 row)
+
+step u1: UPDATE sv SET v = 'u1' WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step show: 
+    SELECT 'sv' AS t, id, v, 'now' AS era FROM sv
+    UNION ALL SELECT 'sv', id, v, 'history' FROM sv_history
+    UNION ALL SELECT 'sva', id, v, 'now' FROM sva
+    UNION ALL SELECT 'sva', id, v, 'history' FROM sva_history
+    ORDER BY 1, 2, 4, 3;
+    SELECT * FROM bad_rows;
+
+t  |id|v  |era    
+---+--+---+-------
+sv | 1|old|history
+sv | 1|u2 |now    
+sv | 2|old|now    
+sva| 1|old|history
+sva| 2|old|now    
+(5 rows)
+
+t|id|v
+-+--+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc dd2 e2 id1 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dd2: DELETE FROM svd WHERE id = 1;
+step e2: COMMIT;
+step id1: INSERT INTO svd VALUES (1);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+
+starting permutation: b1rc t1 b2rc dd2 id1 e2 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dd2: DELETE FROM svd WHERE id = 1;
+step id1: INSERT INTO svd VALUES (1);
+step e2: COMMIT;
+step e1: COMMIT;
+ERROR:  could not serialize access due to a later change in system time
+
+starting permutation: b1rc t1 b2rc dd2 id1 r2 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dd2: DELETE FROM svd WHERE id = 1;
+step id1: INSERT INTO svd VALUES (1);
+step r2: ROLLBACK;
+step e1: COMMIT;
+ERROR:  duplicate key value violates unique constraint "svd_pkey"
+
+starting permutation: b1rc b2rc dd2 e2 id1 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dd2: DELETE FROM svd WHERE id = 1;
+step e2: COMMIT;
+step id1: INSERT INTO svd VALUES (1);
+step e1: COMMIT;
+
+starting permutation: b1rc t1 b2rc dp2 e2 ip1 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dp2: DELETE FROM svp FOR PORTION OF p FROM '2020-05-01' TO '2020-08-01';
+step e2: COMMIT;
+step ip1: INSERT INTO svp VALUES ('[1,2)', '2020-06-01', '2020-07-01');
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+
+starting permutation: b1rc t1 b2rc dp2 ip1 e2 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dp2: DELETE FROM svp FOR PORTION OF p FROM '2020-05-01' TO '2020-08-01';
+step ip1: INSERT INTO svp VALUES ('[1,2)', '2020-06-01', '2020-07-01'); <waiting ...>
+step e2: COMMIT;
+step ip1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+
+starting permutation: b1rc t1 b2rc dp2 e2 ip1o e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dp2: DELETE FROM svp FOR PORTION OF p FROM '2020-05-01' TO '2020-08-01';
+step e2: COMMIT;
+step ip1o: INSERT INTO svp VALUES ('[1,2)', '2022-06-01', '2022-07-01');
+step e1: COMMIT;
+
+starting permutation: b1rc t1 b2rc dp2 e2 pp1 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dp2: DELETE FROM svp FOR PORTION OF p FROM '2020-05-01' TO '2020-08-01';
+step e2: COMMIT;
+step pp1: UPDATE svp FOR PORTION OF p FROM '2020-10-01' TO '2020-11-01' SET id = '[2,3)';
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+
+starting permutation: b1rc b2rc dp2 e2 ip1 e1
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dp2: DELETE FROM svp FOR PORTION OF p FROM '2020-05-01' TO '2020-08-01';
+step e2: COMMIT;
+step ip1: INSERT INTO svp VALUES ('[1,2)', '2020-06-01', '2020-07-01');
+step e1: COMMIT;
+
+starting permutation: b2rc u2 hz1 e2 hz1 hzshow
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step e2: COMMIT;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step hzshow: 
+    SELECT h < sys_start AS before FROM horizons, sv WHERE id = 1 ORDER BY n;
+
+before
+------
+t     
+f     
+(2 rows)
+
+
+starting permutation: b1rr hz1 b2rc u2 e2 hz1 e1 hz1 hzshow
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step e1: COMMIT;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step hzshow: 
+    SELECT h < sys_start AS before FROM horizons, sv WHERE id = 1 ORDER BY n;
+
+before
+------
+t     
+t     
+f     
+(3 rows)
+
+
+starting permutation: b1rc hz1 b2rc u2 e2 hz1 e1 hzshow
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step e1: COMMIT;
+step hzshow: 
+    SELECT h < sys_start AS before FROM horizons, sv WHERE id = 1 ORDER BY n;
+
+before
+------
+t     
+f     
+(2 rows)
+
+
+starting permutation: b1rr sn1 b2rc u2 hz1 e2 hz1 e1 hzshow
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step sn1: SELECT count(*) FROM tick;
+count
+-----
+    0
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step e2: COMMIT;
+step hz1: INSERT INTO horizons (h) SELECT pg_system_time_horizon();
+step e1: COMMIT;
+step hzshow: 
+    SELECT h < sys_start AS before FROM horizons, sv WHERE id = 1 ORDER BY n;
+
+before
+------
+t     
+t     
+(2 rows)
+
+
+starting permutation: cur b2rc u2 e2 fetch ccur hzshow
+step cur: BEGIN; DECLARE c CURSOR FOR SELECT pg_system_time_horizon();
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step u2: UPDATE sv SET v = 'u2' WHERE id = 1;
+step e2: COMMIT;
+step fetch: 
+    DO $$
+    DECLARE c refcursor := 'c'; h timestamptz;
+    BEGIN FETCH c INTO h; INSERT INTO horizons (h) VALUES (h); END $$;
+
+step ccur: CLOSE c; COMMIT;
+step hzshow: 
+    SELECT h < sys_start AS before FROM horizons, sv WHERE id = 1 ORDER BY n;
+
+before
+------
+t     
+(1 row)
+
