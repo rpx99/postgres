@@ -1,0 +1,2484 @@
+Parsed test spec with 3 sessions
+
+starting permutation: rc1 rc2 del1 ins2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  insert or update on table "child" violates foreign key constraint "child_id_p_fkey"
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: rc1 rc2 ins2 del1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,06-01-2020)|new
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(8 rows)
+
+
+starting permutation: rc1 rc2 ins2 c2 del1 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,06-01-2020)|new
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(8 rows)
+
+
+starting permutation: rc1 rc2 del1 ins2 r1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 del1 ins2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: rr1 rr2 ins2 del1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 ins2 c2 del1 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 del1 ins2 r1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 del1 ins2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: sr1 sr2 ins2 del1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 ins2 c2 del1 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 del1 ins2 r1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 del1 upd2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: rc1 rc2 upd2 del1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rc1 rc2 upd2 c2 del1 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,03-01-2020)|changed
+child |[1,2)|[05-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,03-01-2020)|       
+parent|[1,2)|[05-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(7 rows)
+
+
+starting permutation: rr1 rr2 del1 upd2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: rr1 rr2 upd2 del1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rr1 rr2 upd2 c2 del1 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: sr1 sr2 del1 upd2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(7 rows)
+
+
+starting permutation: sr1 sr2 upd2 del1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'; <waiting ...>
+step c2: COMMIT;
+step del1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: sr1 sr2 upd2 c2 del1 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rc1 rc2 key1 ins2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  insert or update on table "child" violates foreign key constraint "child_id_p_fkey"
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: rc1 rc2 ins2 key1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,06-01-2020)|new
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+child |[2,3)|[04-01-2020,05-01-2020)|new
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(11 rows)
+
+
+starting permutation: rc1 rc2 ins2 c2 key1 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,06-01-2020)|new
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+child |[2,3)|[04-01-2020,05-01-2020)|new
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(11 rows)
+
+
+starting permutation: rc1 rc2 key1 ins2 r1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 key1 ins2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: rr1 rr2 ins2 key1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 ins2 c2 key1 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 key1 ins2 r1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 key1 ins2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: sr1 sr2 ins2 key1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 ins2 c2 key1 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new');
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 key1 ins2 r1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step ins2: INSERT INTO child VALUES ('[1,1]', '2020-04-01', '2020-06-01', 'new'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+child |[1,2)|[04-01-2020,06-01-2020)|new
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 key1 upd2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: rc1 rc2 upd2 key1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rc1 rc2 upd2 c2 key1 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,03-01-2020)|changed
+child |[1,2)|[05-01-2020,11-01-2020)|changed
+child |[2,3)|[03-01-2020,05-01-2020)|changed
+parent|[1,2)|[01-01-2020,03-01-2020)|       
+parent|[1,2)|[05-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+parent|[2,3)|[03-01-2020,05-01-2020)|       
+(9 rows)
+
+
+starting permutation: rr1 rr2 key1 upd2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: rr1 rr2 upd2 key1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rr1 rr2 upd2 c2 key1 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: sr1 sr2 key1 upd2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+step upd2: UPDATE child SET v = 'changed'; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,03-01-2020)|old
+child |[1,2)|[05-01-2020,11-01-2020)|old
+child |[2,3)|[03-01-2020,05-01-2020)|old
+parent|[1,2)|[01-01-2020,03-01-2020)|   
+parent|[1,2)|[05-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[2,3)|[03-01-2020,05-01-2020)|   
+(9 rows)
+
+
+starting permutation: sr1 sr2 upd2 key1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]'; <waiting ...>
+step c2: COMMIT;
+step key1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: sr1 sr2 upd2 c2 key1 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE child SET v = 'changed';
+step c2: COMMIT;
+step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET id = '[2,2]';
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+(5 rows)
+
+
+starting permutation: rc1 rc2 half1 half2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step c1: COMMIT;
+step half2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t    |id   |p                      |v
+-----+-----+-----------------------+-
+chain|[1,2)|[01-01-2020,02-01-2020)| 
+chain|[1,2)|[02-01-2020,03-01-2020)| 
+(2 rows)
+
+
+starting permutation: rc1 rc2 half2 half1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01';
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01'; <waiting ...>
+step c2: COMMIT;
+step half1: <... completed>
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t    |id   |p                      |v
+-----+-----+-----------------------+-
+chain|[1,2)|[01-01-2020,02-01-2020)| 
+chain|[1,2)|[02-01-2020,03-01-2020)| 
+(2 rows)
+
+
+starting permutation: rc1 rc2 half1 half2 r1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step r1: ROLLBACK;
+step half2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,07-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+(4 rows)
+
+
+starting permutation: rr1 rr2 half1 half2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step c1: COMMIT;
+step half2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[07-01-2020,11-01-2020)|old
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(4 rows)
+
+
+starting permutation: rr1 rr2 half2 half1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01';
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01'; <waiting ...>
+step c2: COMMIT;
+step half1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,07-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+(4 rows)
+
+
+starting permutation: rr1 rr2 half1 half2 r1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step r1: ROLLBACK;
+step half2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,07-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+(4 rows)
+
+
+starting permutation: sr1 sr2 half1 half2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step c1: COMMIT;
+step half2: <... completed>
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[07-01-2020,11-01-2020)|old
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(4 rows)
+
+
+starting permutation: sr1 sr2 half2 half1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01';
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01'; <waiting ...>
+step c2: COMMIT;
+step half1: <... completed>
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,07-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+(4 rows)
+
+
+starting permutation: sr1 sr2 half1 half2 r1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step half1: DELETE FROM parent WHERE d1 = '2020-01-01';
+step half2: DELETE FROM parent WHERE d1 = '2020-07-01'; <waiting ...>
+step r1: ROLLBACK;
+step half2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,07-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+(4 rows)
+
+
+starting permutation: rc1 rc2 ov1 ov2 c1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step c1: COMMIT;
+step ov2: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[01-01-2020,07-01-2020)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 ov2 ov1 c2 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01');
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01'); <waiting ...>
+step c2: COMMIT;
+step ov1: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 ov1 ov2 r1 c2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step r1: ROLLBACK;
+step ov2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 ov1 ov2 c1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step c1: COMMIT;
+step ov2: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[01-01-2020,07-01-2020)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 ov2 ov1 c2 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01');
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01'); <waiting ...>
+step c2: COMMIT;
+step ov1: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 ov1 ov2 r1 c2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step r1: ROLLBACK;
+step ov2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 ov1 ov2 c1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step c1: COMMIT;
+step ov2: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[01-01-2020,07-01-2020)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 ov2 ov1 c2 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01');
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01'); <waiting ...>
+step c2: COMMIT;
+step ov1: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "parent_pkey"
+step c1: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 ov1 ov2 r1 c2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step ov1: INSERT INTO parent VALUES ('[5,5]', '2020-01-01', '2020-07-01');
+step ov2: INSERT INTO parent VALUES ('[5,5]', '2020-06-01', '2020-08-01'); <waiting ...>
+step r1: ROLLBACK;
+step ov2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+parent|[5,6)|[06-01-2020,08-01-2020)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gdel1 gins2 c2 c1 n2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gins2 c2 gdel1 c1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT;
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step c1: COMMIT;
+ERROR:  gap between rows of table "chain" violates constraint "chain_pk"
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gdel1 gins2 c2 r1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gdel1 gins2 c2 c1 n2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gins2 c2 gdel1 c1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT;
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step c1: COMMIT;
+ERROR:  gap between rows of table "chain" violates constraint "chain_pk"
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gdel1 gins2 c2 r1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gdel1 gins2 c2 c1 n2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gins2 c2 gdel1 c1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT;
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step c1: COMMIT;
+ERROR:  gap between rows of table "chain" violates constraint "chain_pk"
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gdel1 gins2 c2 r1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gdel1: DELETE FROM chain WHERE d1 = '2020-02-01';
+step gins2: INSERT INTO chain VALUES ('[1,1]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[1,2)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gins1 gnew2 c2 c1 n2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gnew2 gins1 c2 c1 n2 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rc1 rc2 gins1 gnew2 c2 r1 show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gins1 gnew2 c2 c1 n2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gnew2 gins1 c2 c1 n2 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: rr1 rr2 gins1 gnew2 c2 r1 show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gins1 gnew2 c2 c1 n2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gnew2 gins1 c2 c1 n2 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT; <waiting ...>
+step c1: <... completed>
+ERROR:  deadlock detected
+step c2: <... completed>
+step n2: 
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+
+
+starting permutation: sr1 sr2 gins1 gnew2 c2 r1 show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step gins1: INSERT INTO chain VALUES ('[2,2]', '2020-01-01', '2020-02-01');
+step gnew2: INSERT INTO chain VALUES ('[2,2]', '2020-03-01', '2020-04-01');
+step c2: COMMIT; <waiting ...>
+step r1: ROLLBACK;
+step c2: <... completed>
+step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
+			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
+t     |id   |p                      |v  
+------+-----+-----------------------+---
+chain |[1,2)|[01-01-2020,02-01-2020)|   
+chain |[1,2)|[02-01-2020,03-01-2020)|   
+chain |[2,3)|[03-01-2020,04-01-2020)|   
+child |[1,2)|[02-01-2020,11-01-2020)|old
+parent|[1,2)|[01-01-2020,07-01-2020)|   
+parent|[1,2)|[07-01-2020,01-01-2021)|   
+(6 rows)
+

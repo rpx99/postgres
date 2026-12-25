@@ -138,6 +138,7 @@ test: lock-nowait
 test: for-portion-of
 test: for-portion-of-conflict
 test: period-conflict
+test: period-constraint
 test: on-overlap
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
