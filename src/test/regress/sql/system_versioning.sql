@@ -1,0 +1,435 @@
+--
+-- SYSTEM VERSIONING
+--
+-- The actual times differ between runs, so the tests only compare them.
+--
+
+--
+-- CREATE TABLE
+--
+CREATE TABLE sv_short (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+\d+ sv_short
+\d+ sv_short_history
+CREATE TABLE sv_full (
+  id int PRIMARY KEY,
+  x text,
+  s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END,
+  PERIOD FOR SYSTEM_TIME (s, e)
+) WITH SYSTEM VERSIONING (HISTORY TABLE sv_full_old, TIME CONFLICT ADJUST);
+\d+ sv_full
+\d sv_full_old
+-- storage parameters can be combined with it
+CREATE TABLE sv_opts (id int) WITH (fillfactor = 70) WITH SYSTEM VERSIONING;
+SELECT relname, relversioning, reloptions FROM pg_class
+  WHERE relname ~ '^sv_' AND relkind = 'r' ORDER BY relname COLLATE "C";
+SELECT svrelid::regclass, svhistrelid::regclass, svconflict, svsince <= clock_timestamp() AS since_ok
+  FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+SELECT pername, pertype, perstart, perend, perrange, percheck FROM pg_period
+  WHERE perrelid = 'sv_short'::regclass;
+-- a system-time period without versioning just stamps the rows
+CREATE TABLE sv_period (
+  id int,
+  s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END,
+  PERIOD FOR SYSTEM_TIME (s, e));
+INSERT INTO sv_period VALUES (1), (2);
+SELECT s AS s1 FROM sv_period WHERE id = 1 \gset
+UPDATE sv_period SET id = 3 WHERE id = 1;
+SELECT id, s > :'s1' AS later, e FROM sv_period ORDER BY id;
+DROP TABLE sv_period;
+
+-- errors
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START);
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END);
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz, PERIOD FOR SYSTEM_TIME (s, e));
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (e, s));
+CREATE TABLE sv_bad (id int, s timestamp GENERATED ALWAYS AS ROW START, e timestamp GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+CREATE TABLE sv_bad (id int, s timestamptz(3) GENERATED ALWAYS AS ROW START, e timestamptz(3) GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, x));
+CREATE TABLE sv_bad (id int, sys_start int) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (HISTORY TABLE sv_full);
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (HISTORY TABLE a, HISTORY TABLE b);
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (TIME CONFLICT foo);
+CREATE TABLE sv_bad (id int) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_bad () INHERITS (sv_short) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_bad () INHERITS (sv_short);
+CREATE TEMP TABLE sv_bad (id int) WITH SYSTEM VERSIONING ON COMMIT DELETE ROWS;
+-- temporary and unlogged tables have a history of their kind
+CREATE TEMP TABLE sv_temp (id int) WITH SYSTEM VERSIONING;
+CREATE UNLOGGED TABLE sv_unlogged (id int) WITH SYSTEM VERSIONING;
+SELECT relname, relpersistence FROM pg_class WHERE relname ~ '^sv_(temp|unl)' ORDER BY 1;
+DROP TABLE sv_temp, sv_unlogged;
+SELECT relname FROM pg_class WHERE relname ~ '^sv_(temp|unl)';
+
+--
+-- Changes
+--
+INSERT INTO sv_short VALUES (1, 'a'), (2, 'b');
+SELECT * FROM sv_short ORDER BY id;
+SELECT count(DISTINCT sys_start), min(sys_end) FROM sv_short;
+UPDATE sv_short SET x = 'c' WHERE id = 1;
+DELETE FROM sv_short WHERE id = 2;
+SELECT id, h.x AS old, t.x AS new, h.sys_start < h.sys_end AS ok, h.sys_end = t.sys_start AS adjacent
+  FROM sv_short_history h LEFT JOIN sv_short t USING (id) ORDER BY id;
+-- RETURNING gives the right times
+UPDATE sv_short SET x = 'd' RETURNING old.sys_start < new.sys_start AS ok, old.sys_end, new.sys_end;
+SELECT id, x, sys_end = lead(sys_start) OVER (PARTITION BY id ORDER BY sys_start) AS adjacent
+  FROM (SELECT id, x, sys_start, sys_end FROM sv_short_history UNION ALL
+        SELECT id, x, sys_start, sys_end FROM sv_short) s
+  ORDER BY id, sys_start;
+-- the system sets the times, nobody else
+INSERT INTO sv_short (id, sys_start) VALUES (9, now());
+INSERT INTO sv_short (id, sys_end) VALUES (9, now());
+INSERT INTO sv_short (id, sys_start, sys_end) VALUES (9, DEFAULT, DEFAULT);
+UPDATE sv_short SET sys_start = now();
+UPDATE sv_short SET sys_end = now();
+UPDATE sv_short SET sys_start = DEFAULT WHERE id = 9;
+DELETE FROM sv_short WHERE id = 9;
+-- COPY
+COPY sv_short FROM stdin;
+10	x
+11	y
+\.
+COPY sv_short (id, sys_start) FROM stdin;
+\.
+COPY sv_short TO stdout;
+SELECT id, sys_start = max(sys_start) OVER () AS ok FROM sv_short ORDER BY id;
+BEGIN;
+CREATE TABLE sv_freeze (id int) WITH SYSTEM VERSIONING;
+COPY sv_freeze FROM stdin (FREEZE);
+\.
+ROLLBACK;
+DELETE FROM sv_short;
+TRUNCATE sv_short;
+
+--
+-- Several changes in one transaction leave one row, never an empty period
+--
+CREATE TABLE sv_tx (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO sv_tx VALUES (1, 'a');
+BEGIN;
+UPDATE sv_tx SET x = 'b' WHERE id = 1;
+UPDATE sv_tx SET x = 'c' WHERE id = 1;
+INSERT INTO sv_tx VALUES (2, 'x');
+UPDATE sv_tx SET x = 'y' WHERE id = 2;
+DELETE FROM sv_tx WHERE id = 2;
+INSERT INTO sv_tx VALUES (2, 'z');
+SELECT id, x, sys_start = pg_system_time() AS ok FROM sv_tx ORDER BY id;
+COMMIT;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id;
+-- delete and insert the same key again
+BEGIN;
+DELETE FROM sv_tx WHERE id = 1;
+INSERT INTO sv_tx VALUES (1, 'again');
+COMMIT;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id, sys_start;
+-- savepoints
+BEGIN;
+SAVEPOINT s1;
+UPDATE sv_tx SET x = 's1' WHERE id = 1;
+ROLLBACK TO s1;
+UPDATE sv_tx SET x = 's2' WHERE id = 1;
+SAVEPOINT s2;
+UPDATE sv_tx SET x = 's3' WHERE id = 1;
+RELEASE s2;
+UPDATE sv_tx SET x = 's4' WHERE id = 1;
+SAVEPOINT s3;
+DELETE FROM sv_tx WHERE id = 2;
+ROLLBACK TO s3;
+COMMIT;
+SELECT id, x FROM sv_tx ORDER BY id;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id, sys_start;
+-- rolled back, no history
+BEGIN;
+DELETE FROM sv_tx;
+SELECT count(*) FROM sv_tx_history;
+ROLLBACK;
+SELECT count(*) FROM sv_tx_history;
+-- several commands in one: a CTE
+WITH d AS (DELETE FROM sv_tx WHERE id = 1 RETURNING *),
+     u AS (UPDATE sv_tx SET x = 'cte' WHERE id = 2 RETURNING *)
+  SELECT * FROM d UNION ALL SELECT * FROM u;
+SELECT id, x FROM sv_tx_history ORDER BY id, sys_start;
+-- many rows, more than are buffered
+INSERT INTO sv_tx SELECT g, repeat('x', 100) FROM generate_series(1000, 3499) g;
+UPDATE sv_tx SET x = 'many' WHERE id >= 1000;
+SELECT count(*), count(DISTINCT id), bool_and(sys_start < sys_end) FROM sv_tx_history WHERE id >= 1000;
+-- large values
+INSERT INTO sv_tx SELECT 5000, string_agg(sha256(g::text::bytea)::text, '') FROM generate_series(1, 500) g;
+SELECT md5(x) AS toasted FROM sv_tx WHERE id = 5000 \gset
+UPDATE sv_tx SET x = 'small' WHERE id = 5000;
+VACUUM sv_tx;
+SELECT md5(x) = :'toasted' AS same, pg_column_size(x) > 10000 AS large FROM sv_tx_history WHERE id = 5000;
+DROP TABLE sv_tx;
+
+--
+-- pg_system_time() and pg_system_time_horizon()
+--
+CREATE TABLE sv_time (id int) WITH SYSTEM VERSIONING;
+SELECT pg_system_time();
+BEGIN;
+SELECT pg_system_time();
+SELECT pg_system_time_horizon() > now() AS ok;
+INSERT INTO sv_time VALUES (1);
+SELECT pg_system_time() AS t \gset
+SELECT :'t' > now() AS late, pg_system_time_horizon() < :'t' AS horizon;
+UPDATE sv_time SET id = 2;
+SELECT pg_system_time() = :'t' AS stable, sys_start = :'t' AS used FROM sv_time;
+SAVEPOINT s;
+UPDATE sv_time SET id = 2;
+ROLLBACK TO s;
+SELECT pg_system_time() = :'t' AS stable;
+COMMIT;
+SELECT pg_system_time();
+SELECT pg_system_time_horizon() >= :'t' AS ok;
+-- it can't be asked for by a parallel worker, and it isn't constant
+EXPLAIN (COSTS OFF) SELECT * FROM sv_time WHERE sys_start = pg_system_time();
+DROP TABLE sv_time;
+
+--
+-- INSERT ... ON CONFLICT, MERGE
+--
+CREATE TABLE sv_m (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO sv_m VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO sv_m VALUES (1, 'a2'), (4, 'd') ON CONFLICT (id) DO UPDATE SET x = excluded.x;
+INSERT INTO sv_m VALUES (1, 'a3') ON CONFLICT DO NOTHING;
+SELECT id, x FROM sv_m_history ORDER BY id, sys_start;
+MERGE INTO sv_m USING (VALUES (1, 'm1'), (2, NULL), (7, 'm7')) v (id, x) ON sv_m.id = v.id
+  WHEN MATCHED AND v.x IS NULL THEN DELETE
+  WHEN MATCHED THEN UPDATE SET x = v.x
+  WHEN NOT MATCHED THEN INSERT VALUES (v.id, v.x);
+SELECT id, x FROM sv_m ORDER BY id;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_m_history ORDER BY id, sys_start;
+DROP TABLE sv_m;
+
+--
+-- Triggers can't change the times, and don't fire for the history
+--
+CREATE TABLE sv_trig (id int PRIMARY KEY, x text, up text GENERATED ALWAYS AS (upper(x)) STORED,
+  v text GENERATED ALWAYS AS (lower(x)) VIRTUAL) WITH SYSTEM VERSIONING;
+CREATE FUNCTION sv_trig_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % %: old % %, new % %', TG_WHEN, TG_LEVEL, TG_OP, OLD.x, OLD.sys_start IS NULL, NEW.x, NEW.sys_start IS NULL;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF TG_WHEN = 'BEFORE' THEN
+    NEW.x := NEW.x || '!';
+    NEW.sys_start := '2000-01-01';
+    NEW.sys_end := '2000-01-01';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER t1 BEFORE INSERT OR UPDATE OR DELETE ON sv_trig FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+CREATE TRIGGER t2 AFTER INSERT OR UPDATE OR DELETE ON sv_trig FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+INSERT INTO sv_trig VALUES (1, 'a');
+UPDATE sv_trig SET x = 'b';
+SELECT *, sys_start > '2020-01-01' AS ok, sys_end FROM sv_trig;
+DELETE FROM sv_trig;
+SELECT id, x, up, v, sys_start < sys_end AS ok FROM sv_trig_history ORDER BY sys_start;
+CREATE TRIGGER t1 BEFORE INSERT ON sv_trig_history FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+-- an AFTER trigger sees the history of the statement
+CREATE FUNCTION sv_trig_fn2() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'history: %', (SELECT count(*) FROM sv_trig_history);
+  RETURN NULL;
+END $$;
+DROP TRIGGER t1 ON sv_trig;
+DROP TRIGGER t2 ON sv_trig;
+CREATE TRIGGER t3 AFTER DELETE ON sv_trig FOR EACH STATEMENT EXECUTE FUNCTION sv_trig_fn2();
+INSERT INTO sv_trig VALUES (1, 'a'), (2, 'b');
+DELETE FROM sv_trig;
+DROP TABLE sv_trig;
+DROP FUNCTION sv_trig_fn, sv_trig_fn2;
+
+--
+-- Bitemporal tables
+--
+CREATE TABLE sv_bi (id int4range, x text, a date, b date, PERIOD FOR p (a, b),
+  PRIMARY KEY (id, p WITHOUT OVERLAPS)) WITH SYSTEM VERSIONING;
+\d+ sv_bi_history
+INSERT INTO sv_bi VALUES ('[1,2)', 'one', '2020-01-01', '2021-01-01');
+UPDATE sv_bi FOR PORTION OF p FROM '2020-03-01' TO '2020-06-01' SET x = 'two';
+SELECT id, x, a, b, sys_start = max(sys_start) OVER () AS ok FROM sv_bi ORDER BY a;
+SELECT id, x, a, b, p, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY a;
+DELETE FROM sv_bi FOR PORTION OF p FROM '2020-04-01' TO '2020-05-01';
+SELECT id, x, a, b FROM sv_bi ORDER BY a;
+SELECT id, x, a, b, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY sys_start, a;
+-- in one transaction, there is only one old version
+BEGIN;
+UPDATE sv_bi FOR PORTION OF p FROM '2020-01-10' TO '2020-01-20' SET x = 'three';
+UPDATE sv_bi FOR PORTION OF p FROM '2020-01-12' TO '2020-01-14' SET x = 'four';
+DELETE FROM sv_bi FOR PORTION OF p FROM '2020-01-13' TO '2020-01-18';
+COMMIT;
+SELECT id, x, a, b, sys_start = max(sys_start) OVER () AS newest FROM sv_bi ORDER BY a;
+SELECT id, x, a, b, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY sys_start, a, sys_end;
+DROP TABLE sv_bi;
+
+--
+-- Foreign keys
+--
+CREATE TABLE sv_pk (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_fk (id int PRIMARY KEY, pid int REFERENCES sv_pk ON DELETE CASCADE ON UPDATE CASCADE) WITH SYSTEM VERSIONING;
+INSERT INTO sv_pk VALUES (1), (2);
+INSERT INTO sv_fk VALUES (10, 1), (20, 2);
+INSERT INTO sv_fk VALUES (30, 3);
+BEGIN;
+INSERT INTO sv_pk VALUES (3);
+INSERT INTO sv_fk VALUES (30, 3);
+COMMIT;
+DELETE FROM sv_pk WHERE id = 1;
+UPDATE sv_pk SET id = 5 WHERE id = 2;
+SELECT id, pid FROM sv_fk ORDER BY id;
+SELECT f.id, pid, f.sys_end = p.sys_end AS same FROM sv_fk_history f JOIN sv_pk_history p ON pid = p.id ORDER BY 1;
+DROP TABLE sv_fk, sv_pk;
+
+--
+-- The history can't be changed directly
+--
+INSERT INTO sv_short_history VALUES (1);
+UPDATE sv_short_history SET x = '';
+DELETE FROM sv_short_history;
+MERGE INTO sv_short_history USING (VALUES (1)) v(i) ON true WHEN MATCHED THEN DELETE;
+COPY sv_short_history FROM stdin;
+\.
+TRUNCATE sv_short_history;
+TRUNCATE sv_short CASCADE;
+DROP TABLE sv_short_history;
+DROP TABLE sv_short_history CASCADE;
+DROP INDEX sv_short_history_id_sys_end_idx;
+CREATE VIEW sv_view AS SELECT * FROM sv_short_history;
+DELETE FROM sv_view;
+DROP VIEW sv_view;
+ALTER TABLE sv_short_history ADD COLUMN y int;
+ALTER TABLE sv_short_history DROP COLUMN x;
+ALTER TABLE sv_short_history ADD CHECK (id > 0);
+ALTER TABLE sv_short_history SET SYSTEM VERSIONING;
+ALTER TABLE sv_short_history DROP SYSTEM VERSIONING;
+ALTER TABLE sv_short_history INHERIT sv_short;
+CREATE UNIQUE INDEX ON sv_short_history (id);
+-- but it can be read, indexed, analyzed and vacuumed
+CREATE INDEX sv_hist_idx ON sv_short_history (x);
+VACUUM ANALYZE sv_short_history;
+CLUSTER sv_short_history USING sv_hist_idx;
+REINDEX TABLE sv_short_history;
+DROP INDEX sv_hist_idx;
+SELECT count(*) FROM sv_short_history;
+
+--
+-- ALTER TABLE
+--
+-- structural changes aren't supported yet
+ALTER TABLE sv_short ADD COLUMN y int;
+ALTER TABLE sv_short DROP COLUMN x;
+ALTER TABLE sv_short RENAME COLUMN x TO y;
+ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
+ALTER TABLE sv_short DROP CONSTRAINT sv_short_pkey;
+ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
+ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
+ALTER TABLE sv_short DROP CONSTRAINT sv_short_sys_start_not_null;
+ALTER TABLE sv_short ALTER COLUMN sys_start SET DEFAULT now();
+ALTER TABLE sv_short ALTER COLUMN sys_end DROP EXPRESSION;
+ALTER TABLE sv_short ATTACH PARTITION sv_full DEFAULT;
+-- other changes are
+ALTER TABLE sv_short SET (fillfactor = 80);
+ALTER TABLE sv_short ALTER COLUMN x SET DEFAULT 'def';
+ALTER TABLE sv_short RENAME TO sv_short2;
+ALTER TABLE sv_short2 RENAME TO sv_short;
+CREATE INDEX ON sv_short (x);
+-- the owner of the history follows
+CREATE ROLE regress_sv_owner;
+CREATE TABLE sv_owner (id int) WITH SYSTEM VERSIONING;
+ALTER TABLE sv_owner_history OWNER TO regress_sv_owner;
+ALTER TABLE sv_owner OWNER TO regress_sv_owner;
+SELECT relname, relowner::regrole FROM pg_class WHERE relname ~ '^sv_owner' AND relkind = 'r' ORDER BY 1;
+DROP TABLE sv_owner;
+DROP ROLE regress_sv_owner;
+
+-- time conflicts
+ALTER TABLE sv_short SET SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass;
+ALTER TABLE sv_short SET SYSTEM VERSIONING (TIME CONFLICT ERROR);
+SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass;
+ALTER TABLE sv_short SET SYSTEM VERSIONING (HISTORY TABLE foo);
+ALTER TABLE sv_short SET SYSTEM VERSIONING;
+
+-- existing tables
+CREATE TABLE sv_alter (id int PRIMARY KEY, x text);
+INSERT INTO sv_alter VALUES (1, 'a'), (2, 'b');
+ALTER TABLE sv_alter ADD COLUMN s timestamptz GENERATED ALWAYS AS ROW START;
+ALTER TABLE sv_alter ADD PERIOD FOR SYSTEM_TIME (x, x);
+ALTER TABLE sv_alter SET SYSTEM VERSIONING (HISTORY TABLE sv_alter_h);
+\d+ sv_alter
+SELECT count(DISTINCT sys_start), min(sys_start) = min(svsince) AS ok
+  FROM sv_alter, pg_system_versioning WHERE svrelid = 'sv_alter'::regclass;
+UPDATE sv_alter SET x = 'c' WHERE id = 1;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_alter_h;
+-- without versioning, changes aren't recorded
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING;
+UPDATE sv_alter SET x = 'd' WHERE id = 1;
+SELECT id, x FROM sv_alter_h;
+\d sv_alter
+-- the history is a normal table now
+DELETE FROM sv_alter_h;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING (HISTORY TABLE sv_alter_h);
+DROP TABLE sv_alter_h;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING;
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING DROP HISTORY;
+SELECT to_regclass('sv_alter_history');
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING;
+ALTER TABLE sv_alter DROP COLUMN sys_end;
+ALTER TABLE sv_alter DROP PERIOD FOR SYSTEM_TIME;
+\d+ sv_alter
+-- set up and used in the same transaction
+BEGIN;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING;
+UPDATE sv_alter SET x = 'e' WHERE id = 1;
+DELETE FROM sv_alter WHERE id = 2;
+INSERT INTO sv_alter VALUES (3, 'f');
+COMMIT;
+SELECT id, x FROM sv_alter ORDER BY id;
+SELECT count(*) FROM sv_alter_history;
+DROP TABLE sv_alter;
+
+-- versioning set up in a transaction that has a system time already
+CREATE TABLE sv_late (id int, s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+INSERT INTO sv_late VALUES (1);
+BEGIN;
+INSERT INTO sv_short VALUES (100, 'x');
+ALTER TABLE sv_late SET SYSTEM VERSIONING;
+UPDATE sv_late SET id = 2;
+SELECT id, s <= svsince AS ok FROM sv_late, pg_system_versioning WHERE svrelid = 'sv_late'::regclass;
+COMMIT;
+UPDATE sv_late SET id = 3;
+SELECT id, s < e AS ok FROM sv_late_history ORDER BY id;
+DROP TABLE sv_late;
+
+-- a primary key added later
+CREATE TABLE sv_nopk (id int NOT NULL, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_nopk VALUES (1, 1), (1, 1), (2, 2);
+UPDATE sv_nopk SET x = 2 WHERE id = 1;
+DELETE FROM sv_nopk WHERE ctid = (SELECT min(ctid) FROM sv_nopk WHERE id = 1);
+\d sv_nopk_history
+ALTER TABLE sv_nopk ADD PRIMARY KEY (id);
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
+ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
+ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+INSERT INTO sv_nopk VALUES (3, 3);
+SELECT id, x FROM sv_nopk ORDER BY id;
+DROP TABLE sv_nopk;
+
+--
+-- LIKE copies the period, but not the versioning
+--
+CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL);
+\d sv_like
+CREATE TABLE sv_like2 (LIKE sv_full);
+\d sv_like2
+DROP TABLE sv_like, sv_like2;
+
+--
+-- Dependent objects go away with the table
+--
+DROP TABLE sv_short, sv_full, sv_opts;
+SELECT count(*) FROM pg_system_versioning;
+SELECT relname FROM pg_class WHERE relname ~ '^sv_';

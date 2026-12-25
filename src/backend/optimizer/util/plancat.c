@@ -2745,6 +2745,14 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 
 	if (constr && constr->has_generated_stored)
 	{
+		/* the start of system time changes with every update */
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			if (TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+				dependentCols = bms_add_member(dependentCols,
+											   i + 1 - FirstLowInvalidHeapAttributeNumber);
+		}
+
 		for (int i = 0; i < constr->num_defval; i++)
 		{
 			AttrDefault *defval = &constr->defval[i];

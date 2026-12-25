@@ -27,6 +27,7 @@
 #include "catalog/pg_am_d.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "executor/nodeModifyTable.h"
 #include "replication/conflict.h"
 #include "replication/logicalrelation.h"
@@ -1016,6 +1017,9 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		List	   *conflictindexes;
 		bool		conflict = false;
 
+		if (RelationIsSystemVersioned(rel))
+			ExecVersioningBeginChange(resultRelInfo, estate, tid);
+
 		/* Compute stored generated columns */
 		if (rel->rd_att->constr &&
 			rel->rd_att->constr->has_generated_stored)
@@ -1030,6 +1034,12 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 
 		simple_table_tuple_update(rel, tid, slot, estate->es_snapshot,
 								  &update_indexes);
+
+		if (RelationIsSystemVersioned(rel))
+		{
+			ExecVersioningSaveOldRow(resultRelInfo, estate);
+			ExecVersioningFlush(estate);
+		}
 
 		conflictindexes = resultRelInfo->ri_onConflictArbiterIndexes;
 
@@ -1093,8 +1103,17 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 
 	if (!skip_tuple)
 	{
+		if (RelationIsSystemVersioned(rel))
+			ExecVersioningBeginChange(resultRelInfo, estate, tid);
+
 		/* OK, delete the tuple */
 		simple_table_tuple_delete(rel, tid, estate->es_snapshot);
+
+		if (RelationIsSystemVersioned(rel))
+		{
+			ExecVersioningSaveOldRow(resultRelInfo, estate);
+			ExecVersioningFlush(estate);
+		}
 
 		/* AFTER ROW DELETE Triggers */
 		ExecARDeleteTriggers(estate, resultRelInfo,
@@ -1246,6 +1265,14 @@ CheckSubscriptionTargetRel(Oid relid, char remoterelkind,
 				 errmsg("cannot use relation \"%s.%s\" as logical replication target",
 						nspname, relname),
 				 errdetail("This operation is not supported for system tables.")));
+
+	/* The history is written by the system only. */
+	if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot use relation \"%s.%s\" as logical replication target",
+						nspname, relname),
+				 errdetail("This operation is not supported for history tables.")));
 
 	/*
 	 * Reject temporary relations.  Accessing a temporary relation of another

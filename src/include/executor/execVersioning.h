@@ -1,0 +1,38 @@
+/*-------------------------------------------------------------------------
+ *
+ * execVersioning.h
+ *	  prototypes for execVersioning.c
+ *
+ * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1994, Regents of the University of California
+ *
+ * src/include/executor/execVersioning.h
+ *
+ *-------------------------------------------------------------------------
+ */
+#ifndef EXECVERSIONING_H
+#define EXECVERSIONING_H
+
+#include "nodes/execnodes.h"
+
+/* Does this relation have system versioning? */
+#define RelationIsSystemVersioned(rel) \
+	((rel)->rd_rel->relversioning == RELVERSIONING_CURRENT)
+
+extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
+									  EState *estate, ItemPointer tupleid);
+extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
+									 EState *estate);
+extern void ExecVersioningBeginLeftovers(ResultRelInfo *resultRelInfo);
+extern void ExecVersioningEndLeftovers(ResultRelInfo *resultRelInfo);
+extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
+										  EState *estate, TupleTableSlot *slot,
+										  CmdType cmdtype);
+extern void ExecVersioningCheckKey(ResultRelInfo *resultRelInfo,
+								   EState *estate, TupleTableSlot *slot,
+								   bool update);
+extern void ExecVersioningRecheckKey(Relation rel, TupleTableSlot *slot);
+extern void ExecVersioningFlush(EState *estate);
+extern void ExecVersioningClose(EState *estate);
+
+#endif							/* EXECVERSIONING_H */

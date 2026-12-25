@@ -590,6 +590,9 @@ typedef struct ResultRelInfo
 	/* Have the projection and the slots above been initialized? */
 	bool		ri_projectNewInfoValid;
 
+	/* state of system versioning; see execVersioning.c */
+	struct ResultRelVersioning *ri_Versioning;
+
 	/* updates do LockTuple() before oldtup read; see README.tuplock */
 	bool		ri_needLockTagTuple;
 
@@ -776,6 +779,10 @@ typedef struct EState
 	List	   *es_opened_result_relations; /* List of non-NULL entries in
 											 * es_result_relations in no
 											 * specific order */
+	List	   *es_versioned_result_relations;	/* List of states of system
+												 * versioning, one for each
+												 * result relation that needed
+												 * it */
 
 	PartitionDirectory es_partition_directory;	/* for PartitionDesc lookup */
 

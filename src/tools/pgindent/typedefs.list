@@ -1259,6 +1259,7 @@ HeapTupleHeader
 HeapTupleHeaderData
 HeapTupleTableSlot
 HistControl
+HistoryKey
 HostCacheEntry
 HostsFileLoadResult
 HostsLine
@@ -2678,6 +2679,7 @@ RestorePass
 RestrictInfo
 Result
 ResultRelInfo
+ResultRelVersioning
 ResultState
 ResultType
 RetainDeadTuplesData

@@ -38,6 +38,7 @@
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_index.h"
 #include "catalog/pg_namespace.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
@@ -83,18 +84,19 @@
 #define RI_PLAN_CHECK_LOOKUPPK			1
 #define RI_PLAN_CHECK_LOOKUPPK_FROM_PK	2
 #define RI_PLAN_COVERED_PERIOD			3
-#define RI_PLAN_LAST_ON_PK				RI_PLAN_COVERED_PERIOD
+#define RI_PLAN_LATER_PK				4
+#define RI_PLAN_LAST_ON_PK				RI_PLAN_LATER_PK
 /* these queries are executed against the FK (referencing) table: */
-#define RI_PLAN_CASCADE_ONDELETE		4
-#define RI_PLAN_NO_ACTION				5
+#define RI_PLAN_CASCADE_ONDELETE		5
+#define RI_PLAN_NO_ACTION				6
 /* For RESTRICT, the same plan can be used for both ON DELETE and ON UPDATE triggers. */
-#define RI_PLAN_RESTRICT				6
-#define RI_PLAN_SETNULL_ONDELETE		7
-#define RI_PLAN_SETNULL_ONUPDATE		8
-#define RI_PLAN_SETDEFAULT_ONDELETE		9
-#define RI_PLAN_SETDEFAULT_ONUPDATE		10
-#define RI_PLAN_CASCADE_ONUPDATE		11
-#define RI_PLAN_TAKEN_OVER				12
+#define RI_PLAN_RESTRICT				7
+#define RI_PLAN_SETNULL_ONDELETE		8
+#define RI_PLAN_SETNULL_ONUPDATE		9
+#define RI_PLAN_SETDEFAULT_ONDELETE		10
+#define RI_PLAN_SETDEFAULT_ONUPDATE		11
+#define RI_PLAN_CASCADE_ONUPDATE		12
+#define RI_PLAN_TAKEN_OVER				13
 
 #define MAX_QUOTED_NAME_LEN  (NAMEDATALEN*2+3)
 #define MAX_QUOTED_REL_NAME_LEN  (MAX_QUOTED_NAME_LEN*2)
@@ -261,6 +263,8 @@ static List *ri_plan_dead_list = NIL;
 static bool ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 							  TupleTableSlot *oldslot,
 							  const RI_ConstraintInfo *riinfo);
+static void ri_CheckLaterPk(const RI_ConstraintInfo *riinfo,
+							Relation fk_rel, TupleTableSlot *newslot);
 static Datum ri_restrict(TriggerData *trigdata, bool is_no_action);
 static Datum ri_set(TriggerData *trigdata, bool is_set_null, int tgkind);
 static bool ri_ConstraintHasPeriod(TriggerData *trigdata);
@@ -491,7 +495,11 @@ RI_FKey_check(TriggerData *trigdata)
 	 */
 	if (ri_fastpath_is_applicable(riinfo) &&
 		ri_FastPathCheck(riinfo, fk_rel, newslot))
+	{
+		if (fk_rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+			ri_CheckLaterPk(riinfo, fk_rel, newslot);
 		return PointerGetDatum(NULL);
+	}
 
 	SPI_connect();
 
@@ -609,7 +617,150 @@ RI_FKey_check(TriggerData *trigdata)
 
 	table_close(pk_rel, RowShareLock);
 
+	if (fk_rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+		ri_CheckLaterPk(riinfo, fk_rel, newslot);
+
 	return PointerGetDatum(NULL);
+}
+
+
+/*
+ * ri_CheckLaterPk -
+ *
+ * For a new row of a system-versioned FK table, check that no matching row of
+ * the PK table has a later start of system time.  Otherwise, the row would
+ * have no counterpart in the PK table as of the time in between.  That can
+ * happen if transactions commit in a different order than that of their
+ * system times.
+ *
+ * The caller must have checked that the FK's period, if any, is covered, and
+ * that has locked the matching rows of the PK table.
+ */
+static void
+ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
+				TupleTableSlot *newslot)
+{
+	Relation	pk_rel;
+	FormData_pg_period fk_period;
+	FormData_pg_period pk_period;
+	RI_QueryKey qkey;
+	SPIPlanPtr	qplan;
+	Oid			save_userid;
+	int			save_sec_context;
+	int			spi_result;
+	int			exec_depth;
+	Datum		vals[RI_MAX_NUMKEYS + 1];
+	char		nulls[RI_MAX_NUMKEYS + 1];
+	bool		isnull;
+
+	pk_rel = table_open(riinfo->pk_relid, RowShareLock);
+	if (pk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+	{
+		table_close(pk_rel, RowShareLock);
+		return;
+	}
+
+	if (!GetSystemPeriod(RelationGetRelid(fk_rel), &fk_period) ||
+		!GetSystemPeriod(RelationGetRelid(pk_rel), &pk_period))
+		elog(ERROR, "cache lookup failed for system-time period");
+
+	SPI_connect();
+
+	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_LATER_PK);
+
+	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+	{
+		StringInfoData querybuf;
+		char		pkrelname[MAX_QUOTED_REL_NAME_LEN];
+		char		attname[MAX_QUOTED_NAME_LEN];
+		char		paramname[16];
+		const char *querysep;
+		Oid			queryoids[RI_MAX_NUMKEYS + 1];
+
+		/* ----------
+		 * The query string built is
+		 *	SELECT 1 FROM ONLY <pktable> x WHERE pkatt1 = $1 [AND ...]
+		 *		   AND x.pkstart > $n
+		 * For temporal FKs, the comparison of the period uses && instead.
+		 * ----------
+		 */
+		initStringInfo(&querybuf);
+		quoteRelationName(pkrelname, pk_rel);
+		appendStringInfo(&querybuf, "SELECT 1 FROM ONLY %s x", pkrelname);
+		querysep = "WHERE";
+		for (int i = 0; i < riinfo->nkeys; i++)
+		{
+			Oid			pk_type = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+			Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[i]);
+
+			quoteOneName(attname,
+						 RIAttName(pk_rel, riinfo->pk_attnums[i]));
+			sprintf(paramname, "$%d", i + 1);
+			ri_GenerateQual(&querybuf, querysep,
+							attname, pk_type,
+							riinfo->pf_eq_oprs[i],
+							paramname, fk_type);
+			querysep = "AND";
+			queryoids[i] = fk_type;
+		}
+		quoteOneName(attname, RIAttName(pk_rel, pk_period.perstart));
+		appendStringInfo(&querybuf,
+						 " AND x.%s OPERATOR(pg_catalog.>) $%d",
+						 attname, riinfo->nkeys + 1);
+		queryoids[riinfo->nkeys] = TIMESTAMPTZOID;
+
+		/* Prepare and save the plan */
+		qplan = ri_PlanCheck(querybuf.data, riinfo->nkeys + 1, queryoids,
+							 &qkey, fk_rel, pk_rel);
+	}
+
+	ri_ExtractValues(fk_rel, newslot, riinfo, false, vals, nulls);
+	vals[riinfo->nkeys] = slot_getattr(newslot, fk_period.perstart, &isnull);
+	Assert(!isnull);
+	nulls[riinfo->nkeys] = ' ';
+
+	/*
+	 * Look at the latest state, no matter what the transaction snapshot sees.
+	 * This raises an error at worst, so it can't break the isolation level.
+	 */
+	GetUserIdAndSecContext(&save_userid, &save_sec_context);
+	SetUserIdAndSecContext(RelationGetForm(pk_rel)->relowner,
+						   save_sec_context | SECURITY_LOCAL_USERID_CHANGE |
+						   SECURITY_NOFORCE_RLS);
+	exec_depth = ri_PushExecutingPlan(qplan);
+	PG_TRY();
+	{
+		CommandCounterIncrement();
+		spi_result = SPI_execute_snapshot(qplan, vals, nulls,
+										  GetLatestSnapshot(), InvalidSnapshot,
+										  false, false, 1);
+	}
+	PG_FINALLY();
+	{
+		ri_executing_depth = exec_depth;
+	}
+	PG_END_TRY();
+	SetUserIdAndSecContext(save_userid, save_sec_context);
+	if (ri_plan_dead_list != NIL)
+		ri_FreeDeadPlans();
+
+	if (spi_result != SPI_OK_SELECT)
+		elog(ERROR, "SPI_execute_snapshot returned %s", SPI_result_code_string(spi_result));
+
+	if (SPI_processed != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to a later change in system time"),
+				 errdetail("A row of table \"%s\" references a row of table \"%s\" with a later system time.",
+						   RelationGetRelationName(fk_rel),
+						   RelationGetRelationName(pk_rel)),
+				 errhint("The transaction might succeed if retried."),
+				 errtableconstraint(fk_rel, NameStr(riinfo->conname))));
+
+	if (SPI_finish() != SPI_OK_FINISH)
+		elog(ERROR, "SPI_finish failed");
+
+	table_close(pk_rel, RowShareLock);
 }
 
 

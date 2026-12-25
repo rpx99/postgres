@@ -48,6 +48,7 @@
 #include "commands/matview.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "executor/execPartition.h"
 #include "executor/instrument.h"
 #include "executor/nodeSubplan.h"
@@ -449,6 +450,10 @@ standard_ExecutorFinish(QueryDesc *queryDesc)
 
 	/* Run ModifyTable nodes to completion */
 	ExecPostprocessPlan(estate);
+
+	/* Write old rows of system-versioned tables to the history */
+	if (estate->es_versioned_result_relations != NIL)
+		ExecVersioningFlush(estate);
 
 	/* Execute queued AFTER triggers, unless told not to */
 	if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
@@ -1099,6 +1104,14 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			/* Likewise, ON OVERLAP REPLACE needs DELETE. */
 			if (onConflictAction == ONCONFLICT_OVERLAP_REPLACE)
 				CheckCmdReplicaIdentity(resultRel, CMD_DELETE);
+
+			/* The history is written by the system only. */
+			if (resultRel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+				ereport(ERROR,
+						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+						 errmsg("cannot change history table \"%s\"",
+								RelationGetRelationName(resultRel)),
+						 errdetail("The rows of a history table are written by system versioning only.")));
 			break;
 		case RELKIND_SEQUENCE:
 			ereport(ERROR,
@@ -1610,6 +1623,10 @@ void
 ExecCloseResultRelations(EState *estate)
 {
 	ListCell   *l;
+
+	/* close history tables of system-versioned result relations */
+	if (estate->es_versioned_result_relations != NIL)
+		ExecVersioningClose(estate);
 
 	/*
 	 * close indexes of result relation(s) if any.  (Rels themselves are

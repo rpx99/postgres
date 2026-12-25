@@ -262,6 +262,7 @@
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "executor/execPartition.h"
 #include "libpq/pqformat.h"
 #include "miscadmin.h"
@@ -938,6 +939,9 @@ finish_edata(ApplyExecutionData *edata)
 
 	/* Handle any queued AFTER triggers. */
 	AfterTriggerEndQuery(estate);
+
+	/* Close history tables of system-versioned relations. */
+	ExecVersioningClose(estate);
 
 	/* Shut down tuple routing, if any was done. */
 	if (edata->proute)

@@ -64,6 +64,7 @@
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "executor/instrument.h"
 #include "executor/nodeModifyTable.h"
 #include "foreign/fdwapi.h"
@@ -84,6 +85,7 @@
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 
 
 typedef struct MTTargetRelLookup
@@ -593,6 +595,20 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 		{
 			Expr	   *expr;
 
+			/*
+			 * The start of system time has no expression, and it changes with
+			 * every update.
+			 */
+			if (attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			{
+				ri_NumGeneratedNeeded++;
+				if (cmdtype == CMD_UPDATE)
+					resultRelInfo->ri_extraUpdatedCols =
+						bms_add_member(resultRelInfo->ri_extraUpdatedCols,
+									   i + 1 - FirstLowInvalidHeapAttributeNumber);
+				continue;
+			}
+
 			/* Fetch the GENERATED AS expression tree */
 			expr = (Expr *) build_column_default(rel, i + 1);
 			if (expr == NULL)
@@ -674,6 +690,7 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	MemoryContext oldContext;
 	Datum	   *values;
 	bool	   *nulls;
+	int			rowstart = -1;
 
 	/* We should not be called unless this is true */
 	Assert(tupdesc->constr && tupdesc->constr->has_generated_stored);
@@ -732,6 +749,9 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 			values[i] = val;
 			nulls[i] = isnull;
 		}
+		else if (attr->attgenerated &&
+				 TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			rowstart = i;
 		else
 		{
 			if (!nulls[i])
@@ -742,7 +762,22 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	ExecClearTuple(slot);
 	memcpy(slot->tts_values, values, sizeof(*values) * natts);
 	memcpy(slot->tts_isnull, nulls, sizeof(*nulls) * natts);
+	if (rowstart >= 0)
+	{
+		slot->tts_values[rowstart] = (Datum) 0;
+		slot->tts_isnull[rowstart] = true;
+	}
 	ExecStoreVirtualTuple(slot);
+
+	/* This needs the rest of the row, so it has to come last */
+	if (rowstart >= 0)
+	{
+		TimestampTz start = ExecVersioningRowStart(resultRelInfo, estate,
+												   slot, cmdtype);
+
+		slot->tts_values[rowstart] = TimestampTzGetDatum(start);
+		slot->tts_isnull[rowstart] = false;
+	}
 	ExecMaterializeSlot(slot);
 
 	MemoryContextSwitchTo(oldContext);
@@ -1706,7 +1741,14 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 			target->fpt_haveLeftovers = true;
 		}
 
-		ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
+		if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+		{
+			ExecVersioningBeginLeftovers(resultRelInfo);
+			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
+			ExecVersioningEndLeftovers(resultRelInfo);
+		}
+		else
+			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
 	}
 
 	list_free_deep(leftovers);
@@ -2507,18 +2549,28 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			  ItemPointer tupleid, bool changingPart)
 {
 	EState	   *estate = context->estate;
+	bool		versioned = RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc);
 	uint32		options = 0;
+	TM_Result	result;
+
+	if (versioned)
+		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
 
 	if (changingPart)
 		options |= TABLE_DELETE_CHANGING_PARTITION;
 
-	return table_tuple_delete(resultRelInfo->ri_RelationDesc, tupleid,
-							  estate->es_output_cid,
-							  options,
-							  estate->es_snapshot,
-							  estate->es_crosscheck_snapshot,
-							  true /* wait for commit */ ,
-							  &context->tmfd);
+	result = table_tuple_delete(resultRelInfo->ri_RelationDesc, tupleid,
+								estate->es_output_cid,
+								options,
+								estate->es_snapshot,
+								estate->es_crosscheck_snapshot,
+								true /* wait for commit */ ,
+								&context->tmfd);
+
+	if (versioned && result == TM_Ok)
+		ExecVersioningSaveOldRow(resultRelInfo, estate);
+
+	return result;
 }
 
 /*
@@ -3241,6 +3293,9 @@ ExecUpdateAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 * BEFORE triggers of the new partition, however.
 	 */
 lreplace:
+	if (RelationIsSystemVersioned(resultRelationDesc))
+		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
+
 	/* Fill in GENERATEd columns */
 	ExecUpdatePrepareSlot(resultRelInfo, slot, estate);
 
@@ -3365,6 +3420,9 @@ lreplace:
 								true /* wait for commit */ ,
 								&context->tmfd, &updateCxt->lockmode,
 								&updateCxt->updateIndexes);
+
+	if (result == TM_Ok && RelationIsSystemVersioned(resultRelationDesc))
+		ExecVersioningSaveOldRow(resultRelInfo, estate);
 
 	return result;
 }

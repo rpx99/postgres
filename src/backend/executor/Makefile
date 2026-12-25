@@ -30,6 +30,7 @@ OBJS = \
 	execScan.o \
 	execTuples.o \
 	execUtils.o \
+	execVersioning.o \
 	functions.o \
 	instrument.o \
 	nodeAgg.o \

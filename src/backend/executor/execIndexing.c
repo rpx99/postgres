@@ -113,6 +113,7 @@
 #include "catalog/index.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "storage/lmgr.h"
@@ -527,6 +528,17 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 				  !indexRelation->rd_index->indstmtend) || applyNoDupErr) &&
 				specConflict)
 				*specConflict = true;
+		}
+		else if (indexRelation->rd_index->indisprimary &&
+				 RelationIsSystemVersioned(heapRelation))
+		{
+			/*
+			 * The key is unique among the current rows.  It must not have
+			 * been in use at a later system time than ours, either.  If the
+			 * constraint is rechecked later, that's done there.
+			 */
+			ExecVersioningCheckKey(resultRelInfo, estate, slot,
+								   (flags & EIIT_IS_UPDATE) != 0);
 		}
 	}
 

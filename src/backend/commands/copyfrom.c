@@ -891,6 +891,15 @@ CopyFrom(CopyFromState cstate)
 					 errmsg("cannot perform COPY FREEZE on a foreign table")));
 
 		/*
+		 * System versioning needs to know whether a row was written by the
+		 * current transaction, which can't be told from a frozen row.
+		 */
+		if (cstate->rel->rd_rel->relversioning != RELVERSIONING_NONE)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("cannot perform COPY FREEZE on a system-versioned table")));
+
+		/*
 		 * Tolerate one registration for the benefit of FirstXactSnapshot.
 		 * Scan-bearing queries generally create at least two registrations,
 		 * though relying on that is fragile, as is ignoring ActiveSnapshot.

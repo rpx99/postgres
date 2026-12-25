@@ -1,0 +1,1046 @@
+--
+-- SYSTEM VERSIONING
+--
+-- The actual times differ between runs, so the tests only compare them.
+--
+--
+-- CREATE TABLE
+--
+CREATE TABLE sv_short (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+\d+ sv_short
+                                                       Table "public.sv_short"
+  Column   |           Type           | Collation | Nullable |            Default            | Storage  | Stats target | Description 
+-----------+--------------------------+-----------+----------+-------------------------------+----------+--------------+-------------
+ id        | integer                  |           | not null |                               | plain    |              | 
+ x         | text                     |           |          |                               | extended |              | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start | plain    |              | 
+ sys_end   | timestamp with time zone |           |          | generated always as row end   | plain    |              | 
+Indexes:
+    "sv_short_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+System versioning with history table: sv_short_history
+Not-null constraints:
+    "sv_short_id_not_null" NOT NULL "id"
+    "sv_short_sys_start_not_null" NOT NULL "sys_start"
+
+\d+ sv_short_history
+                                        Table "public.sv_short_history"
+  Column   |           Type           | Collation | Nullable | Default | Storage  | Stats target | Description 
+-----------+--------------------------+-----------+----------+---------+----------+--------------+-------------
+ id        | integer                  |           |          |         | plain    |              | 
+ x         | text                     |           |          |         | extended |              | 
+ sys_start | timestamp with time zone |           | not null |         | plain    |              | 
+ sys_end   | timestamp with time zone |           | not null |         | plain    |              | 
+Indexes:
+    "sv_short_history_id_sys_end_idx" btree (id, sys_end)
+    "sv_short_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: sv_short
+Not-null constraints:
+    "sv_short_history_sys_start_not_null" NOT NULL "sys_start"
+    "sv_short_history_sys_end_not_null" NOT NULL "sys_end"
+
+CREATE TABLE sv_full (
+  id int PRIMARY KEY,
+  x text,
+  s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END,
+  PERIOD FOR SYSTEM_TIME (s, e)
+) WITH SYSTEM VERSIONING (HISTORY TABLE sv_full_old, TIME CONFLICT ADJUST);
+\d+ sv_full
+                                                      Table "public.sv_full"
+ Column |           Type           | Collation | Nullable |            Default            | Storage  | Stats target | Description 
+--------+--------------------------+-----------+----------+-------------------------------+----------+--------------+-------------
+ id     | integer                  |           | not null |                               | plain    |              | 
+ x      | text                     |           |          |                               | extended |              | 
+ s      | timestamp with time zone |           | not null | generated always as row start | plain    |              | 
+ e      | timestamp with time zone |           |          | generated always as row end   | plain    |              | 
+Indexes:
+    "sv_full_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (s, e)
+System versioning with history table: sv_full_old (TIME CONFLICT ADJUST)
+Not-null constraints:
+    "sv_full_id_not_null" NOT NULL "id"
+    "sv_full_s_not_null" NOT NULL "s"
+
+\d sv_full_old
+                     Table "public.sv_full_old"
+ Column |           Type           | Collation | Nullable | Default 
+--------+--------------------------+-----------+----------+---------
+ id     | integer                  |           |          | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | 
+ e      | timestamp with time zone |           | not null | 
+Indexes:
+    "sv_full_old_e_idx" brin (e)
+    "sv_full_old_id_e_idx" btree (id, e)
+History of system-versioned table: sv_full
+
+-- storage parameters can be combined with it
+CREATE TABLE sv_opts (id int) WITH (fillfactor = 70) WITH SYSTEM VERSIONING;
+SELECT relname, relversioning, reloptions FROM pg_class
+  WHERE relname ~ '^sv_' AND relkind = 'r' ORDER BY relname COLLATE "C";
+     relname      | relversioning |   reloptions    
+------------------+---------------+-----------------
+ sv_full          | v             | 
+ sv_full_old      | h             | 
+ sv_opts          | v             | {fillfactor=70}
+ sv_opts_history  | h             | 
+ sv_short         | v             | 
+ sv_short_history | h             | 
+(6 rows)
+
+SELECT svrelid::regclass, svhistrelid::regclass, svconflict, svsince <= clock_timestamp() AS since_ok
+  FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+ svrelid  |   svhistrelid    | svconflict | since_ok 
+----------+------------------+------------+----------
+ sv_full  | sv_full_old      | a          | t
+ sv_opts  | sv_opts_history  | e          | t
+ sv_short | sv_short_history | e          | t
+(3 rows)
+
+SELECT pername, pertype, perstart, perend, perrange, percheck FROM pg_period
+  WHERE perrelid = 'sv_short'::regclass;
+   pername   | pertype | perstart | perend | perrange | percheck 
+-------------+---------+----------+--------+----------+----------
+ system_time | s       |        3 |      4 |        0 |        0
+(1 row)
+
+-- a system-time period without versioning just stamps the rows
+CREATE TABLE sv_period (
+  id int,
+  s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END,
+  PERIOD FOR SYSTEM_TIME (s, e));
+INSERT INTO sv_period VALUES (1), (2);
+SELECT s AS s1 FROM sv_period WHERE id = 1 \gset
+UPDATE sv_period SET id = 3 WHERE id = 1;
+SELECT id, s > :'s1' AS later, e FROM sv_period ORDER BY id;
+ id | later |    e     
+----+-------+----------
+  2 | f     | infinity
+  3 | t     | infinity
+(2 rows)
+
+DROP TABLE sv_period;
+-- errors
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START);
+ERROR:  column "s" is GENERATED ALWAYS AS ROW START but does not belong to PERIOD FOR SYSTEM_TIME
+LINE 1: CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS ...
+                                     ^
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END);
+ERROR:  column "s" is GENERATED ALWAYS AS ROW START but does not belong to PERIOD FOR SYSTEM_TIME
+LINE 1: CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS ...
+                                     ^
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz, PERIOD FOR SYSTEM_TIME (s, e));
+ERROR:  end column "e" of the system-time period must be GENERATED ALWAYS AS ROW END
+LINE 1: ...ptz GENERATED ALWAYS AS ROW START, e timestamptz, PERIOD FOR...
+                                                             ^
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (e, s));
+ERROR:  start column "e" of the system-time period must be GENERATED ALWAYS AS ROW START
+LINE 1: ...START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR...
+                                                             ^
+CREATE TABLE sv_bad (id int, s timestamp GENERATED ALWAYS AS ROW START, e timestamp GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+ERROR:  column "s" of the system-time period must have type timestamp with time zone without a precision
+LINE 1: CREATE TABLE sv_bad (id int, s timestamp GENERATED ALWAYS AS...
+                                     ^
+CREATE TABLE sv_bad (id int, s timestamptz(3) GENERATED ALWAYS AS ROW START, e timestamptz(3) GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+ERROR:  column "s" of the system-time period must have type timestamp with time zone without a precision
+LINE 1: CREATE TABLE sv_bad (id int, s timestamptz(3) GENERATED ALWA...
+                                     ^
+CREATE TABLE sv_bad (id int, s timestamptz GENERATED ALWAYS AS ROW START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, x));
+ERROR:  column "x" named in period "system_time" does not exist
+LINE 1: ...START, e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR...
+                                                             ^
+CREATE TABLE sv_bad (id int, sys_start int) WITH SYSTEM VERSIONING;
+ERROR:  column name "sys_start" conflicts with a column that system versioning adds
+LINE 1: CREATE TABLE sv_bad (id int, sys_start int) WITH SYSTEM VERS...
+                                     ^
+HINT:  Declare the columns explicitly with PERIOD FOR SYSTEM_TIME.
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (HISTORY TABLE sv_full);
+ERROR:  relation "sv_full" already exists
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (HISTORY TABLE a, HISTORY TABLE b);
+ERROR:  conflicting or redundant options
+CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (TIME CONFLICT foo);
+ERROR:  unrecognized value "foo" for TIME CONFLICT
+DETAIL:  Valid values are ERROR and ADJUST.
+CREATE TABLE sv_bad (id int) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+ERROR:  ALTER action SET SYSTEM VERSIONING cannot be performed on relation "sv_bad"
+DETAIL:  This operation is not supported for partitioned tables.
+CREATE TABLE sv_bad () INHERITS (sv_short) WITH SYSTEM VERSIONING;
+ERROR:  inheritance is not supported for tables with a system-time period
+DETAIL:  Table "sv_short" has PERIOD FOR SYSTEM_TIME.
+CREATE TABLE sv_bad () INHERITS (sv_short);
+ERROR:  inheritance is not supported for tables with a system-time period
+DETAIL:  Table "sv_short" has PERIOD FOR SYSTEM_TIME.
+CREATE TEMP TABLE sv_bad (id int) WITH SYSTEM VERSIONING ON COMMIT DELETE ROWS;
+ERROR:  system versioning is not supported for tables with ON COMMIT DELETE ROWS
+-- temporary and unlogged tables have a history of their kind
+CREATE TEMP TABLE sv_temp (id int) WITH SYSTEM VERSIONING;
+CREATE UNLOGGED TABLE sv_unlogged (id int) WITH SYSTEM VERSIONING;
+SELECT relname, relpersistence FROM pg_class WHERE relname ~ '^sv_(temp|unl)' ORDER BY 1;
+             relname             | relpersistence 
+---------------------------------+----------------
+ sv_temp                         | t
+ sv_temp_history                 | t
+ sv_temp_history_sys_end_idx     | t
+ sv_unlogged                     | u
+ sv_unlogged_history             | u
+ sv_unlogged_history_sys_end_idx | u
+(6 rows)
+
+DROP TABLE sv_temp, sv_unlogged;
+SELECT relname FROM pg_class WHERE relname ~ '^sv_(temp|unl)';
+ relname 
+---------
+(0 rows)
+
+--
+-- Changes
+--
+INSERT INTO sv_short VALUES (1, 'a'), (2, 'b');
+SELECT * FROM sv_short ORDER BY id;
+ id | x 
+----+---
+  1 | a
+  2 | b
+(2 rows)
+
+SELECT count(DISTINCT sys_start), min(sys_end) FROM sv_short;
+ count |   min    
+-------+----------
+     1 | infinity
+(1 row)
+
+UPDATE sv_short SET x = 'c' WHERE id = 1;
+DELETE FROM sv_short WHERE id = 2;
+SELECT id, h.x AS old, t.x AS new, h.sys_start < h.sys_end AS ok, h.sys_end = t.sys_start AS adjacent
+  FROM sv_short_history h LEFT JOIN sv_short t USING (id) ORDER BY id;
+ id | old | new | ok | adjacent 
+----+-----+-----+----+----------
+  1 | a   | c   | t  | t
+  2 | b   |     | t  | 
+(2 rows)
+
+-- RETURNING gives the right times
+UPDATE sv_short SET x = 'd' RETURNING old.sys_start < new.sys_start AS ok, old.sys_end, new.sys_end;
+ ok | sys_end  | sys_end  
+----+----------+----------
+ t  | infinity | infinity
+(1 row)
+
+SELECT id, x, sys_end = lead(sys_start) OVER (PARTITION BY id ORDER BY sys_start) AS adjacent
+  FROM (SELECT id, x, sys_start, sys_end FROM sv_short_history UNION ALL
+        SELECT id, x, sys_start, sys_end FROM sv_short) s
+  ORDER BY id, sys_start;
+ id | x | adjacent 
+----+---+----------
+  1 | a | t
+  1 | c | t
+  1 | d | 
+  2 | b | 
+(4 rows)
+
+-- the system sets the times, nobody else
+INSERT INTO sv_short (id, sys_start) VALUES (9, now());
+ERROR:  cannot insert a non-DEFAULT value into column "sys_start"
+DETAIL:  Column "sys_start" is a generated column.
+INSERT INTO sv_short (id, sys_end) VALUES (9, now());
+ERROR:  cannot insert a non-DEFAULT value into column "sys_end"
+DETAIL:  Column "sys_end" is a generated column.
+INSERT INTO sv_short (id, sys_start, sys_end) VALUES (9, DEFAULT, DEFAULT);
+UPDATE sv_short SET sys_start = now();
+ERROR:  column "sys_start" can only be updated to DEFAULT
+DETAIL:  Column "sys_start" is a generated column.
+UPDATE sv_short SET sys_end = now();
+ERROR:  column "sys_end" can only be updated to DEFAULT
+DETAIL:  Column "sys_end" is a generated column.
+UPDATE sv_short SET sys_start = DEFAULT WHERE id = 9;
+DELETE FROM sv_short WHERE id = 9;
+-- COPY
+COPY sv_short FROM stdin;
+COPY sv_short (id, sys_start) FROM stdin;
+ERROR:  column "sys_start" is a generated column
+DETAIL:  Generated columns cannot be used in COPY.
+COPY sv_short TO stdout;
+1	d
+10	x
+11	y
+SELECT id, sys_start = max(sys_start) OVER () AS ok FROM sv_short ORDER BY id;
+ id | ok 
+----+----
+  1 | f
+ 10 | t
+ 11 | t
+(3 rows)
+
+BEGIN;
+CREATE TABLE sv_freeze (id int) WITH SYSTEM VERSIONING;
+COPY sv_freeze FROM stdin (FREEZE);
+ERROR:  cannot perform COPY FREEZE on a system-versioned table
+ROLLBACK;
+DELETE FROM sv_short;
+TRUNCATE sv_short;
+ERROR:  cannot truncate system-versioned table "sv_short"
+HINT:  Use DELETE instead.
+--
+-- Several changes in one transaction leave one row, never an empty period
+--
+CREATE TABLE sv_tx (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO sv_tx VALUES (1, 'a');
+BEGIN;
+UPDATE sv_tx SET x = 'b' WHERE id = 1;
+UPDATE sv_tx SET x = 'c' WHERE id = 1;
+INSERT INTO sv_tx VALUES (2, 'x');
+UPDATE sv_tx SET x = 'y' WHERE id = 2;
+DELETE FROM sv_tx WHERE id = 2;
+INSERT INTO sv_tx VALUES (2, 'z');
+SELECT id, x, sys_start = pg_system_time() AS ok FROM sv_tx ORDER BY id;
+ id | x | ok 
+----+---+----
+  1 | c | t
+  2 | z | t
+(2 rows)
+
+COMMIT;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id;
+ id | x | ok 
+----+---+----
+  1 | a | t
+(1 row)
+
+-- delete and insert the same key again
+BEGIN;
+DELETE FROM sv_tx WHERE id = 1;
+INSERT INTO sv_tx VALUES (1, 'again');
+COMMIT;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id, sys_start;
+ id | x | ok 
+----+---+----
+  1 | a | t
+  1 | c | t
+(2 rows)
+
+-- savepoints
+BEGIN;
+SAVEPOINT s1;
+UPDATE sv_tx SET x = 's1' WHERE id = 1;
+ROLLBACK TO s1;
+UPDATE sv_tx SET x = 's2' WHERE id = 1;
+SAVEPOINT s2;
+UPDATE sv_tx SET x = 's3' WHERE id = 1;
+RELEASE s2;
+UPDATE sv_tx SET x = 's4' WHERE id = 1;
+SAVEPOINT s3;
+DELETE FROM sv_tx WHERE id = 2;
+ROLLBACK TO s3;
+COMMIT;
+SELECT id, x FROM sv_tx ORDER BY id;
+ id | x  
+----+----
+  1 | s4
+  2 | z
+(2 rows)
+
+SELECT id, x, sys_start < sys_end AS ok FROM sv_tx_history ORDER BY id, sys_start;
+ id |   x   | ok 
+----+-------+----
+  1 | a     | t
+  1 | c     | t
+  1 | again | t
+(3 rows)
+
+-- rolled back, no history
+BEGIN;
+DELETE FROM sv_tx;
+SELECT count(*) FROM sv_tx_history;
+ count 
+-------
+     5
+(1 row)
+
+ROLLBACK;
+SELECT count(*) FROM sv_tx_history;
+ count 
+-------
+     3
+(1 row)
+
+-- several commands in one: a CTE
+WITH d AS (DELETE FROM sv_tx WHERE id = 1 RETURNING *),
+     u AS (UPDATE sv_tx SET x = 'cte' WHERE id = 2 RETURNING *)
+  SELECT * FROM d UNION ALL SELECT * FROM u;
+ id |  x  
+----+-----
+  1 | s4
+  2 | cte
+(2 rows)
+
+SELECT id, x FROM sv_tx_history ORDER BY id, sys_start;
+ id |   x   
+----+-------
+  1 | a
+  1 | c
+  1 | again
+  1 | s4
+  2 | z
+(5 rows)
+
+-- many rows, more than are buffered
+INSERT INTO sv_tx SELECT g, repeat('x', 100) FROM generate_series(1000, 3499) g;
+UPDATE sv_tx SET x = 'many' WHERE id >= 1000;
+SELECT count(*), count(DISTINCT id), bool_and(sys_start < sys_end) FROM sv_tx_history WHERE id >= 1000;
+ count | count | bool_and 
+-------+-------+----------
+  2500 |  2500 | t
+(1 row)
+
+-- large values
+INSERT INTO sv_tx SELECT 5000, string_agg(sha256(g::text::bytea)::text, '') FROM generate_series(1, 500) g;
+SELECT md5(x) AS toasted FROM sv_tx WHERE id = 5000 \gset
+UPDATE sv_tx SET x = 'small' WHERE id = 5000;
+VACUUM sv_tx;
+SELECT md5(x) = :'toasted' AS same, pg_column_size(x) > 10000 AS large FROM sv_tx_history WHERE id = 5000;
+ same | large 
+------+-------
+ t    | t
+(1 row)
+
+DROP TABLE sv_tx;
+--
+-- pg_system_time() and pg_system_time_horizon()
+--
+CREATE TABLE sv_time (id int) WITH SYSTEM VERSIONING;
+SELECT pg_system_time();
+ pg_system_time 
+----------------
+ 
+(1 row)
+
+BEGIN;
+SELECT pg_system_time();
+ pg_system_time 
+----------------
+ 
+(1 row)
+
+SELECT pg_system_time_horizon() > now() AS ok;
+ ok 
+----
+ t
+(1 row)
+
+INSERT INTO sv_time VALUES (1);
+SELECT pg_system_time() AS t \gset
+SELECT :'t' > now() AS late, pg_system_time_horizon() < :'t' AS horizon;
+ late | horizon 
+------+---------
+ t    | t
+(1 row)
+
+UPDATE sv_time SET id = 2;
+SELECT pg_system_time() = :'t' AS stable, sys_start = :'t' AS used FROM sv_time;
+ stable | used 
+--------+------
+ t      | t
+(1 row)
+
+SAVEPOINT s;
+UPDATE sv_time SET id = 2;
+ROLLBACK TO s;
+SELECT pg_system_time() = :'t' AS stable;
+ stable 
+--------
+ t
+(1 row)
+
+COMMIT;
+SELECT pg_system_time();
+ pg_system_time 
+----------------
+ 
+(1 row)
+
+SELECT pg_system_time_horizon() >= :'t' AS ok;
+ ok 
+----
+ t
+(1 row)
+
+-- it can't be asked for by a parallel worker, and it isn't constant
+EXPLAIN (COSTS OFF) SELECT * FROM sv_time WHERE sys_start = pg_system_time();
+                QUERY PLAN                
+------------------------------------------
+ Seq Scan on sv_time
+   Filter: (sys_start = pg_system_time())
+(2 rows)
+
+DROP TABLE sv_time;
+--
+-- INSERT ... ON CONFLICT, MERGE
+--
+CREATE TABLE sv_m (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO sv_m VALUES (1, 'a'), (2, 'b'), (3, 'c');
+INSERT INTO sv_m VALUES (1, 'a2'), (4, 'd') ON CONFLICT (id) DO UPDATE SET x = excluded.x;
+INSERT INTO sv_m VALUES (1, 'a3') ON CONFLICT DO NOTHING;
+SELECT id, x FROM sv_m_history ORDER BY id, sys_start;
+ id | x 
+----+---
+  1 | a
+(1 row)
+
+MERGE INTO sv_m USING (VALUES (1, 'm1'), (2, NULL), (7, 'm7')) v (id, x) ON sv_m.id = v.id
+  WHEN MATCHED AND v.x IS NULL THEN DELETE
+  WHEN MATCHED THEN UPDATE SET x = v.x
+  WHEN NOT MATCHED THEN INSERT VALUES (v.id, v.x);
+SELECT id, x FROM sv_m ORDER BY id;
+ id | x  
+----+----
+  1 | m1
+  3 | c
+  4 | d
+  7 | m7
+(4 rows)
+
+SELECT id, x, sys_start < sys_end AS ok FROM sv_m_history ORDER BY id, sys_start;
+ id | x  | ok 
+----+----+----
+  1 | a  | t
+  1 | a2 | t
+  2 | b  | t
+(3 rows)
+
+DROP TABLE sv_m;
+--
+-- Triggers can't change the times, and don't fire for the history
+--
+CREATE TABLE sv_trig (id int PRIMARY KEY, x text, up text GENERATED ALWAYS AS (upper(x)) STORED,
+  v text GENERATED ALWAYS AS (lower(x)) VIRTUAL) WITH SYSTEM VERSIONING;
+CREATE FUNCTION sv_trig_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % %: old % %, new % %', TG_WHEN, TG_LEVEL, TG_OP, OLD.x, OLD.sys_start IS NULL, NEW.x, NEW.sys_start IS NULL;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF TG_WHEN = 'BEFORE' THEN
+    NEW.x := NEW.x || '!';
+    NEW.sys_start := '2000-01-01';
+    NEW.sys_end := '2000-01-01';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER t1 BEFORE INSERT OR UPDATE OR DELETE ON sv_trig FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+CREATE TRIGGER t2 AFTER INSERT OR UPDATE OR DELETE ON sv_trig FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+INSERT INTO sv_trig VALUES (1, 'a');
+NOTICE:  BEFORE ROW INSERT: old <NULL> t, new a t
+NOTICE:  AFTER ROW INSERT: old <NULL> t, new a! f
+UPDATE sv_trig SET x = 'b';
+NOTICE:  BEFORE ROW UPDATE: old a! f, new b t
+NOTICE:  AFTER ROW UPDATE: old a! f, new b! f
+SELECT *, sys_start > '2020-01-01' AS ok, sys_end FROM sv_trig;
+ id | x  | up | v  | ok | sys_end  
+----+----+----+----+----+----------
+  1 | b! | B! | b! | t  | infinity
+(1 row)
+
+DELETE FROM sv_trig;
+NOTICE:  BEFORE ROW DELETE: old b! f, new <NULL> t
+NOTICE:  AFTER ROW DELETE: old b! f, new <NULL> t
+SELECT id, x, up, v, sys_start < sys_end AS ok FROM sv_trig_history ORDER BY sys_start;
+ id | x  | up | v  | ok 
+----+----+----+----+----
+  1 | a! | A! | a! | t
+  1 | b! | B! | b! | t
+(2 rows)
+
+CREATE TRIGGER t1 BEFORE INSERT ON sv_trig_history FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+ERROR:  relation "sv_trig_history" cannot have triggers
+DETAIL:  This operation is not supported for history tables.
+-- an AFTER trigger sees the history of the statement
+CREATE FUNCTION sv_trig_fn2() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'history: %', (SELECT count(*) FROM sv_trig_history);
+  RETURN NULL;
+END $$;
+DROP TRIGGER t1 ON sv_trig;
+DROP TRIGGER t2 ON sv_trig;
+CREATE TRIGGER t3 AFTER DELETE ON sv_trig FOR EACH STATEMENT EXECUTE FUNCTION sv_trig_fn2();
+INSERT INTO sv_trig VALUES (1, 'a'), (2, 'b');
+DELETE FROM sv_trig;
+NOTICE:  history: 4
+DROP TABLE sv_trig;
+DROP FUNCTION sv_trig_fn, sv_trig_fn2;
+--
+-- Bitemporal tables
+--
+CREATE TABLE sv_bi (id int4range, x text, a date, b date, PERIOD FOR p (a, b),
+  PRIMARY KEY (id, p WITHOUT OVERLAPS)) WITH SYSTEM VERSIONING;
+\d+ sv_bi_history
+                                         Table "public.sv_bi_history"
+  Column   |           Type           | Collation | Nullable | Default | Storage  | Stats target | Description 
+-----------+--------------------------+-----------+----------+---------+----------+--------------+-------------
+ id        | int4range                |           |          |         | extended |              | 
+ x         | text                     |           |          |         | extended |              | 
+ a         | date                     |           |          |         | plain    |              | 
+ b         | date                     |           |          |         | plain    |              | 
+ p         | daterange                |           |          |         | extended |              | 
+ sys_start | timestamp with time zone |           | not null |         | plain    |              | 
+ sys_end   | timestamp with time zone |           | not null |         | plain    |              | 
+Indexes:
+    "sv_bi_history_id_sys_end_idx" btree (id, sys_end)
+    "sv_bi_history_sys_end_idx" brin (sys_end)
+Invisible columns: p
+History of system-versioned table: sv_bi
+Not-null constraints:
+    "sv_bi_history_sys_start_not_null" NOT NULL "sys_start"
+    "sv_bi_history_sys_end_not_null" NOT NULL "sys_end"
+
+INSERT INTO sv_bi VALUES ('[1,2)', 'one', '2020-01-01', '2021-01-01');
+UPDATE sv_bi FOR PORTION OF p FROM '2020-03-01' TO '2020-06-01' SET x = 'two';
+SELECT id, x, a, b, sys_start = max(sys_start) OVER () AS ok FROM sv_bi ORDER BY a;
+  id   |  x  |     a      |     b      | ok 
+-------+-----+------------+------------+----
+ [1,2) | one | 01-01-2020 | 03-01-2020 | t
+ [1,2) | two | 03-01-2020 | 06-01-2020 | t
+ [1,2) | one | 06-01-2020 | 01-01-2021 | t
+(3 rows)
+
+SELECT id, x, a, b, p, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY a;
+  id   |  x  |     a      |     b      |            p            | ok 
+-------+-----+------------+------------+-------------------------+----
+ [1,2) | one | 01-01-2020 | 01-01-2021 | [01-01-2020,01-01-2021) | t
+(1 row)
+
+DELETE FROM sv_bi FOR PORTION OF p FROM '2020-04-01' TO '2020-05-01';
+SELECT id, x, a, b FROM sv_bi ORDER BY a;
+  id   |  x  |     a      |     b      
+-------+-----+------------+------------
+ [1,2) | one | 01-01-2020 | 03-01-2020
+ [1,2) | two | 03-01-2020 | 04-01-2020
+ [1,2) | two | 05-01-2020 | 06-01-2020
+ [1,2) | one | 06-01-2020 | 01-01-2021
+(4 rows)
+
+SELECT id, x, a, b, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY sys_start, a;
+  id   |  x  |     a      |     b      | ok 
+-------+-----+------------+------------+----
+ [1,2) | one | 01-01-2020 | 01-01-2021 | t
+ [1,2) | two | 03-01-2020 | 06-01-2020 | t
+(2 rows)
+
+-- in one transaction, there is only one old version
+BEGIN;
+UPDATE sv_bi FOR PORTION OF p FROM '2020-01-10' TO '2020-01-20' SET x = 'three';
+UPDATE sv_bi FOR PORTION OF p FROM '2020-01-12' TO '2020-01-14' SET x = 'four';
+DELETE FROM sv_bi FOR PORTION OF p FROM '2020-01-13' TO '2020-01-18';
+COMMIT;
+SELECT id, x, a, b, sys_start = max(sys_start) OVER () AS newest FROM sv_bi ORDER BY a;
+  id   |   x   |     a      |     b      | newest 
+-------+-------+------------+------------+--------
+ [1,2) | one   | 01-01-2020 | 01-10-2020 | t
+ [1,2) | three | 01-10-2020 | 01-12-2020 | t
+ [1,2) | four  | 01-12-2020 | 01-13-2020 | t
+ [1,2) | three | 01-18-2020 | 01-20-2020 | t
+ [1,2) | one   | 01-20-2020 | 03-01-2020 | t
+ [1,2) | two   | 03-01-2020 | 04-01-2020 | f
+ [1,2) | two   | 05-01-2020 | 06-01-2020 | f
+ [1,2) | one   | 06-01-2020 | 01-01-2021 | f
+(8 rows)
+
+SELECT id, x, a, b, sys_start < sys_end AS ok FROM sv_bi_history ORDER BY sys_start, a, sys_end;
+  id   |  x  |     a      |     b      | ok 
+-------+-----+------------+------------+----
+ [1,2) | one | 01-01-2020 | 01-01-2021 | t
+ [1,2) | one | 01-01-2020 | 03-01-2020 | t
+ [1,2) | two | 03-01-2020 | 06-01-2020 | t
+(3 rows)
+
+DROP TABLE sv_bi;
+--
+-- Foreign keys
+--
+CREATE TABLE sv_pk (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_fk (id int PRIMARY KEY, pid int REFERENCES sv_pk ON DELETE CASCADE ON UPDATE CASCADE) WITH SYSTEM VERSIONING;
+INSERT INTO sv_pk VALUES (1), (2);
+INSERT INTO sv_fk VALUES (10, 1), (20, 2);
+INSERT INTO sv_fk VALUES (30, 3);
+ERROR:  insert or update on table "sv_fk" violates foreign key constraint "sv_fk_pid_fkey"
+DETAIL:  Key (pid)=(3) is not present in table "sv_pk".
+BEGIN;
+INSERT INTO sv_pk VALUES (3);
+INSERT INTO sv_fk VALUES (30, 3);
+COMMIT;
+DELETE FROM sv_pk WHERE id = 1;
+UPDATE sv_pk SET id = 5 WHERE id = 2;
+SELECT id, pid FROM sv_fk ORDER BY id;
+ id | pid 
+----+-----
+ 20 |   5
+ 30 |   3
+(2 rows)
+
+SELECT f.id, pid, f.sys_end = p.sys_end AS same FROM sv_fk_history f JOIN sv_pk_history p ON pid = p.id ORDER BY 1;
+ id | pid | same 
+----+-----+------
+ 10 |   1 | t
+ 20 |   2 | t
+(2 rows)
+
+DROP TABLE sv_fk, sv_pk;
+--
+-- The history can't be changed directly
+--
+INSERT INTO sv_short_history VALUES (1);
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+UPDATE sv_short_history SET x = '';
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+DELETE FROM sv_short_history;
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+MERGE INTO sv_short_history USING (VALUES (1)) v(i) ON true WHEN MATCHED THEN DELETE;
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+COPY sv_short_history FROM stdin;
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+TRUNCATE sv_short_history;
+ERROR:  cannot truncate history table "sv_short_history"
+TRUNCATE sv_short CASCADE;
+ERROR:  cannot truncate system-versioned table "sv_short"
+HINT:  Use DELETE instead.
+DROP TABLE sv_short_history;
+ERROR:  cannot drop table sv_short_history because table sv_short requires it
+HINT:  You can drop table sv_short instead.
+DROP TABLE sv_short_history CASCADE;
+ERROR:  cannot drop table sv_short_history because table sv_short requires it
+HINT:  You can drop table sv_short instead.
+DROP INDEX sv_short_history_id_sys_end_idx;
+ERROR:  cannot drop index sv_short_history_id_sys_end_idx because table sv_short requires it
+HINT:  You can drop table sv_short instead.
+CREATE VIEW sv_view AS SELECT * FROM sv_short_history;
+DELETE FROM sv_view;
+ERROR:  cannot change history table "sv_short_history"
+DETAIL:  The rows of a history table are written by system versioning only.
+DROP VIEW sv_view;
+ALTER TABLE sv_short_history ADD COLUMN y int;
+ERROR:  ALTER action ADD COLUMN cannot be performed on history table "sv_short_history"
+ALTER TABLE sv_short_history DROP COLUMN x;
+ERROR:  ALTER action DROP COLUMN cannot be performed on history table "sv_short_history"
+ALTER TABLE sv_short_history ADD CHECK (id > 0);
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on history table "sv_short_history"
+ALTER TABLE sv_short_history SET SYSTEM VERSIONING;
+ERROR:  ALTER action SET SYSTEM VERSIONING cannot be performed on history table "sv_short_history"
+ALTER TABLE sv_short_history DROP SYSTEM VERSIONING;
+ERROR:  ALTER action DROP SYSTEM VERSIONING cannot be performed on history table "sv_short_history"
+ALTER TABLE sv_short_history INHERIT sv_short;
+ERROR:  ALTER action INHERIT cannot be performed on history table "sv_short_history"
+CREATE UNIQUE INDEX ON sv_short_history (id);
+ERROR:  cannot create unique index or exclusion constraint on history table "sv_short_history"
+-- but it can be read, indexed, analyzed and vacuumed
+CREATE INDEX sv_hist_idx ON sv_short_history (x);
+VACUUM ANALYZE sv_short_history;
+CLUSTER sv_short_history USING sv_hist_idx;
+REINDEX TABLE sv_short_history;
+DROP INDEX sv_hist_idx;
+SELECT count(*) FROM sv_short_history;
+ count 
+-------
+     8
+(1 row)
+
+--
+-- ALTER TABLE
+--
+-- structural changes aren't supported yet
+ALTER TABLE sv_short ADD COLUMN y int;
+ERROR:  ALTER action ADD COLUMN cannot be performed on system-versioned table "sv_short"
+ALTER TABLE sv_short DROP COLUMN x;
+ERROR:  ALTER action DROP COLUMN cannot be performed on system-versioned table "sv_short"
+ALTER TABLE sv_short RENAME COLUMN x TO y;
+ERROR:  cannot rename columns of system-versioned table "sv_short"
+ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
+ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on system-versioned table "sv_short"
+ALTER TABLE sv_short DROP CONSTRAINT sv_short_pkey;
+ERROR:  ALTER action DROP CONSTRAINT cannot be performed on system-versioned table "sv_short"
+DETAIL:  The history table depends on the primary key.
+ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
+ERROR:  ALTER action DROP PERIOD cannot be performed on system-versioned table "sv_short"
+ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
+ERROR:  cannot alter column "sys_start" because it belongs to period "system_time" of table "sv_short"
+HINT:  Use ALTER TABLE ... DROP PERIOD FOR to drop the period first.
+ALTER TABLE sv_short DROP CONSTRAINT sv_short_sys_start_not_null;
+ERROR:  cannot alter column "sys_start" because it belongs to period "system_time" of table "sv_short"
+HINT:  Use ALTER TABLE ... DROP PERIOD FOR to drop the period first.
+ALTER TABLE sv_short ALTER COLUMN sys_start SET DEFAULT now();
+ERROR:  column "sys_start" of relation "sv_short" is a generated column
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead.
+ALTER TABLE sv_short ALTER COLUMN sys_end DROP EXPRESSION;
+ERROR:  ALTER action ALTER COLUMN ... DROP EXPRESSION cannot be performed on system-versioned table "sv_short"
+ALTER TABLE sv_short ATTACH PARTITION sv_full DEFAULT;
+ERROR:  ALTER action ATTACH PARTITION cannot be performed on relation "sv_short"
+DETAIL:  This operation is not supported for tables.
+-- other changes are
+ALTER TABLE sv_short SET (fillfactor = 80);
+ALTER TABLE sv_short ALTER COLUMN x SET DEFAULT 'def';
+ALTER TABLE sv_short RENAME TO sv_short2;
+ALTER TABLE sv_short2 RENAME TO sv_short;
+CREATE INDEX ON sv_short (x);
+-- the owner of the history follows
+CREATE ROLE regress_sv_owner;
+CREATE TABLE sv_owner (id int) WITH SYSTEM VERSIONING;
+ALTER TABLE sv_owner_history OWNER TO regress_sv_owner;
+ERROR:  cannot change owner of history table "sv_owner_history"
+HINT:  Change the ownership of the system-versioned table "sv_owner" instead.
+ALTER TABLE sv_owner OWNER TO regress_sv_owner;
+SELECT relname, relowner::regrole FROM pg_class WHERE relname ~ '^sv_owner' AND relkind = 'r' ORDER BY 1;
+     relname      |     relowner     
+------------------+------------------
+ sv_owner         | regress_sv_owner
+ sv_owner_history | regress_sv_owner
+(2 rows)
+
+DROP TABLE sv_owner;
+DROP ROLE regress_sv_owner;
+-- time conflicts
+ALTER TABLE sv_short SET SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass;
+ svconflict 
+------------
+ a
+(1 row)
+
+ALTER TABLE sv_short SET SYSTEM VERSIONING (TIME CONFLICT ERROR);
+SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass;
+ svconflict 
+------------
+ e
+(1 row)
+
+ALTER TABLE sv_short SET SYSTEM VERSIONING (HISTORY TABLE foo);
+ERROR:  table "sv_short" already has system versioning
+DETAIL:  Only TIME CONFLICT can be changed.
+ALTER TABLE sv_short SET SYSTEM VERSIONING;
+ERROR:  table "sv_short" already has system versioning
+DETAIL:  Only TIME CONFLICT can be changed.
+-- existing tables
+CREATE TABLE sv_alter (id int PRIMARY KEY, x text);
+INSERT INTO sv_alter VALUES (1, 'a'), (2, 'b');
+ALTER TABLE sv_alter ADD COLUMN s timestamptz GENERATED ALWAYS AS ROW START;
+ERROR:  cannot add column "s" to a system-time period
+LINE 1: ALTER TABLE sv_alter ADD COLUMN s timestamptz GENERATED ALWA...
+                                        ^
+HINT:  ALTER TABLE ... SET SYSTEM VERSIONING adds the system-time period with its columns.
+ALTER TABLE sv_alter ADD PERIOD FOR SYSTEM_TIME (x, x);
+ERROR:  cannot add a system-time period to an existing table by itself
+HINT:  ALTER TABLE ... SET SYSTEM VERSIONING adds the system-time period with its columns.
+ALTER TABLE sv_alter SET SYSTEM VERSIONING (HISTORY TABLE sv_alter_h);
+\d+ sv_alter
+                                                       Table "public.sv_alter"
+  Column   |           Type           | Collation | Nullable |            Default            | Storage  | Stats target | Description 
+-----------+--------------------------+-----------+----------+-------------------------------+----------+--------------+-------------
+ id        | integer                  |           | not null |                               | plain    |              | 
+ x         | text                     |           |          |                               | extended |              | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start | plain    |              | 
+ sys_end   | timestamp with time zone |           |          | generated always as row end   | plain    |              | 
+Indexes:
+    "sv_alter_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+System versioning with history table: sv_alter_h
+Not-null constraints:
+    "sv_alter_id_not_null" NOT NULL "id"
+    "sv_alter_sys_start_not_null" NOT NULL "sys_start"
+
+SELECT count(DISTINCT sys_start), min(sys_start) = min(svsince) AS ok
+  FROM sv_alter, pg_system_versioning WHERE svrelid = 'sv_alter'::regclass;
+ count | ok 
+-------+----
+     1 | t
+(1 row)
+
+UPDATE sv_alter SET x = 'c' WHERE id = 1;
+SELECT id, x, sys_start < sys_end AS ok FROM sv_alter_h;
+ id | x | ok 
+----+---+----
+  1 | a | t
+(1 row)
+
+-- without versioning, changes aren't recorded
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING;
+UPDATE sv_alter SET x = 'd' WHERE id = 1;
+SELECT id, x FROM sv_alter_h;
+ id | x 
+----+---
+  1 | a
+(1 row)
+
+\d sv_alter
+                                   Table "public.sv_alter"
+  Column   |           Type           | Collation | Nullable |            Default            
+-----------+--------------------------+-----------+----------+-------------------------------
+ id        | integer                  |           | not null | 
+ x         | text                     |           |          | 
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "sv_alter_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+
+-- the history is a normal table now
+DELETE FROM sv_alter_h;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING (HISTORY TABLE sv_alter_h);
+ERROR:  relation "sv_alter_h" already exists
+DROP TABLE sv_alter_h;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING;
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING DROP HISTORY;
+SELECT to_regclass('sv_alter_history');
+ to_regclass 
+-------------
+ 
+(1 row)
+
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING;
+ERROR:  table "sv_alter" does not have system versioning
+ALTER TABLE sv_alter DROP COLUMN sys_end;
+ERROR:  cannot alter column "sys_end" because it belongs to period "system_time" of table "sv_alter"
+HINT:  Use ALTER TABLE ... DROP PERIOD FOR to drop the period first.
+ALTER TABLE sv_alter DROP PERIOD FOR SYSTEM_TIME;
+\d+ sv_alter
+                                  Table "public.sv_alter"
+ Column |  Type   | Collation | Nullable | Default | Storage  | Stats target | Description 
+--------+---------+-----------+----------+---------+----------+--------------+-------------
+ id     | integer |           | not null |         | plain    |              | 
+ x      | text    |           |          |         | extended |              | 
+Indexes:
+    "sv_alter_pkey" PRIMARY KEY, btree (id)
+Not-null constraints:
+    "sv_alter_id_not_null" NOT NULL "id"
+
+-- set up and used in the same transaction
+BEGIN;
+ALTER TABLE sv_alter SET SYSTEM VERSIONING;
+UPDATE sv_alter SET x = 'e' WHERE id = 1;
+DELETE FROM sv_alter WHERE id = 2;
+INSERT INTO sv_alter VALUES (3, 'f');
+COMMIT;
+SELECT id, x FROM sv_alter ORDER BY id;
+ id | x 
+----+---
+  1 | e
+  3 | f
+(2 rows)
+
+SELECT count(*) FROM sv_alter_history;
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE sv_alter;
+-- versioning set up in a transaction that has a system time already
+CREATE TABLE sv_late (id int, s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+INSERT INTO sv_late VALUES (1);
+BEGIN;
+INSERT INTO sv_short VALUES (100, 'x');
+ALTER TABLE sv_late SET SYSTEM VERSIONING;
+UPDATE sv_late SET id = 2;
+SELECT id, s <= svsince AS ok FROM sv_late, pg_system_versioning WHERE svrelid = 'sv_late'::regclass;
+ id | ok 
+----+----
+  2 | t
+(1 row)
+
+COMMIT;
+UPDATE sv_late SET id = 3;
+SELECT id, s < e AS ok FROM sv_late_history ORDER BY id;
+ id | ok 
+----+----
+  1 | t
+  2 | t
+(2 rows)
+
+DROP TABLE sv_late;
+-- a primary key added later
+CREATE TABLE sv_nopk (id int NOT NULL, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_nopk VALUES (1, 1), (1, 1), (2, 2);
+UPDATE sv_nopk SET x = 2 WHERE id = 1;
+DELETE FROM sv_nopk WHERE ctid = (SELECT min(ctid) FROM sv_nopk WHERE id = 1);
+\d sv_nopk_history
+                    Table "public.sv_nopk_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ id        | integer                  |           |          | 
+ x         | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "sv_nopk_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: sv_nopk
+
+ALTER TABLE sv_nopk ADD PRIMARY KEY (id);
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on system-versioned table "sv_nopk"
+DETAIL:  The history table depends on the primary key.
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
+ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on system-versioned table "sv_nopk"
+DETAIL:  The history table depends on the primary key.
+ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+INSERT INTO sv_nopk VALUES (3, 3);
+SELECT id, x FROM sv_nopk ORDER BY id;
+ id | x 
+----+---
+  1 | 2
+  2 | 2
+  3 | 3
+(3 rows)
+
+DROP TABLE sv_nopk;
+--
+-- LIKE copies the period, but not the versioning
+--
+CREATE TABLE sv_like (LIKE sv_full INCLUDING ALL);
+\d sv_like
+                                  Table "public.sv_like"
+ Column |           Type           | Collation | Nullable |            Default            
+--------+--------------------------+-----------+----------+-------------------------------
+ id     | integer                  |           | not null | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | generated always as row start
+ e      | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "sv_like_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (s, e)
+
+CREATE TABLE sv_like2 (LIKE sv_full);
+\d sv_like2
+                      Table "public.sv_like2"
+ Column |           Type           | Collation | Nullable | Default 
+--------+--------------------------+-----------+----------+---------
+ id     | integer                  |           | not null | 
+ x      | text                     |           |          | 
+ s      | timestamp with time zone |           | not null | 
+ e      | timestamp with time zone |           |          | 
+
+DROP TABLE sv_like, sv_like2;
+--
+-- Dependent objects go away with the table
+--
+DROP TABLE sv_short, sv_full, sv_opts;
+SELECT count(*) FROM pg_system_versioning;
+ count 
+-------
+     0
+(1 row)
+
+SELECT relname FROM pg_class WHERE relname ~ '^sv_';
+ relname 
+---------
+(0 rows)
+

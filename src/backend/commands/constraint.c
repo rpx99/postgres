@@ -18,6 +18,7 @@
 #include "catalog/index.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "utils/datum.h"
 #include "utils/fmgrprotos.h"
 #include "utils/rel.h"
@@ -196,6 +197,11 @@ unique_key_recheck(PG_FUNCTION_ARGS)
 								   &tmptid, values, isnull,
 								   estate, false);
 	}
+
+	/* The key of a system-versioned table must also fit into the history. */
+	if (indexRel->rd_index->indisprimary &&
+		RelationIsSystemVersioned(trigdata->tg_relation))
+		ExecVersioningRecheckKey(trigdata->tg_relation, slot);
 
 	/*
 	 * If that worked, then this index entry is unique or non-excluded, and we
