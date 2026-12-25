@@ -1398,7 +1398,8 @@ makePeriodCheckConstraint(PeriodDef *period)
 	constr->conname = MakePeriodCheckName(period->periodname);
 	constr->raw_expr = makePeriodStartEndTest(period);
 	constr->is_enforced = true;
-	constr->initially_valid = true;
+	constr->skip_validation = period->skip_validation;
+	constr->initially_valid = !period->skip_validation;
 	constr->location = -1;
 
 	return constr;

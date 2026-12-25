@@ -563,6 +563,7 @@ static ObjectAddress CreatePeriod(Relation rel, PeriodDef *def);
 static void CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds);
 static void CheckConstraintNotInPeriod(Relation rel, Oid constraintOid);
 static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel);
+static void CreatePeriodsOfChildren(Oid relid, PeriodDef *def, LOCKMODE lockmode);
 static ObjectAddress ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 									 PeriodDef *def, bool recurse, LOCKMODE lockmode);
 static void DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local);
@@ -10545,7 +10546,6 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	ColumnDef  *column;
 	AlterTableCmd *cmd;
 	ObjectAddress address;
-	List	   *children;
 
 	if (rel->rd_rel->reloftype)
 		ereport(ERROR,
@@ -10597,7 +10597,12 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 * created at the right place by CREATE TABLE.  Just record the period.
 	 */
 	if (IsBinaryUpgrade)
-		return CreatePeriod(rel, def);
+	{
+		address = CreatePeriod(rel, def);
+		if (recurse)
+			CreatePeriodsOfChildren(relid, def, lockmode);
+		return address;
+	}
 
 	cmd = makeNode(AlterTableCmd);
 	cmd->subtype = AT_AddColumn;
@@ -10610,8 +10615,18 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	/* Now the constraints */
 	for (int i = 0; i < 2; i++)
 	{
-		(void) ATExecSetNotNull(wqueue, rel, NULL, colnames[i],
-								recurse, false, false, lockmode);
+		if (!def->skip_validation)
+			(void) ATExecSetNotNull(wqueue, rel, NULL, colnames[i],
+									recurse, false, false, lockmode);
+		else if (!HeapTupleIsValid(findNotNullConstraint(relid, colnames[i])))
+		{
+			Constraint *constr = makeNotNullConstraint(makeString(colnames[i]));
+
+			constr->skip_validation = true;
+			constr->initially_valid = false;
+			(void) ATAddCheckNNConstraint(wqueue, tab, rel, constr,
+										  recurse, false, false, lockmode);
+		}
 		CommandCounterIncrement();
 	}
 	(void) ATExecSetNotNull(wqueue, rel, NULL, def->periodname,
@@ -10624,7 +10639,19 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Finally, record the period for this table and all its children */
 	address = CreatePeriod(rel, def);
-	children = find_all_inheritors(relid, lockmode, NULL);
+	CreatePeriodsOfChildren(relid, def, lockmode);
+
+	return address;
+}
+
+/*
+ * Subroutine for ATExecAddPeriod: record the period for all children
+ */
+static void
+CreatePeriodsOfChildren(Oid relid, PeriodDef *def, LOCKMODE lockmode)
+{
+	List	   *children = find_all_inheritors(relid, lockmode, NULL);
+
 	foreach_oid(childrelid, children)
 	{
 		Relation	childrel;
@@ -10635,8 +10662,6 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		CreatePeriod(childrel, def);
 		table_close(childrel, NoLock);
 	}
-
-	return address;
 }
 
 /*

@@ -220,6 +220,42 @@ DROP TABLE per_p, per_c, per_c2, per_c3;
 --
 -- Partitions
 --
+-- ADD PERIOD ... NOT VALID
+--
+CREATE TABLE per_nv (id int, a date, b date);
+INSERT INTO per_nv VALUES (1, '2020-01-01', '2021-01-01'), (2, '2021-01-01', '2020-01-01'), (3, NULL, '2020-01-01');
+ALTER TABLE per_nv ADD PERIOD FOR p (a, b);
+ALTER TABLE per_nv ADD PERIOD FOR p (a, b) NOT VALID;
+\d+ per_nv
+SELECT *, p FROM per_nv ORDER BY id;
+-- new rows are checked
+INSERT INTO per_nv VALUES (4, '2021-01-01', '2020-01-01');
+INSERT INTO per_nv VALUES (4, NULL, '2020-01-01');
+UPDATE per_nv SET id = 2 WHERE id = 2;
+-- invalid rows don't have any portion
+UPDATE per_nv FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET id = 11;
+SELECT *, p FROM per_nv ORDER BY id, a;
+ALTER TABLE per_nv VALIDATE CONSTRAINT per_nv_a_not_null;
+UPDATE per_nv SET a = '2018-01-01' WHERE id = 3;
+ALTER TABLE per_nv VALIDATE CONSTRAINT per_nv_a_not_null;
+ALTER TABLE per_nv VALIDATE CONSTRAINT per_nv_b_not_null;
+ALTER TABLE per_nv VALIDATE CONSTRAINT p_check;
+UPDATE per_nv SET b = '2022-01-01' WHERE id = 2;
+UPDATE per_nv SET b = '2020-01-01' WHERE id = 3;
+ALTER TABLE per_nv VALIDATE CONSTRAINT p_check;
+SELECT *, p FROM per_nv WHERE id IN (2, 3) ORDER BY id;
+\d+ per_nv
+DROP TABLE per_nv;
+-- existing not-null constraints stay valid; children get the period, too
+CREATE TABLE per_nv (id int, a date NOT NULL, b date);
+CREATE TABLE per_nv_child () INHERITS (per_nv);
+INSERT INTO per_nv_child VALUES (1, '2021-01-01', '2020-01-01');
+ALTER TABLE per_nv ADD PERIOD FOR p (a, b) NOT VALID;
+\d+ per_nv
+\d+ per_nv_child
+DROP TABLE per_nv CASCADE;
+
+--
 CREATE TABLE per_part (id int4range, a date, b date, PERIOD FOR p (a, b),
   UNIQUE (id, p WITHOUT OVERLAPS)) PARTITION BY LIST (id);
 CREATE TABLE per_part1 PARTITION OF per_part FOR VALUES IN ('[1,2)');
@@ -315,3 +351,16 @@ SELECT column_name, dependent_column
 SELECT column_name, constraint_name
   FROM information_schema.constraint_column_usage WHERE table_name = 'per_keep' ORDER BY 1, 2;
 INSERT INTO per_keep_part (id, a, b, h) VALUES (1, '2020-01-01', '2021-01-01', 1), (2, '2020-01-01', 'infinity', 2);
+
+-- pg_dump has to add these periods after the data
+CREATE TABLE per_keep_nv (id int, a date, b date);
+CREATE TABLE per_keep_nv_child (c int) INHERITS (per_keep_nv);
+INSERT INTO per_keep_nv VALUES (1, '2021-01-01', '2020-01-01'), (2, NULL, '2020-01-01');
+INSERT INTO per_keep_nv_child VALUES (3, '2021-01-01', '2020-01-01', 1);
+ALTER TABLE per_keep_nv ADD PERIOD FOR p (a, b) NOT VALID;
+CREATE INDEX ON per_keep_nv USING gist (p);
+CREATE TABLE per_keep_nv2 (id int, a date, b date);
+INSERT INTO per_keep_nv2 VALUES (1, NULL, '2020-01-01');
+ALTER TABLE per_keep_nv2 ADD PERIOD FOR p (a, b) NOT VALID;
+ALTER TABLE per_keep_nv2 RENAME CONSTRAINT per_keep_nv2_a_not_null TO zzz;
+ALTER TABLE per_keep_nv2 VALIDATE CONSTRAINT p_check;

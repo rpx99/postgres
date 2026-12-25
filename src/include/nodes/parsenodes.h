@@ -788,6 +788,7 @@ typedef struct PeriodDef
 	char	   *periodname;		/* name of period */
 	char	   *startcolname;	/* name of start column */
 	char	   *endcolname;		/* name of end column */
+	bool		skip_validation;	/* skip validation of existing rows? */
 	ParseLoc	location;		/* parse location, or -1 if none/unknown */
 } PeriodDef;
 

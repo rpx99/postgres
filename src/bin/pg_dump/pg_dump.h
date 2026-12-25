@@ -405,7 +405,9 @@ typedef struct _tableAttachInfo
 
 /*
  * A PERIOD is dumped as part of its table.  CREATE TABLE ... PERIOD FOR
- * creates the hidden range column and the CHECK constraint, too.
+ * creates the hidden range column and the CHECK constraint, too.  But if the
+ * constraints of the period aren't validated, it has to be added after the
+ * data has been loaded.  Then it's dumped in place of its CHECK constraint.
  */
 typedef struct _periodInfo
 {
@@ -414,6 +416,8 @@ typedef struct _periodInfo
 	int			perend;			/* attnum of the end column */
 	int			perrange;		/* attnum of the range column */
 	Oid			percheck;		/* OID of the CHECK constraint */
+	struct _constraintInfo *percheckinfo;	/* set if to be dumped separately */
+	bool		perinvalid;		/* are there constraints that are NOT VALID? */
 } PeriodInfo;
 
 typedef struct _attrDefInfo
@@ -541,7 +545,11 @@ typedef struct _constraintInfo
 	DumpId		conindex;		/* identifies associated index if any */
 	bool		condeferrable;	/* true if constraint is DEFERRABLE */
 	bool		condeferred;	/* true if constraint is INITIALLY DEFERRED */
-	bool		conperiod;		/* true if the constraint is WITHOUT OVERLAPS */
+	bool		conperiod;		/* true if the constraint is WITHOUT OVERLAPS;
+								 * for a CHECK constraint, true if a period is
+								 * dumped in its place */
+	bool		convalidated;	/* true if a CHECK constraint of a table is
+								 * valid */
 	bool		conwithoutgaps; /* true if the constraint is WITHOUT GAPS */
 	bool		conislocal;		/* true if constraint has local definition */
 	bool		separate;		/* true if must dump as separate item */

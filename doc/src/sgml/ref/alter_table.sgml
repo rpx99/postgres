@@ -57,7 +57,7 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET STORAGE { PLAIN | EXTERNAL | EXTENDED | MAIN | DEFAULT }
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET COMPRESSION <replaceable class="parameter">compression_method</replaceable>
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET { VISIBLE | INVISIBLE }
-    ADD PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> )
+    ADD PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> ) [ NOT VALID ]
     DROP PERIOD FOR <replaceable class="parameter">period_name</replaceable> [ RESTRICT | CASCADE ]
     ADD <replaceable class="parameter">table_constraint</replaceable> [ NOT VALID ]
     ADD <replaceable class="parameter">table_constraint_using_index</replaceable>
@@ -527,6 +527,15 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       TABLE</command></link>.  The table is rewritten, because the hidden
       range column has to be stored.  The command fails if a row has a null
       value in one of the columns, or if its start is not before its end.
+     </para>
+
+     <para>
+      With <literal>NOT VALID</literal>, the existing rows are not checked.
+      The not-null constraints of the columns and the
+      <literal>CHECK</literal> constraint of the period are enforced for new
+      rows only, until they are validated with <literal>VALIDATE
+      CONSTRAINT</literal>.  In rows that violate them, the period is an empty
+      range, so <literal>FOR PORTION OF</literal> doesn't find them.
      </para>
     </listitem>
    </varlistentry>

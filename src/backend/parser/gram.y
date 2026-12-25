@@ -2719,6 +2719,16 @@ alter_table_cmd:
 					n->def = $2;
 					$$ = (Node *) n;
 				}
+			/* ALTER TABLE <name> ADD PERIOD FOR ... NOT VALID */
+			| ADD_P periodDef NOT VALID
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					castNode(PeriodDef, $2)->skip_validation = true;
+					n->subtype = AT_AddPeriod;
+					n->def = $2;
+					$$ = (Node *) n;
+				}
 			/*
 			 * ALTER TABLE <name> DROP PERIOD FOR <periodname> [RESTRICT|CASCADE]
 			 *

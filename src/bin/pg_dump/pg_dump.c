@@ -8278,6 +8278,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 			char		indexkind;
 			char	  **indAttNames = NULL;
 			int			nindAttNames = 0;
+			bool		periodindex;
 			RelStatsInfo *relstats;
 			int32		relpages = atoi(PQgetvalue(res, j, i_relpages));
 			int32		relallvisible = atoi(PQgetvalue(res, j, i_relallvisible));
@@ -8300,6 +8301,23 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 			indxinfo[j].indstatvals = pg_strdup(PQgetvalue(res, j, i_indstatvals));
 			indxinfo[j].indkeys = parseIntArray(PQgetvalue(res, j, i_indkey),
 												indxinfo[j].indnattrs);
+
+			/*
+			 * If the range column of a period is created after the data was
+			 * loaded, its indexes have to come even later.
+			 */
+			periodindex = false;
+			if (tbinfo->period && tbinfo->period->percheckinfo)
+			{
+				for (int k = 0; k < indxinfo[j].indnattrs; k++)
+				{
+					if (indxinfo[j].indkeys[k] == tbinfo->period->perrange)
+						periodindex = true;
+				}
+			}
+			if (periodindex)
+				addObjectDependency(&indxinfo[j].dobj,
+									tbinfo->period->percheckinfo->dobj.dumpId);
 			indxinfo[j].indisclustered = (PQgetvalue(res, j, i_indisclustered)[0] == 't');
 			indxinfo[j].indisreplident = (PQgetvalue(res, j, i_indisreplident)[0] == 't');
 			indxinfo[j].indnullsnotdistinct = (PQgetvalue(res, j, i_indnullsnotdistinct)[0] == 't');
@@ -8340,6 +8358,9 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 				constrinfo->dobj.catId.tableoid = atooid(PQgetvalue(res, j, i_contableoid));
 				constrinfo->dobj.catId.oid = atooid(PQgetvalue(res, j, i_conoid));
 				AssignDumpId(&constrinfo->dobj);
+				if (periodindex)
+					addObjectDependency(&constrinfo->dobj,
+										tbinfo->period->percheckinfo->dobj.dumpId);
 				constrinfo->dobj.dump = tbinfo->dobj.dump;
 				constrinfo->dobj.name = pg_strdup(PQgetvalue(res, j, i_conname));
 				constrinfo->dobj.namespace = tbinfo->dobj.namespace;
@@ -9418,7 +9439,11 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 
 	appendPQExpBuffer(q,
 					  "SELECT p.perrelid, p.pername, p.perstart, p.perend, "
-					  "p.perrange, p.percheck\n"
+					  "p.perrange, p.percheck,\n"
+					  "EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c\n"
+					  "WHERE NOT c.convalidated AND (c.oid = p.percheck OR\n"
+					  "c.conrelid = p.perrelid AND c.contype = 'n' AND\n"
+					  "c.conkey[1] IN (p.perstart, p.perend))) AS perinvalid\n"
 					  "FROM unnest('%s'::pg_catalog.oid[]) AS src(tbloid)\n"
 					  "JOIN pg_catalog.pg_period p ON (src.tbloid = p.perrelid)\n"
 					  "WHERE p.pertype = 'a'\n"
@@ -9445,6 +9470,8 @@ getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 		period->perend = atoi(PQgetvalue(res, i, 3));
 		period->perrange = atoi(PQgetvalue(res, i, 4));
 		period->percheck = atooid(PQgetvalue(res, i, 5));
+		period->percheckinfo = NULL;
+		period->perinvalid = (PQgetvalue(res, i, 6)[0] == 't');
 		tblinfo[curtblindx].period = period;
 	}
 
@@ -9467,6 +9494,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	PQExpBuffer tbloids = createPQExpBuffer();
 	PQExpBuffer checkoids = createPQExpBuffer();
 	PQExpBuffer invalidnotnulloids = NULL;
+	ConstraintInfo *invalidnotnulls = NULL;
+	int			numinvalidnotnulls = 0;
 	PGresult   *res;
 	int			ntups;
 	int			curtblindx;
@@ -10049,6 +10078,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 
 		numConstrs = PQntuples(res);
 		constrs = pg_malloc_array(ConstraintInfo, numConstrs);
+		invalidnotnulls = constrs;
+		numinvalidnotnulls = numConstrs;
 
 		i_tableoid = PQfnumber(res, "tableoid");
 		i_oid = PQfnumber(res, "oid");
@@ -10094,6 +10125,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 				constrs[j].contable = tbinfo;
 				constrs[j].condomain = NULL;
 				constrs[j].contype = 'n';
+				constrs[j].conperiod = false;
 				constrs[j].condef = pg_strdup(PQgetvalue(res, j, i_consrc));
 				constrs[j].confrelid = InvalidOid;
 				constrs[j].conindex = 0;
@@ -10208,6 +10240,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 				constrs[j].contable = tbinfo;
 				constrs[j].condomain = NULL;
 				constrs[j].contype = 'c';
+				constrs[j].conperiod = false;
 				constrs[j].condef = pg_strdup(PQgetvalue(res, j, i_consrc));
 				constrs[j].confrelid = InvalidOid;
 				constrs[j].conindex = 0;
@@ -10221,6 +10254,27 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 				 * the constraint.
 				 */
 				constrs[j].separate = !validated;
+				constrs[j].convalidated = validated;
+
+				/*
+				 * A period whose constraints aren't all valid is dumped in
+				 * place of its constraint.  It must come after the not-null
+				 * constraints, since it would create them if they weren't
+				 * there.
+				 */
+				if (tbinfo->period && tbinfo->period->perinvalid &&
+					constrs[j].dobj.catId.oid == tbinfo->period->percheck)
+				{
+					constrs[j].separate = true;
+					constrs[j].conperiod = true;
+					tbinfo->period->percheckinfo = &constrs[j];
+					for (int k = 0; k < numinvalidnotnulls; k++)
+					{
+						if (invalidnotnulls[k].contable == tbinfo)
+							addObjectDependency(&constrs[j].dobj,
+												invalidnotnulls[k].dobj.dumpId);
+					}
+				}
 
 				constrs[j].dobj.dump = tbinfo->dobj.dump;
 
@@ -17742,6 +17796,10 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					if (tbinfo->period && j + 1 == tbinfo->period->perrange &&
 						!dopt->binary_upgrade)
 					{
+						/* If it isn't valid, it's added after the data */
+						if (tbinfo->period->perinvalid)
+							continue;
+
 						if (actual_atts == 0)
 							appendPQExpBufferStr(q, " (");
 						else
@@ -18255,7 +18313,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 			 * The range column of a period and its constraint are there now.
 			 * In binary upgrade mode, this just records the period.
 			 */
-			if (tbinfo->period)
+			if (tbinfo->period && !tbinfo->period->perinvalid)
 			{
 				appendPQExpBufferStr(q, "\n-- For binary upgrade, set up period this way.\n");
 				appendPQExpBuffer(q, "ALTER TABLE ONLY %s ADD ", qualrelname);
@@ -19563,16 +19621,41 @@ dumpConstraint(Archive *fout, const ConstraintInfo *coninfo)
 				keyword = "CONSTRAINT";
 
 			/* not ONLY since we want it to propagate to children */
-			appendPQExpBuffer(q, "ALTER %sTABLE %s\n", foreign,
-							  fmtQualifiedDumpable(tbinfo));
-			appendPQExpBuffer(q, "    ADD CONSTRAINT %s %s;\n",
-							  fmtId(coninfo->dobj.name),
-							  coninfo->condef);
+			if (!coninfo->conperiod || dopt->binary_upgrade)
+			{
+				appendPQExpBuffer(q, "ALTER %sTABLE %s\n", foreign,
+								  fmtQualifiedDumpable(tbinfo));
+				appendPQExpBuffer(q, "    ADD CONSTRAINT %s %s;\n",
+								  fmtId(coninfo->dobj.name),
+								  coninfo->condef);
+			}
+			if (coninfo->conperiod)
+			{
+				/* the constraint of a period that isn't valid */
+				appendPQExpBuffer(q, "ALTER TABLE %s\n    ADD ",
+								  fmtQualifiedDumpable(tbinfo));
+				appendPeriodDefinition(q, tbinfo);
+				appendPQExpBufferStr(q, " NOT VALID;\n");
+				if (coninfo->convalidated && !dopt->binary_upgrade)
+				{
+					appendPQExpBuffer(q, "ALTER TABLE %s\n    ",
+									  fmtQualifiedDumpable(tbinfo));
+					appendPQExpBuffer(q, "VALIDATE CONSTRAINT %s;\n",
+									  fmtId(coninfo->dobj.name));
+				}
 
-			appendPQExpBuffer(delq, "ALTER %sTABLE %s ", foreign,
-							  fmtQualifiedDumpable(tbinfo));
-			appendPQExpBuffer(delq, "DROP CONSTRAINT %s;\n",
-							  fmtId(coninfo->dobj.name));
+				/*
+				 * No need for a DROP command, the table will be dropped
+				 * anyway
+				 */
+			}
+			else
+			{
+				appendPQExpBuffer(delq, "ALTER %sTABLE %s ", foreign,
+								  fmtQualifiedDumpable(tbinfo));
+				appendPQExpBuffer(delq, "DROP CONSTRAINT %s;\n",
+								  fmtId(coninfo->dobj.name));
+			}
 
 			tag = psprintf("%s %s", tbinfo->dobj.name, coninfo->dobj.name);
 
