@@ -92,8 +92,8 @@ COMPRESSION <replaceable>compression_method</replaceable>
 [ CONSTRAINT <replaceable class="parameter">constraint_name</replaceable> ]
 { CHECK ( <replaceable class="parameter">expression</replaceable> ) [ NO INHERIT ] |
   NOT NULL <replaceable class="parameter">column_name</replaceable> [ NO INHERIT ] |
-  UNIQUE [ NULLS [ NOT ] DISTINCT ] ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS ] ) <replaceable class="parameter">index_parameters</replaceable> |
-  PRIMARY KEY ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS ] ) <replaceable class="parameter">index_parameters</replaceable> |
+  UNIQUE [ NULLS [ NOT ] DISTINCT ] ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS [ WITHOUT GAPS ] ] ) <replaceable class="parameter">index_parameters</replaceable> |
+  PRIMARY KEY ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS [ WITHOUT GAPS ] ] ) <replaceable class="parameter">index_parameters</replaceable> |
   EXCLUDE [ USING <replaceable class="parameter">index_method</replaceable> ] ( <replaceable class="parameter">exclude_element</replaceable> WITH <replaceable class="parameter">operator</replaceable> [, ... ] ) <replaceable class="parameter">index_parameters</replaceable> [ WHERE ( <replaceable class="parameter">predicate</replaceable> ) ] |
   FOREIGN KEY ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, PERIOD <replaceable class="parameter">column_name</replaceable> ] ) REFERENCES <replaceable class="parameter">reftable</replaceable> [ ( <replaceable class="parameter">refcolumn</replaceable> [, ... ] [, PERIOD <replaceable class="parameter">refcolumn</replaceable> ] ) ]
     [ MATCH FULL | MATCH PARTIAL | MATCH SIMPLE ] [ ON DELETE <replaceable
@@ -1072,7 +1072,7 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
    <varlistentry id="sql-createtable-parms-unique">
     <term><literal>UNIQUE [ NULLS [ NOT ] DISTINCT ]</literal> (column constraint)</term>
-    <term><literal>UNIQUE [ NULLS [ NOT ] DISTINCT ] ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS ] )</literal>
+    <term><literal>UNIQUE [ NULLS [ NOT ] DISTINCT ] ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS [ WITHOUT GAPS ] ] )</literal>
     <optional> <literal>INCLUDE ( <replaceable class="parameter">column_name</replaceable> [, ...])</literal> </optional> (table constraint)</term>
 
     <listitem>
@@ -1105,6 +1105,26 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       GiST index.  By default, only range types are supported, but you can use
       other types by adding the <xref linkend="btree-gist"/> extension (which
       is the expected way to use this feature).
+     </para>
+
+     <para>
+      If the <literal>WITHOUT OVERLAPS</literal> column is a period (see <xref
+      linkend="ddl-periods"/>) and the constraint is not deferrable, overlaps
+      are checked at the end of each command instead of for each row.  So a
+      single command can move the boundary between adjacent rows.  Such a
+      constraint can still be referenced by a foreign key.
+     </para>
+
+     <para>
+      If <literal>WITHOUT GAPS</literal> is specified in addition, the rows
+      that are equal in the other columns must also follow each other without a
+      gap: between the earliest start and the latest end of the
+      <literal>WITHOUT OVERLAPS</literal> column, each point must be covered by
+      some row.  Rows with a null in any of the constraint's columns are
+      ignored.  This is always checked at the end of the transaction, or
+      earlier by <command>SET CONSTRAINTS ALL IMMEDIATE</command>, whether or
+      not the constraint is deferrable.  It is checked by a trigger, so
+      it is not checked while the triggers of the table are disabled.
      </para>
 
      <para>
@@ -1150,7 +1170,7 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
    <varlistentry id="sql-createtable-parms-primary-key">
     <term><literal>PRIMARY KEY</literal> (column constraint)</term>
-    <term><literal>PRIMARY KEY ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS ] )</literal>
+    <term><literal>PRIMARY KEY ( <replaceable class="parameter">column_name</replaceable> [, ... ] [, <replaceable class="parameter">column_name</replaceable> WITHOUT OVERLAPS [ WITHOUT GAPS ] ] )</literal>
     <optional> <literal>INCLUDE ( <replaceable class="parameter">column_name</replaceable> [, ...])</literal> </optional> (table constraint)</term>
     <listitem>
      <para>
@@ -1383,7 +1403,9 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          </para>
 
          <para>
-          In a temporal foreign key, this option is not supported.
+          In a temporal foreign key, the error is raised only if the referenced
+          key is lost for some point in time at which it is referenced.  Unlike
+          with <literal>NO ACTION</literal>, this can't be deferred.
          </para>
         </listitem>
        </varlistentry>
@@ -1398,7 +1420,12 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          </para>
 
          <para>
-          In a temporal foreign key, this option is not supported.
+          In a temporal foreign key, only the part of the referencing row's
+          application time for which the referenced key is lost is deleted or
+          updated, as if by <literal>FOR PORTION OF</literal>.  An update never
+          changes the application time of the referencing rows.  So if the
+          application time of a referenced row is shortened, and the lost part
+          is still referenced, an error is raised.
          </para>
         </listitem>
        </varlistentry>
@@ -1413,7 +1440,10 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          </para>
 
          <para>
-          In a temporal foreign key, this option is not supported.
+          In a temporal foreign key, the <literal>PERIOD</literal> column is
+          not set, and the other columns are set only for the part of the
+          referencing row's application time for which the referenced key is
+          lost.
          </para>
         </listitem>
        </varlistentry>
@@ -1430,11 +1460,21 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          </para>
 
          <para>
-          In a temporal foreign key, this option is not supported.
+          In a temporal foreign key, the same applies as for <literal>SET
+          NULL</literal>.
          </para>
         </listitem>
        </varlistentry>
       </variablelist>
+     </para>
+
+     <para>
+      If one command moves the key of a referenced row to other values, and
+      another row takes over the old key for some of the same time, a
+      temporal foreign key with the action <literal>CASCADE</literal>,
+      <literal>SET NULL</literal> or <literal>SET DEFAULT</literal> raises an
+      error if that time is referenced, because it is not clear which row the
+      referencing rows should follow.
      </para>
 
      <para>
@@ -2534,7 +2574,9 @@ CREATE TABLE cities_partdef
     uniqueness immediately whenever a row is inserted or modified.
     The SQL standard says that uniqueness should be enforced only at
     the end of the statement; this makes a difference when, for example,
-    a single command updates multiple key values.  To obtain
+    a single command updates multiple key values.  Only constraints with a
+    period as the <literal>WITHOUT OVERLAPS</literal> column are always checked
+    at the end of the statement.  For others, to obtain
     standard-compliant behavior, declare the constraint as
     <literal>DEFERRABLE</literal> but not deferred (i.e., <literal>INITIALLY
     IMMEDIATE</literal>).  Be aware that this can be significantly slower than

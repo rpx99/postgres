@@ -1853,7 +1853,28 @@ CREATE TABLE products (
      where each regular key part is compared with equality, and the
      application time is compared with overlaps, for example <literal>EXCLUDE
      USING gist (id WITH =, valid_at WITH &amp;&amp;)</literal>. The only
-     difference is that they also forbid an empty application time.
+     differences are that they also forbid an empty application time, and that
+     they are checked at the end of the command if the application time is a
+     <link linkend="ddl-periods">period</link>.
+    </para>
+
+    <para>
+     If a key should be valid without interruption from its first to its last
+     row, add <literal>WITHOUT GAPS</literal>:
+
+<programlisting>
+CREATE TABLE products (
+    product_no integer,
+    price numeric,
+    valid_at daterange,
+    PRIMARY KEY (product_no, valid_at WITHOUT OVERLAPS <emphasis>WITHOUT GAPS</emphasis>)
+);
+</programlisting>
+
+     Gaps are checked at the end of the transaction, so that several commands
+     can rearrange the rows.  The check waits for other transactions that are
+     changing rows with the same key.  If two of them wait for each other, one
+     fails with a deadlock error and has to be repeated.
     </para>
    </sect3>
 
@@ -1948,10 +1969,28 @@ CREATE TABLE variants (
     </para>
 
     <para>
-     <productname>PostgreSQL</productname> supports temporal foreign keys with
-     action <literal>NO ACTION</literal>, but not <literal>RESTRICT</literal>,
-     <literal>CASCADE</literal>, <literal>SET NULL</literal>, or <literal>SET
-     DEFAULT</literal>.
+     The actions <literal>RESTRICT</literal>, <literal>CASCADE</literal>,
+     <literal>SET NULL</literal> and <literal>SET DEFAULT</literal> affect only
+     the part of the application time for which the referenced key is lost.  For
+     example, with <literal>ON DELETE CASCADE</literal> this command:
+
+<programlisting>
+DELETE FROM products
+    FOR PORTION OF valid_at FROM '2023-01-01' TO NULL
+    WHERE product_no = 5;
+</programlisting>
+
+     deletes the variants of product 5 from 2023 on, but keeps their history
+     before that:
+
+<programlisting>
+ id | product_no |  name  |        valid_at
+----+------------+--------+-------------------------
+  8 |          5 | Medium | [2021-01-01,2023-01-01)
+  9 |          5 | XXL    | [2022-03-01,2023-01-01)
+</programlisting>
+
+     See <xref linkend="sql-createtable-parms-references"/> for details.
     </para>
    </sect3>
 
@@ -2016,6 +2055,26 @@ SELECT *, valid_at FROM products ORDER BY valid_at;
      it gives the targeted portion as a range in parentheses, that must include
      its lower bound and exclude its upper bound.  Views need to select the
      period by name if you want to use it through them.
+    </para>
+
+    <para>
+     A primary key or unique constraint with a period is checked at the end of
+     each command.  So one command can move the boundary between two adjacent
+     rows:
+
+<programlisting>
+UPDATE products
+    SET valid_from = CASE valid_from WHEN '2021-03-01' THEN '2021-04-01' ELSE valid_from END,
+        valid_to = CASE valid_to WHEN '2021-03-01' THEN '2021-04-01' ELSE valid_to END
+    WHERE product_no = 5;
+</programlisting>
+
+     The subscriber of a <link linkend="logical-replication">logical
+     replication</link> checks these constraints for each row, though, because
+     it applies the rows one by one.  So such a command can cause an error
+     there.  If the constraint is <literal>DEFERRABLE</literal> on the
+     subscriber, that doesn't happen, but then the constraint isn't checked for
+     replicated changes at all.
     </para>
 
     <para>

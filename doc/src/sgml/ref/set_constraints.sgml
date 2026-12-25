@@ -78,7 +78,11 @@ SET CONSTRAINTS { ALL | <replaceable class="parameter">name</replaceable> [, ...
    always checked immediately when a row is inserted or modified
    (<emphasis>not</emphasis> at the end of the statement).
    Uniqueness and exclusion constraints that have not been declared
-   <literal>DEFERRABLE</literal> are also checked immediately.
+   <literal>DEFERRABLE</literal> are also checked immediately, or at the end of
+   the statement if they are defined on a period (see <xref
+   linkend="ddl-periods"/>).  <literal>WITHOUT GAPS</literal> is always checked
+   at the end of the transaction, unless <command>SET CONSTRAINTS ALL
+   IMMEDIATE</command> is used.
   </para>
 
   <para>
