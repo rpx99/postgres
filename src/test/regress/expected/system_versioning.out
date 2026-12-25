@@ -717,8 +717,8 @@ DROP TABLE sv_short_history CASCADE;
 ERROR:  cannot drop table sv_short_history because table sv_short requires it
 HINT:  You can drop table sv_short instead.
 DROP INDEX sv_short_history_id_sys_end_idx;
-ERROR:  cannot drop index sv_short_history_id_sys_end_idx because table sv_short requires it
-HINT:  You can drop table sv_short instead.
+ERROR:  cannot drop index sv_short_history_id_sys_end_idx because index sv_short_pkey requires it
+HINT:  You can drop index sv_short_pkey instead.
 CREATE VIEW sv_view AS SELECT * FROM sv_short_history;
 DELETE FROM sv_view;
 ERROR:  cannot change history table "sv_short_history"
@@ -762,9 +762,6 @@ ALTER TABLE sv_short RENAME COLUMN x TO y;
 ERROR:  cannot rename columns of system-versioned table "sv_short"
 ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
 ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on system-versioned table "sv_short"
-ALTER TABLE sv_short DROP CONSTRAINT sv_short_pkey;
-ERROR:  ALTER action DROP CONSTRAINT cannot be performed on system-versioned table "sv_short"
-DETAIL:  The history table depends on the primary key.
 ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
 ERROR:  ALTER action DROP PERIOD cannot be performed on system-versioned table "sv_short"
 ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
@@ -983,24 +980,173 @@ Indexes:
     "sv_nopk_history_sys_end_idx" brin (sys_end)
 History of system-versioned table: sv_nopk
 
+-- unique indexes come with an index of the history table
+CREATE VIEW sv_indexes AS
+  SELECT c.oid::regclass AS history,
+    replace(pg_get_indexdef(indexrelid), 'public.', '') COLLATE "C" AS indexdef,
+    (SELECT string_agg(pg_describe_object(refclassid, refobjid, 0), ', ')
+     FROM pg_depend WHERE classid = 'pg_class'::regclass
+       AND objid = indexrelid AND deptype = 'i') AS belongs_to
+  FROM pg_class c JOIN pg_index ON indrelid = c.oid
+  WHERE relversioning = 'h' ORDER BY 1, 2, 3;
 ALTER TABLE sv_nopk ADD PRIMARY KEY (id);
-ERROR:  ALTER action ADD CONSTRAINT cannot be performed on system-versioned table "sv_nopk"
-DETAIL:  The history table depends on the primary key.
-CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
-ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
-ERROR:  ALTER action ADD CONSTRAINT cannot be performed on system-versioned table "sv_nopk"
-DETAIL:  The history table depends on the primary key.
-ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id) INCLUDE (x);
+CREATE UNIQUE INDEX sv_nopk_idx2 ON sv_nopk (x DESC, id) NULLS NOT DISTINCT;
+UPDATE sv_nopk SET x = id;
+CREATE UNIQUE INDEX CONCURRENTLY sv_nopk_idx3 ON sv_nopk (x);
+CREATE UNIQUE INDEX sv_nopk_idx4 ON sv_nopk (abs(x));
+CREATE UNIQUE INDEX sv_nopk_idx5 ON sv_nopk (x) WHERE id > 0;
+CREATE INDEX sv_nopk_idx6 ON sv_nopk (x);
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+     history     |                                           indexdef                                            |     belongs_to     
+-----------------+-----------------------------------------------------------------------------------------------+--------------------
+ sv_nopk_history | CREATE INDEX sv_nopk_history_id_sys_end_idx ON sv_nopk_history USING btree (id, sys_end)      | index sv_nopk_pkey
+ sv_nopk_history | CREATE INDEX sv_nopk_history_id_sys_end_idx1 ON sv_nopk_history USING btree (id, sys_end)     | index sv_nopk_idx
+ sv_nopk_history | CREATE INDEX sv_nopk_history_sys_end_idx ON sv_nopk_history USING brin (sys_end)              | 
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_id_sys_end_idx ON sv_nopk_history USING btree (x, id, sys_end) | index sv_nopk_idx2
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_sys_end_idx ON sv_nopk_history USING btree (x, sys_end)        | index sv_nopk_idx3
+(5 rows)
+
+DROP INDEX sv_nopk_history_id_sys_end_idx;
+ERROR:  cannot drop index sv_nopk_history_id_sys_end_idx because index sv_nopk_pkey requires it
+HINT:  You can drop index sv_nopk_pkey instead.
+DROP INDEX CONCURRENTLY sv_nopk_idx3;
+ERROR:  cannot drop unique index "sv_nopk_idx3" concurrently
+DETAIL:  Table "sv_nopk" has system versioning, and an index of its history table depends on the index.
+DROP INDEX CONCURRENTLY sv_nopk_idx4;
+REINDEX TABLE CONCURRENTLY sv_nopk;
+REINDEX TABLE CONCURRENTLY sv_nopk_history;
 INSERT INTO sv_nopk VALUES (3, 3);
+UPDATE sv_nopk SET id = 4, x = 4 WHERE id = 3;
 SELECT id, x FROM sv_nopk ORDER BY id;
  id | x 
 ----+---
-  1 | 2
+  1 | 1
   2 | 2
+  4 | 4
+(3 rows)
+
+SELECT id, x FROM sv_nopk_history WHERE id = 3;
+ id | x 
+----+---
   3 | 3
+(1 row)
+
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+     history     |                                           indexdef                                            |     belongs_to     
+-----------------+-----------------------------------------------------------------------------------------------+--------------------
+ sv_nopk_history | CREATE INDEX sv_nopk_history_id_sys_end_idx ON sv_nopk_history USING btree (id, sys_end)      | index sv_nopk_pkey
+ sv_nopk_history | CREATE INDEX sv_nopk_history_id_sys_end_idx1 ON sv_nopk_history USING btree (id, sys_end)     | index sv_nopk_idx
+ sv_nopk_history | CREATE INDEX sv_nopk_history_sys_end_idx ON sv_nopk_history USING brin (sys_end)              | 
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_id_sys_end_idx ON sv_nopk_history USING btree (x, id, sys_end) | index sv_nopk_idx2
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_sys_end_idx ON sv_nopk_history USING btree (x, sys_end)        | index sv_nopk_idx3
+(5 rows)
+
+ALTER TABLE sv_nopk DROP CONSTRAINT sv_nopk_pkey;
+DROP INDEX sv_nopk_idx, sv_nopk_idx3;
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+     history     |                                           indexdef                                            |     belongs_to     
+-----------------+-----------------------------------------------------------------------------------------------+--------------------
+ sv_nopk_history | CREATE INDEX sv_nopk_history_sys_end_idx ON sv_nopk_history USING brin (sys_end)              | 
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_id_sys_end_idx ON sv_nopk_history USING btree (x, id, sys_end) | index sv_nopk_idx2
+(2 rows)
+
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
+ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
+INSERT INTO sv_nopk VALUES (3, 3);
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+     history     |                                           indexdef                                            |     belongs_to     
+-----------------+-----------------------------------------------------------------------------------------------+--------------------
+ sv_nopk_history | CREATE INDEX sv_nopk_history_id_sys_end_idx ON sv_nopk_history USING btree (id, sys_end)      | index sv_nopk_idx
+ sv_nopk_history | CREATE INDEX sv_nopk_history_sys_end_idx ON sv_nopk_history USING brin (sys_end)              | 
+ sv_nopk_history | CREATE INDEX sv_nopk_history_x_id_sys_end_idx ON sv_nopk_history USING btree (x, id, sys_end) | index sv_nopk_idx2
 (3 rows)
 
 DROP TABLE sv_nopk;
+-- the index uses the same operator class and collation
+CREATE TABLE sv_opc (a text, b text COLLATE "C") WITH SYSTEM VERSIONING;
+CREATE UNIQUE INDEX ON sv_opc (a text_pattern_ops, b COLLATE "POSIX");
+SELECT * FROM sv_indexes WHERE history = 'sv_opc_history'::regclass;
+    history     |                                                          indexdef                                                          |      belongs_to      
+----------------+----------------------------------------------------------------------------------------------------------------------------+----------------------
+ sv_opc_history | CREATE INDEX sv_opc_history_a_b_sys_end_idx ON sv_opc_history USING btree (a text_pattern_ops, b COLLATE "POSIX", sys_end) | index sv_opc_a_b_idx
+ sv_opc_history | CREATE INDEX sv_opc_history_sys_end_idx ON sv_opc_history USING brin (sys_end)                                             | 
+(2 rows)
+
+INSERT INTO sv_opc VALUES ('a', 'b');
+UPDATE sv_opc SET a = 'c';
+ALTER TABLE sv_opc DROP SYSTEM VERSIONING KEEP HISTORY;
+DROP INDEX sv_opc_a_b_idx;
+\d sv_opc_history
+                     Table "public.sv_opc_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ a         | text                     |           |          | 
+ b         | text                     | C         |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "sv_opc_history_a_b_sys_end_idx" btree (a text_pattern_ops, b COLLATE "POSIX", sys_end)
+    "sv_opc_history_sys_end_idx" brin (sys_end)
+
+DROP TABLE sv_opc, sv_opc_history;
+-- so do foreign keys, if both tables have system versioning
+CREATE TABLE sv_parent (id int, id2 text, PRIMARY KEY (id, id2));
+CREATE TABLE sv_child (p2 text, p int, q int,
+  FOREIGN KEY (p, p2) REFERENCES sv_parent) WITH SYSTEM VERSIONING;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+     history      |                                      indexdef                                      | belongs_to 
+------------------+------------------------------------------------------------------------------------+------------
+ sv_child_history | CREATE INDEX sv_child_history_sys_end_idx ON sv_child_history USING brin (sys_end) | 
+(1 row)
+
+ALTER TABLE sv_parent SET SYSTEM VERSIONING;
+ALTER TABLE sv_child ADD FOREIGN KEY (q, p2) REFERENCES sv_parent;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+     history      |                                            indexdef                                             |                   belongs_to                    
+------------------+-------------------------------------------------------------------------------------------------+-------------------------------------------------
+ sv_child_history | CREATE INDEX sv_child_history_p_p2_sys_end_idx ON sv_child_history USING btree (p, p2, sys_end) | constraint sv_child_p_p2_fkey on table sv_child
+ sv_child_history | CREATE INDEX sv_child_history_q_p2_sys_end_idx ON sv_child_history USING btree (q, p2, sys_end) | constraint sv_child_q_p2_fkey on table sv_child
+ sv_child_history | CREATE INDEX sv_child_history_sys_end_idx ON sv_child_history USING brin (sys_end)              | 
+(3 rows)
+
+ALTER TABLE sv_parent DROP SYSTEM VERSIONING DROP HISTORY;
+ALTER TABLE sv_parent SET SYSTEM VERSIONING;
+ALTER TABLE sv_child DROP CONSTRAINT sv_child_q_p2_fkey;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+     history      |                                            indexdef                                             |                   belongs_to                    
+------------------+-------------------------------------------------------------------------------------------------+-------------------------------------------------
+ sv_child_history | CREATE INDEX sv_child_history_p_p2_sys_end_idx ON sv_child_history USING btree (p, p2, sys_end) | constraint sv_child_p_p2_fkey on table sv_child
+ sv_child_history | CREATE INDEX sv_child_history_sys_end_idx ON sv_child_history USING brin (sys_end)              | 
+(2 rows)
+
+ALTER TABLE sv_child DROP SYSTEM VERSIONING DROP HISTORY;
+ALTER TABLE sv_child SET SYSTEM VERSIONING;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+     history      |                                            indexdef                                             |                   belongs_to                    
+------------------+-------------------------------------------------------------------------------------------------+-------------------------------------------------
+ sv_child_history | CREATE INDEX sv_child_history_p_p2_sys_end_idx ON sv_child_history USING btree (p, p2, sys_end) | constraint sv_child_p_p2_fkey on table sv_child
+ sv_child_history | CREATE INDEX sv_child_history_sys_end_idx ON sv_child_history USING brin (sys_end)              | 
+(2 rows)
+
+INSERT INTO sv_parent VALUES (1, 'a'), (2, 'b');
+INSERT INTO sv_child VALUES ('a', 1, 1);
+UPDATE sv_child SET p2 = 'b', p = 2;
+DELETE FROM sv_parent WHERE id = 1;
+DELETE FROM sv_parent WHERE id = 2;
+ERROR:  update or delete on table "sv_parent" violates foreign key constraint "sv_child_p_p2_fkey" on table "sv_child"
+DETAIL:  Key (id, id2)=(2, b) is still referenced from table "sv_child".
+DROP TABLE sv_parent CASCADE;
+NOTICE:  drop cascades to constraint sv_child_p_p2_fkey on table sv_child
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+     history      |                                      indexdef                                      | belongs_to 
+------------------+------------------------------------------------------------------------------------+------------
+ sv_child_history | CREATE INDEX sv_child_history_sys_end_idx ON sv_child_history USING brin (sys_end) | 
+(1 row)
+
+DROP TABLE sv_child;
+DROP VIEW sv_indexes;
 --
 -- LIKE copies the period, but not the versioning
 --

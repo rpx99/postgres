@@ -36,9 +36,10 @@
  * There is a similar conflict without an old version.  If a transaction with
  * a later system time has deleted a row with a given key, and then we insert
  * a new row with that key, there would be a span of time with two such rows.
- * That's why we look for the key in the history table when inserting into the
- * index of the primary key.  By that time, the index has made sure that no
- * concurrent transaction is about to delete such a row.
+ * That's why we look for the key in the history table when inserting into a
+ * unique index.  By that time, the index has made sure that no concurrent
+ * transaction is about to delete such a row.  This isn't done for unique
+ * indexes with expressions or a predicate, see IndexHasHistoryKey().
  *
  * Writing the history.  Old rows are collected and written many at a time, at
  * the latest at the end of the statement before AFTER triggers are fired.
@@ -85,16 +86,18 @@
 #define MAX_HISTORY_BYTES		65535
 
 /*
- * What it takes to look for a primary key in the history table
+ * What it takes to look for a key in the history table
  */
 typedef struct HistoryKey
 {
-	Relation	index;			/* index on (key columns, end), or NULL */
+	Oid			uniqueindex;	/* the unique index of the table */
+	Relation	index;			/* index of the history on (key columns, end) */
+	bool		nullsnotdistinct;	/* are nulls equal? */
 	int			nkeys;			/* number of key columns */
 	AttrNumber	attnums[INDEX_MAX_KEYS];	/* their numbers in the table */
 	ScanKeyData skeys[INDEX_MAX_KEYS];	/* scan keys, without the values */
 
-	/* WITHOUT OVERLAPS column of the primary key, if any */
+	/* WITHOUT OVERLAPS column of the key, if any */
 	AttrNumber	rangeattno;		/* in the table */
 	AttrNumber	histrangeattno; /* in the history table */
 	FmgrInfo	overlaps;
@@ -116,7 +119,7 @@ typedef struct ResultRelVersioning
 	AttrNumber	histstartattno; /* start and end column in the history table */
 	AttrNumber	histendattno;
 	AttrNumber *attmap;			/* maps history columns to those of the table */
-	HistoryKey	key;
+	List	   *keys;			/* list of HistoryKey */
 	TupleTableSlot *keyslot;	/* for index scans on the history */
 
 	/* the row that is being changed */
@@ -137,8 +140,8 @@ typedef struct ResultRelVersioning
 
 static ResultRelVersioning *GetVersioning(ResultRelInfo *resultRelInfo,
 										  EState *estate);
-static void InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
-						   AttrNumber histendattno);
+static HistoryKey *MakeHistoryKey(Relation rel, Relation uniqueindex,
+								  Relation histrel, AttrNumber histendattno);
 static TimestampTz LatestHistoryEnd(HistoryKey *key, Relation histrel,
 									AttrNumber histendattno,
 									TupleTableSlot *slot, TimestampTz start,
@@ -223,8 +226,17 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 		elog(ERROR, "history table \"%s\" lacks the columns for system time",
 			 RelationGetRelationName(versioning->histrel));
 
-	InitHistoryKey(&versioning->key, rel, versioning->histrel,
-				   versioning->histendattno);
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		Relation	index = index_open(indexoid, AccessShareLock);
+
+		if (IndexHasHistoryKey(index))
+			versioning->keys = lappend(versioning->keys,
+									   MakeHistoryKey(rel, index,
+													  versioning->histrel,
+													  versioning->histendattno));
+		index_close(index, NoLock);
+	}
 	versioning->oldslot = table_slot_create(rel, &estate->es_tupleTable);
 	versioning->keyslot = table_slot_create(versioning->histrel,
 											&estate->es_tupleTable);
@@ -239,28 +251,47 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 }
 
 /*
- * InitHistoryKey
- *		Find the index of the history table that corresponds to the primary
- *		key, and prepare for using it.
+ * IndexHasHistoryKey
+ *		Is this a unique index whose keys are looked for in the history, too?
  *
- * If there is no primary key, key->index is set to NULL.
+ * There is a corresponding index of the history table for each of them, see
+ * CreateHistoryKeyIndex().
  */
-static void
-InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
+bool
+IndexHasHistoryKey(Relation index)
+{
+	Form_pg_index form = index->rd_index;
+
+	if (!form->indisunique ||
+		(index->rd_rel->relam != BTREE_AM_OID && !form->indisexclusion) ||
+		!heap_attisnull(index->rd_indextuple, Anum_pg_index_indpred, NULL))
+		return false;
+	for (int i = 0; i < form->indnkeyatts; i++)
+	{
+		if (form->indkey.values[i] <= 0)
+			return false;
+	}
+	return true;
+}
+
+/*
+ * MakeHistoryKey
+ *		Find the index of the history table that corresponds to a unique
+ *		index of the table, and prepare for using it.
+ */
+static HistoryKey *
+MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
 			   AttrNumber histendattno)
 {
-	Oid			pkeyoid = RelationGetPrimaryKeyIndex(rel, true);
-	Relation	pkey;
+	HistoryKey *key = palloc0_object(HistoryKey);
+	Form_pg_index uniqueform = uniqueindex->rd_index;
 
-	memset(key, 0, sizeof(HistoryKey));
-	if (!OidIsValid(pkeyoid))
-		return;
-
-	pkey = index_open(pkeyoid, AccessShareLock);
-	key->nkeys = pkey->rd_index->indnkeyatts;
+	key->uniqueindex = RelationGetRelid(uniqueindex);
+	key->nullsnotdistinct = uniqueform->indnullsnotdistinct;
+	key->nkeys = uniqueform->indnkeyatts;
 	for (int i = 0; i < key->nkeys; i++)
-		key->attnums[i] = pkey->rd_index->indkey.values[i];
-	if (pkey->rd_index->indisexclusion)
+		key->attnums[i] = uniqueform->indkey.values[i];
+	if (uniqueform->indisexclusion)
 	{
 		Oid			rangetype;
 
@@ -276,7 +307,6 @@ InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
 				  F_MULTIRANGE_OVERLAPS_MULTIRANGE : F_RANGE_OVERLAPS,
 				  &key->overlaps);
 	}
-	index_close(pkey, NoLock);
 
 	foreach_oid(indexoid, RelationGetIndexList(histrel))
 	{
@@ -291,6 +321,9 @@ InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
 			heap_attisnull(index->rd_indextuple, Anum_pg_index_indpred, NULL);
 		for (int i = 0; match && i < key->nkeys; i++)
 			match = form->indkey.values[i] > 0 &&
+				index->rd_indcollation[i] == uniqueindex->rd_indcollation[i] &&
+				(uniqueform->indisexclusion ||
+				 index->rd_opfamily[i] == uniqueindex->rd_opfamily[i]) &&
 				get_attnum(RelationGetRelid(rel),
 						   get_attname(RelationGetRelid(histrel),
 									   form->indkey.values[i], false)) == key->attnums[i];
@@ -321,11 +354,12 @@ InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
 					BTGreaterStrategyNumber, F_TIMESTAMPTZ_GT, (Datum) 0);
 
 		key->index = index;
-		return;
+		return key;
 	}
 
-	elog(ERROR, "history table \"%s\" lacks an index for the primary key of table \"%s\"",
-		 RelationGetRelationName(histrel), RelationGetRelationName(rel));
+	elog(ERROR, "history table \"%s\" lacks an index that corresponds to index \"%s\"",
+		 RelationGetRelationName(histrel),
+		 RelationGetRelationName(uniqueindex));
 }
 
 /*
@@ -333,8 +367,8 @@ InitHistoryKey(HistoryKey *key, Relation rel, Relation histrel,
  *		Look for old rows with the same key as the given new row that were
  *		current after the given time.
  *
- * Returns the latest end of such a row, or 0 if there is none.  If the
- * primary key is WITHOUT OVERLAPS, only rows with overlapping ranges count.
+ * Returns the latest end of such a row, or 0 if there is none.  If the key is
+ * WITHOUT OVERLAPS, only rows with overlapping ranges count.
  */
 static TimestampTz
 LatestHistoryEnd(HistoryKey *key, Relation histrel, AttrNumber histendattno,
@@ -350,9 +384,9 @@ LatestHistoryEnd(HistoryKey *key, Relation histrel, AttrNumber histendattno,
 
 		key->skeys[i].sk_argument = slot_getattr(slot, key->attnums[i],
 												 &isnull);
-		/* The not-null constraint will take care of that */
-		if (isnull)
+		if (isnull && !key->nullsnotdistinct)
 			return 0;
+		key->skeys[i].sk_flags = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
 	}
 	key->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
 
@@ -395,7 +429,7 @@ LatestHistoryEnd(HistoryKey *key, Relation histrel, AttrNumber histendattno,
 
 /*
  * KeyIsUnchanged
- *		Do two versions of a row have the same primary key?
+ *		Do two versions of a row have the same key?
  */
 static bool
 KeyIsUnchanged(HistoryKey *key, TupleTableSlot *oldslot,
@@ -632,13 +666,17 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 	 * With TIME CONFLICT ADJUST, avoid conflicts between the key and the
 	 * history, as far as they can be seen already.
 	 */
-	if (versioning->adjust && versioning->key.index &&
-		!(cmdtype == CMD_UPDATE &&
-		  KeyIsUnchanged(&versioning->key, versioning->oldslot, slot)))
+	foreach_ptr(HistoryKey, key, versioning->keys)
 	{
 		TimestampTz latest;
 
-		latest = LatestHistoryEnd(&versioning->key, versioning->histrel,
+		if (!versioning->adjust)
+			break;
+		if (cmdtype == CMD_UPDATE &&
+			KeyIsUnchanged(key, versioning->oldslot, slot))
+			continue;
+
+		latest = LatestHistoryEnd(key, versioning->histrel,
 								  versioning->histendattno, slot, start,
 								  versioning->keyslot);
 		if (latest != 0)
@@ -658,28 +696,38 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
  * ExecVersioningCheckKey
  *		Check that a new row doesn't conflict with the history of its key.
  *
- * This must be called after the row was inserted into the index of the
- * primary key without a conflict.  "update" tells whether it is a new version
- * of the row given to ExecVersioningBeginChange.
+ * This must be called after the row was inserted into the given unique index
+ * without a conflict.  "update" tells whether it is a new version of the row
+ * given to ExecVersioningBeginChange.
  */
 void
 ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
-					   TupleTableSlot *slot, bool update)
+					   Relation index, TupleTableSlot *slot, bool update)
 {
 	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
+	HistoryKey *key = NULL;
 	TimestampTz start;
 	TimestampTz latest;
 	bool		isnull;
 
+	foreach_ptr(HistoryKey, k, versioning->keys)
+	{
+		if (k->uniqueindex == RelationGetRelid(index))
+			key = k;
+	}
+
+	/* Not all unique indexes are checked */
+	if (key == NULL)
+		return;
+
 	/* If the old version was fine, the new one is, too */
-	if (update &&
-		KeyIsUnchanged(&versioning->key, versioning->oldslot, slot))
+	if (update && KeyIsUnchanged(key, versioning->oldslot, slot))
 		return;
 
 	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
 											 &isnull));
 	Assert(!isnull);
-	latest = LatestHistoryEnd(&versioning->key, versioning->histrel,
+	latest = LatestHistoryEnd(key, versioning->histrel,
 							  versioning->histendattno, slot, start,
 							  versioning->keyslot);
 	if (latest != 0)
@@ -690,21 +738,24 @@ ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
  * ExecVersioningRecheckKey
  *		Like ExecVersioningCheckKey, but without executor state.
  *
- * This is for primary keys that are checked at the end of the statement or
+ * This is for keys that are checked at the end of the statement or
  * transaction.
  */
 void
-ExecVersioningRecheckKey(Relation rel, TupleTableSlot *slot)
+ExecVersioningRecheckKey(Relation rel, Relation index, TupleTableSlot *slot)
 {
 	FormData_pg_system_versioning form;
 	FormData_pg_period period;
 	Relation	histrel;
 	AttrNumber	histendattno;
-	HistoryKey	key;
+	HistoryKey *key;
 	TupleTableSlot *keyslot;
 	TimestampTz start;
 	TimestampTz latest;
 	bool		isnull;
+
+	if (!IndexHasHistoryKey(index))
+		return;
 
 	if (!GetSystemVersioning(RelationGetRelid(rel), &form))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
@@ -717,18 +768,18 @@ ExecVersioningRecheckKey(Relation rel, TupleTableSlot *slot)
 	histendattno = get_attnum(RelationGetRelid(histrel),
 							  get_attname(RelationGetRelid(rel),
 										  period.perend, false));
-	InitHistoryKey(&key, rel, histrel, histendattno);
+	key = MakeHistoryKey(rel, index, histrel, histendattno);
 	keyslot = table_slot_create(histrel, NULL);
 
 	start = DatumGetTimestampTz(slot_getattr(slot, period.perstart, &isnull));
 	Assert(!isnull);
-	latest = LatestHistoryEnd(&key, histrel, histendattno, slot, start,
+	latest = LatestHistoryEnd(key, histrel, histendattno, slot, start,
 							  keyslot);
 	if (latest != 0)
 		ReportTimeConflict(rel, latest, start);
 
 	ExecDropSingleTupleTableSlot(keyslot);
-	index_close(key.index, NoLock);
+	index_close(key->index, NoLock);
 	table_close(histrel, NoLock);
 }
 
@@ -806,8 +857,8 @@ ExecVersioningClose(EState *estate)
 			ExecCloseIndices(versioning->histRelInfo);
 			FreeBulkInsertState(versioning->bistate);
 		}
-		if (versioning->key.index)
-			index_close(versioning->key.index, NoLock);
+		foreach_ptr(HistoryKey, key, versioning->keys)
+			index_close(key->index, NoLock);
 		table_close(versioning->histrel, NoLock);
 		versioning->resultRelInfo->ri_Versioning = NULL;
 	}

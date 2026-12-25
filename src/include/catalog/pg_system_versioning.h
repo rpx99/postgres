@@ -75,6 +75,7 @@ extern void UpdateSystemVersioningConflict(Oid relid, char conflict);
 extern void RemoveSystemVersioning(Oid relid);
 extern bool GetSystemVersioning(Oid relid,
 								FormData_pg_system_versioning *versioning);
+extern Oid	GetHistoryTable(Oid relid);
 extern Oid	GetSystemVersionedTable(Oid histrelid);
 
 #endif							/* PG_SYSTEM_VERSIONING_H */

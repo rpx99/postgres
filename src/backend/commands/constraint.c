@@ -199,9 +199,9 @@ unique_key_recheck(PG_FUNCTION_ARGS)
 	}
 
 	/* The key of a system-versioned table must also fit into the history. */
-	if (indexRel->rd_index->indisprimary &&
+	if (indexRel->rd_index->indisunique &&
 		RelationIsSystemVersioned(trigdata->tg_relation))
-		ExecVersioningRecheckKey(trigdata->tg_relation, slot);
+		ExecVersioningRecheckKey(trigdata->tg_relation, indexRel, slot);
 
 	/*
 	 * If that worked, then this index entry is unique or non-excluded, and we

@@ -38,6 +38,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "commands/comment.h"
@@ -1356,6 +1357,20 @@ DefineIndex(ParseState *pstate,
 	if (stmt->idxcomment != NULL)
 		CreateComments(indexRelationId, RelationRelationId, 0,
 					   stmt->idxcomment);
+
+	/*
+	 * The keys of a system-versioned table are looked for in its history,
+	 * too, which takes an index there.  ALTER TABLE does that on its own,
+	 * since it can have pending changes for the history table.  Note that a
+	 * concurrent build is concurrent only for the table itself.
+	 */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		stmt->unique && !is_alter_table && !OidIsValid(parentIndexId))
+	{
+		CommandCounterIncrement();
+		CreateHistoryKeyIndex(rel, GetHistoryTable(RelationGetRelid(rel)),
+							  indexRelationId, false);
+	}
 
 	if (partitioned)
 	{

@@ -699,6 +699,13 @@ Indexes:
    </para>
 
    <para>
+    If the table has <link linkend="ddl-system-versioning">system
+    versioning</link>, a unique index comes with an index of the history table.
+    That one is not built concurrently, so changes of rows have to wait
+    while the history table is scanned.
+   </para>
+
+   <para>
     Concurrent builds for indexes on partitioned tables are currently not
     supported.  However, you may concurrently build the index on each
     partition individually and then finally create the partitioned index

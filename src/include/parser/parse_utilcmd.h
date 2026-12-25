@@ -46,5 +46,7 @@ extern IndexStmt *generateClonedIndexStmt(RangeVar *heapRel,
 										  Relation source_idx,
 										  const AttrMap *attmap,
 										  Oid *constraintOid);
+extern List *get_collation(Oid collation, Oid actual_datatype);
+extern List *get_opclass(Oid opclass, Oid actual_datatype);
 
 #endif							/* PARSE_UTILCMD_H */

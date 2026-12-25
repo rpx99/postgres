@@ -136,8 +136,6 @@ static CreateStatsStmt *generateClonedExtStatsStmt(RangeVar *heapRel,
 												   Oid heapRelid,
 												   Oid source_statsid,
 												   const AttrMap *attmap);
-static List *get_collation(Oid collation, Oid actual_datatype);
-static List *get_opclass(Oid opclass, Oid actual_datatype);
 static void transformIndexConstraints(CreateStmtContext *cxt);
 static IndexStmt *transformIndexConstraint(Constraint *constraint,
 										   CreateStmtContext *cxt);
@@ -2833,7 +2831,7 @@ generateClonedExtStatsStmt(RangeVar *heapRel, Oid heapRelid,
  * If collation is InvalidOid or is the default for the given actual_datatype,
  * then the return value is NIL.
  */
-static List *
+List *
 get_collation(Oid collation, Oid actual_datatype)
 {
 	List	   *result;
@@ -2867,7 +2865,7 @@ get_collation(Oid collation, Oid actual_datatype)
  * If the opclass is the default for the given actual_datatype, then
  * the return value is NIL.
  */
-static List *
+List *
 get_opclass(Oid opclass, Oid actual_datatype)
 {
 	List	   *result = NIL;

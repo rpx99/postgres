@@ -27,6 +27,7 @@
 #include "access/htup_details.h"
 #include "access/skey.h"
 #include "access/sysattr.h"
+#include "access/systime.h"
 #include "access/table.h"
 #include "access/tableam.h"
 #include "access/xact.h"
@@ -40,6 +41,7 @@
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
+#include "catalog/pg_system_versioning.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi.h"
@@ -64,6 +66,7 @@
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 #include "utils/typcache.h"
 
 /*
@@ -85,18 +88,20 @@
 #define RI_PLAN_CHECK_LOOKUPPK_FROM_PK	2
 #define RI_PLAN_COVERED_PERIOD			3
 #define RI_PLAN_LATER_PK				4
-#define RI_PLAN_LAST_ON_PK				RI_PLAN_LATER_PK
+#define RI_PLAN_REMOVED_PK				5
+#define RI_PLAN_LAST_ON_PK				RI_PLAN_REMOVED_PK
 /* these queries are executed against the FK (referencing) table: */
-#define RI_PLAN_CASCADE_ONDELETE		5
-#define RI_PLAN_NO_ACTION				6
+#define RI_PLAN_CASCADE_ONDELETE		6
+#define RI_PLAN_NO_ACTION				7
 /* For RESTRICT, the same plan can be used for both ON DELETE and ON UPDATE triggers. */
-#define RI_PLAN_RESTRICT				7
-#define RI_PLAN_SETNULL_ONDELETE		8
-#define RI_PLAN_SETNULL_ONUPDATE		9
-#define RI_PLAN_SETDEFAULT_ONDELETE		10
-#define RI_PLAN_SETDEFAULT_ONUPDATE		11
-#define RI_PLAN_CASCADE_ONUPDATE		12
-#define RI_PLAN_TAKEN_OVER				13
+#define RI_PLAN_RESTRICT				8
+#define RI_PLAN_SETNULL_ONDELETE		9
+#define RI_PLAN_SETNULL_ONUPDATE		10
+#define RI_PLAN_SETDEFAULT_ONDELETE		11
+#define RI_PLAN_SETDEFAULT_ONUPDATE		12
+#define RI_PLAN_CASCADE_ONUPDATE		13
+#define RI_PLAN_TAKEN_OVER				14
+#define RI_PLAN_LATER_FK				15
 
 #define MAX_QUOTED_NAME_LEN  (NAMEDATALEN*2+3)
 #define MAX_QUOTED_REL_NAME_LEN  (MAX_QUOTED_NAME_LEN*2)
@@ -263,6 +268,11 @@ static List *ri_plan_dead_list = NIL;
 static bool ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 							  TupleTableSlot *oldslot,
 							  const RI_ConstraintInfo *riinfo);
+static void ri_CheckLaterFk(TriggerData *trigdata);
+static TimestampTz ri_RemovalTime(const RI_ConstraintInfo *riinfo,
+								  Relation pk_rel, TupleTableSlot *oldslot);
+static uint64 ri_PerformHistoryCheck(SPIPlanPtr qplan, Relation query_rel,
+									 Datum *vals, const char *nulls);
 static void ri_CheckLaterPk(const RI_ConstraintInfo *riinfo,
 							Relation fk_rel, TupleTableSlot *newslot);
 static Datum ri_restrict(TriggerData *trigdata, bool is_no_action);
@@ -645,10 +655,6 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	FormData_pg_period pk_period;
 	RI_QueryKey qkey;
 	SPIPlanPtr	qplan;
-	Oid			save_userid;
-	int			save_sec_context;
-	int			spi_result;
-	int			exec_depth;
 	Datum		vals[RI_MAX_NUMKEYS + 1];
 	char		nulls[RI_MAX_NUMKEYS + 1];
 	bool		isnull;
@@ -719,12 +725,288 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	Assert(!isnull);
 	nulls[riinfo->nkeys] = ' ';
 
+	if (ri_PerformHistoryCheck(qplan, pk_rel, vals, nulls) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to a later change in system time"),
+				 errdetail("A row of table \"%s\" references a row of table \"%s\" with a later system time.",
+						   RelationGetRelationName(fk_rel),
+						   RelationGetRelationName(pk_rel)),
+				 errhint("The transaction might succeed if retried."),
+				 errtableconstraint(fk_rel, NameStr(riinfo->conname))));
+
+	if (SPI_finish() != SPI_OK_FINISH)
+		elog(ERROR, "SPI_finish failed");
+
+	table_close(pk_rel, RowShareLock);
+}
+
+/*
+ * ri_CheckLaterFk -
+ *
+ * This is the counterpart of ri_CheckLaterPk() for removing a key from the
+ * referenced table.  By now, the current rows of the referencing table are
+ * taken care of.  But there can also have been a row that another transaction
+ * has removed at a later system time than ours.  Then the history would show
+ * it without the row it references.
+ */
+static void
+ri_CheckLaterFk(TriggerData *trigdata)
+{
+	const RI_ConstraintInfo *riinfo;
+	Relation	pk_rel = trigdata->tg_relation;
+	TupleTableSlot *oldslot = trigdata->tg_trigslot;
+	Relation	fk_rel;
+	Relation	hist_rel;
+	FormData_pg_period fk_period;
+	TypeCacheEntry *mltrngtypcache = NULL;
+	MultirangeType *lost = NULL;
+	RI_QueryKey qkey;
+	SPIPlanPtr	qplan;
+	int			nargs;
+	Datum		vals[RI_MAX_NUMKEYS + 2];
+	char		nulls[RI_MAX_NUMKEYS + 2];
+
+	if (pk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+		return;
+
+	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger, pk_rel, true);
+	fk_rel = table_open(riinfo->fk_relid, RowShareLock);
+	if (fk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+	{
+		table_close(fk_rel, RowShareLock);
+		return;
+	}
+
+	SPI_connect();
+
+	/* Nothing is lost as far as another row has the key now */
+	if (riinfo->hasperiod)
+	{
+		AttrNumber	pk_period = riinfo->pk_attnums[riinfo->nkeys - 1];
+		bool		is_multirange;
+		bool		isnull;
+		Datum		datum;
+
+		mltrngtypcache = ri_PeriodMultirangeType(getBaseType(RIAttType(pk_rel, pk_period)),
+												 &is_multirange);
+		datum = slot_getattr(oldslot, pk_period, &isnull);
+		Assert(!isnull);
+		lost = ri_TemporalLostPeriod(riinfo, fk_rel, pk_rel, oldslot,
+									 mltrngtypcache,
+									 ri_PeriodToMultirange(mltrngtypcache,
+														   is_multirange,
+														   datum));
+	}
+	if (riinfo->hasperiod ? MultirangeIsEmpty(lost) :
+		ri_Check_Pk_Match(pk_rel, fk_rel, oldslot, riinfo))
+	{
+		if (SPI_finish() != SPI_OK_FINISH)
+			elog(ERROR, "SPI_finish failed");
+		table_close(fk_rel, RowShareLock);
+		return;
+	}
+
+	if (!GetSystemPeriod(RelationGetRelid(fk_rel), &fk_period))
+		elog(ERROR, "cache lookup failed for system-time period");
+	hist_rel = table_open(GetHistoryTable(RelationGetRelid(fk_rel)),
+						  AccessShareLock);
+
+	ri_ExtractValues(pk_rel, oldslot, riinfo, true, vals, nulls);
+	nargs = riinfo->nkeys;
+	vals[nargs] = TimestampTzGetDatum(ri_RemovalTime(riinfo, pk_rel, oldslot));
+	nulls[nargs++] = ' ';
+	if (riinfo->hasperiod)
+	{
+		vals[nargs] = MultirangeTypePGetDatum(lost);
+		nulls[nargs++] = ' ';
+	}
+
+	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_LATER_FK);
+
+	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+	{
+		StringInfoData querybuf;
+		char		histrelname[MAX_QUOTED_REL_NAME_LEN];
+		char		attname[MAX_QUOTED_NAME_LEN];
+		char		paramname[16];
+		const char *querysep;
+		Oid			queryoids[RI_MAX_NUMKEYS + 2];
+
+		/* ----------
+		 * The query string built is
+		 *	SELECT 1 FROM ONLY <history of fktable> x
+		 *		   WHERE $1 = fkatt1 [AND ...] AND x.fkend > $n
+		 * For temporal FKs, this follows:
+		 *		   AND x.fkperiod && $n+1
+		 * ----------
+		 */
+		initStringInfo(&querybuf);
+		quoteRelationName(histrelname, hist_rel);
+		appendStringInfo(&querybuf, "SELECT 1 FROM ONLY %s x", histrelname);
+		querysep = "WHERE";
+		for (int i = 0; i < riinfo->nkeys; i++)
+		{
+			Oid			pk_type = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+			Oid			fk_type = RIAttType(fk_rel, riinfo->fk_attnums[i]);
+
+			quoteOneName(attname,
+						 RIAttName(fk_rel, riinfo->fk_attnums[i]));
+			sprintf(paramname, "$%d", i + 1);
+			ri_GenerateQual(&querybuf, querysep,
+							paramname, pk_type,
+							riinfo->pf_eq_oprs[i],
+							attname, fk_type);
+			querysep = "AND";
+			queryoids[i] = pk_type;
+		}
+		if (riinfo->hasperiod)
+		{
+			/* attname is the one of the period */
+			appendStringInfo(&querybuf,
+							 " AND x.%s OPERATOR(pg_catalog.&&) $%d",
+							 attname, riinfo->nkeys + 2);
+			queryoids[riinfo->nkeys + 1] = mltrngtypcache->type_id;
+		}
+		quoteOneName(attname, RIAttName(fk_rel, fk_period.perend));
+		appendStringInfo(&querybuf,
+						 " AND x.%s OPERATOR(pg_catalog.>) $%d",
+						 attname, riinfo->nkeys + 1);
+		queryoids[riinfo->nkeys] = TIMESTAMPTZOID;
+
+		/* Prepare and save the plan */
+		qplan = ri_PlanCheck(querybuf.data, nargs, queryoids,
+							 &qkey, hist_rel, pk_rel);
+	}
+
+	if (ri_PerformHistoryCheck(qplan, hist_rel, vals, nulls) != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to a later change in system time"),
+				 errdetail("A row of table \"%s\" was still referenced from table \"%s\" at a later system time.",
+						   RelationGetRelationName(pk_rel),
+						   RelationGetRelationName(fk_rel)),
+				 errhint("The transaction might succeed if retried."),
+				 errtableconstraint(fk_rel, NameStr(riinfo->conname))));
+
+	if (SPI_finish() != SPI_OK_FINISH)
+		elog(ERROR, "SPI_finish failed");
+
+	table_close(hist_rel, AccessShareLock);
+	table_close(fk_rel, RowShareLock);
+}
+
+/*
+ * ri_RemovalTime -
+ *
+ * Determine the system time at which the current transaction has removed a row
+ * of the referenced table.  Must be called within an SPI connection.
+ */
+static TimestampTz
+ri_RemovalTime(const RI_ConstraintInfo *riinfo, Relation pk_rel,
+			   TupleTableSlot *oldslot)
+{
+	FormData_pg_period pk_period;
+	Relation	hist_rel;
+	RI_QueryKey qkey;
+	SPIPlanPtr	qplan;
+	Datum		vals[RI_MAX_NUMKEYS];
+	char		nulls[RI_MAX_NUMKEYS];
+	Datum		result;
+	bool		isnull;
+
+	/* That's easy unless there is more than one */
+	if (!SystemTimeHasAdvanced())
+		return GetSystemTime();
+
+	/* Otherwise the history knows */
+	if (!GetSystemPeriod(RelationGetRelid(pk_rel), &pk_period))
+		elog(ERROR, "cache lookup failed for system-time period");
+	hist_rel = table_open(GetHistoryTable(RelationGetRelid(pk_rel)),
+						  AccessShareLock);
+
+	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_REMOVED_PK);
+
+	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
+	{
+		StringInfoData querybuf;
+		char		histrelname[MAX_QUOTED_REL_NAME_LEN];
+		char		attname[MAX_QUOTED_NAME_LEN];
+		char		paramname[16];
+		const char *querysep;
+		Oid			queryoids[RI_MAX_NUMKEYS];
+
+		/* ----------
+		 * The query string built is
+		 *	SELECT max(x.pkend) FROM ONLY <history of pktable> x
+		 *		   WHERE $1 = pkatt1 [AND ...]
+		 * For temporal FKs, the comparison of the period uses && instead.
+		 * ----------
+		 */
+		initStringInfo(&querybuf);
+		quoteRelationName(histrelname, hist_rel);
+		quoteOneName(attname, RIAttName(pk_rel, pk_period.perend));
+		appendStringInfo(&querybuf,
+						 "SELECT pg_catalog.max(x.%s) FROM ONLY %s x",
+						 attname, histrelname);
+		querysep = "WHERE";
+		for (int i = 0; i < riinfo->nkeys; i++)
+		{
+			Oid			pk_type = RIAttType(pk_rel, riinfo->pk_attnums[i]);
+
+			quoteOneName(attname, RIAttName(pk_rel, riinfo->pk_attnums[i]));
+			sprintf(paramname, "$%d", i + 1);
+			ri_GenerateQual(&querybuf, querysep,
+							paramname, pk_type,
+							riinfo->pp_eq_oprs[i],
+							attname, pk_type);
+			querysep = "AND";
+			queryoids[i] = pk_type;
+		}
+
+		/* Prepare and save the plan */
+		qplan = ri_PlanCheck(querybuf.data, riinfo->nkeys, queryoids,
+							 &qkey, NULL, hist_rel);
+	}
+
+	ri_ExtractValues(pk_rel, oldslot, riinfo, true, vals, nulls);
+	if (ri_PerformHistoryCheck(qplan, hist_rel, vals, nulls) != 1)
+		elog(ERROR, "unexpected number of rows from referential integrity query");
+	result = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1,
+						   &isnull);
+
 	/*
-	 * Look at the latest state, no matter what the transaction snapshot sees.
-	 * This raises an error at worst, so it can't break the isolation level.
+	 * A row that the transaction itself has created has no history.  It was
+	 * never visible to others.
 	 */
+	if (isnull)
+		result = slot_getattr(oldslot, pk_period.perstart, &isnull);
+
+	table_close(hist_rel, AccessShareLock);
+
+	return DatumGetTimestampTz(result);
+}
+
+/*
+ * ri_PerformHistoryCheck -
+ *
+ * Run a query that looks for time conflicts, and return the number of rows
+ * found, at most one.
+ *
+ * This looks at the latest state, no matter what the transaction snapshot
+ * sees.  It raises an error at worst, so it can't break the isolation level.
+ */
+static uint64
+ri_PerformHistoryCheck(SPIPlanPtr qplan, Relation query_rel,
+					   Datum *vals, const char *nulls)
+{
+	Oid			save_userid;
+	int			save_sec_context;
+	int			spi_result;
+	int			exec_depth;
+
 	GetUserIdAndSecContext(&save_userid, &save_sec_context);
-	SetUserIdAndSecContext(RelationGetForm(pk_rel)->relowner,
+	SetUserIdAndSecContext(RelationGetForm(query_rel)->relowner,
 						   save_sec_context | SECURITY_LOCAL_USERID_CHANGE |
 						   SECURITY_NOFORCE_RLS);
 	exec_depth = ri_PushExecutingPlan(qplan);
@@ -747,20 +1029,7 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	if (spi_result != SPI_OK_SELECT)
 		elog(ERROR, "SPI_execute_snapshot returned %s", SPI_result_code_string(spi_result));
 
-	if (SPI_processed != 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
-				 errmsg("could not serialize access due to a later change in system time"),
-				 errdetail("A row of table \"%s\" references a row of table \"%s\" with a later system time.",
-						   RelationGetRelationName(fk_rel),
-						   RelationGetRelationName(pk_rel)),
-				 errhint("The transaction might succeed if retried."),
-				 errtableconstraint(fk_rel, NameStr(riinfo->conname))));
-
-	if (SPI_finish() != SPI_OK_FINISH)
-		elog(ERROR, "SPI_finish failed");
-
-	table_close(pk_rel, RowShareLock);
+	return SPI_processed;
 }
 
 
@@ -941,7 +1210,10 @@ RI_FKey_noaction_del(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_noaction_del", RI_TRIGTYPE_DELETE);
 
 	/* Share code with RESTRICT/UPDATE cases. */
-	return ri_restrict((TriggerData *) fcinfo->context, true);
+	ri_restrict((TriggerData *) fcinfo->context, true);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -961,7 +1233,10 @@ RI_FKey_restrict_del(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_restrict_del", RI_TRIGTYPE_DELETE);
 
 	/* Share code with NO ACTION/UPDATE cases. */
-	return ri_restrict((TriggerData *) fcinfo->context, false);
+	ri_restrict((TriggerData *) fcinfo->context, false);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -978,7 +1253,10 @@ RI_FKey_noaction_upd(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_noaction_upd", RI_TRIGTYPE_UPDATE);
 
 	/* Share code with RESTRICT/DELETE cases. */
-	return ri_restrict((TriggerData *) fcinfo->context, true);
+	ri_restrict((TriggerData *) fcinfo->context, true);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -998,7 +1276,10 @@ RI_FKey_restrict_upd(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_restrict_upd", RI_TRIGTYPE_UPDATE);
 
 	/* Share code with NO ACTION/DELETE cases. */
-	return ri_restrict((TriggerData *) fcinfo->context, false);
+	ri_restrict((TriggerData *) fcinfo->context, false);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -1228,9 +1509,12 @@ RI_FKey_cascade_del(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_cascade_del", RI_TRIGTYPE_DELETE);
 
 	/* Foreign keys with PERIOD only act on part of the time */
-	if (ri_ConstraintHasPeriod((TriggerData *) fcinfo->context))
-		return ri_temporal_action((TriggerData *) fcinfo->context,
-								  FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_DELETE);
+	if (ri_ConstraintHasPeriod(trigdata))
+	{
+		ri_temporal_action(trigdata, FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_DELETE);
+		ri_CheckLaterFk(trigdata);
+		return PointerGetDatum(NULL);
+	}
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, true);
@@ -1311,6 +1595,8 @@ RI_FKey_cascade_del(PG_FUNCTION_ARGS)
 
 	table_close(fk_rel, RowExclusiveLock);
 
+	ri_CheckLaterFk(trigdata);
+
 	return PointerGetDatum(NULL);
 }
 
@@ -1336,9 +1622,12 @@ RI_FKey_cascade_upd(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_cascade_upd", RI_TRIGTYPE_UPDATE);
 
 	/* Foreign keys with PERIOD only act on part of the time */
-	if (ri_ConstraintHasPeriod((TriggerData *) fcinfo->context))
-		return ri_temporal_action((TriggerData *) fcinfo->context,
-								  FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_UPDATE);
+	if (ri_ConstraintHasPeriod(trigdata))
+	{
+		ri_temporal_action(trigdata, FKCONSTR_ACTION_CASCADE, RI_TRIGTYPE_UPDATE);
+		ri_CheckLaterFk(trigdata);
+		return PointerGetDatum(NULL);
+	}
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger,
 									trigdata->tg_relation, true);
@@ -1433,6 +1722,8 @@ RI_FKey_cascade_upd(PG_FUNCTION_ARGS)
 
 	table_close(fk_rel, RowExclusiveLock);
 
+	ri_CheckLaterFk(trigdata);
+
 	return PointerGetDatum(NULL);
 }
 
@@ -1449,7 +1740,10 @@ RI_FKey_setnull_del(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_setnull_del", RI_TRIGTYPE_DELETE);
 
 	/* Share code with UPDATE case */
-	return ri_set((TriggerData *) fcinfo->context, true, RI_TRIGTYPE_DELETE);
+	ri_set((TriggerData *) fcinfo->context, true, RI_TRIGTYPE_DELETE);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -1464,7 +1758,10 @@ RI_FKey_setnull_upd(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_setnull_upd", RI_TRIGTYPE_UPDATE);
 
 	/* Share code with DELETE case */
-	return ri_set((TriggerData *) fcinfo->context, true, RI_TRIGTYPE_UPDATE);
+	ri_set((TriggerData *) fcinfo->context, true, RI_TRIGTYPE_UPDATE);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -1479,7 +1776,10 @@ RI_FKey_setdefault_del(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_setdefault_del", RI_TRIGTYPE_DELETE);
 
 	/* Share code with UPDATE case */
-	return ri_set((TriggerData *) fcinfo->context, false, RI_TRIGTYPE_DELETE);
+	ri_set((TriggerData *) fcinfo->context, false, RI_TRIGTYPE_DELETE);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*
@@ -1494,7 +1794,10 @@ RI_FKey_setdefault_upd(PG_FUNCTION_ARGS)
 	ri_CheckTrigger(fcinfo, "RI_FKey_setdefault_upd", RI_TRIGTYPE_UPDATE);
 
 	/* Share code with DELETE case */
-	return ri_set((TriggerData *) fcinfo->context, false, RI_TRIGTYPE_UPDATE);
+	ri_set((TriggerData *) fcinfo->context, false, RI_TRIGTYPE_UPDATE);
+	ri_CheckLaterFk((TriggerData *) fcinfo->context);
+
+	return PointerGetDatum(NULL);
 }
 
 /*

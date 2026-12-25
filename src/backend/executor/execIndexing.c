@@ -529,7 +529,7 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 				specConflict)
 				*specConflict = true;
 		}
-		else if (indexRelation->rd_index->indisprimary &&
+		else if (indexRelation->rd_index->indisunique &&
 				 RelationIsSystemVersioned(heapRelation))
 		{
 			/*
@@ -537,7 +537,7 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			 * been in use at a later system time than ours, either.  If the
 			 * constraint is rechecked later, that's done there.
 			 */
-			ExecVersioningCheckKey(resultRelInfo, estate, slot,
+			ExecVersioningCheckKey(resultRelInfo, estate, indexRelation, slot,
 								   (flags & EIIT_IS_UPDATE) != 0);
 		}
 	}

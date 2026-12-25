@@ -322,7 +322,6 @@ ALTER TABLE sv_short ADD COLUMN y int;
 ALTER TABLE sv_short DROP COLUMN x;
 ALTER TABLE sv_short RENAME COLUMN x TO y;
 ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
-ALTER TABLE sv_short DROP CONSTRAINT sv_short_pkey;
 ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
 ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
 ALTER TABLE sv_short DROP CONSTRAINT sv_short_sys_start_not_null;
@@ -410,13 +409,77 @@ INSERT INTO sv_nopk VALUES (1, 1), (1, 1), (2, 2);
 UPDATE sv_nopk SET x = 2 WHERE id = 1;
 DELETE FROM sv_nopk WHERE ctid = (SELECT min(ctid) FROM sv_nopk WHERE id = 1);
 \d sv_nopk_history
+-- unique indexes come with an index of the history table
+CREATE VIEW sv_indexes AS
+  SELECT c.oid::regclass AS history,
+    replace(pg_get_indexdef(indexrelid), 'public.', '') COLLATE "C" AS indexdef,
+    (SELECT string_agg(pg_describe_object(refclassid, refobjid, 0), ', ')
+     FROM pg_depend WHERE classid = 'pg_class'::regclass
+       AND objid = indexrelid AND deptype = 'i') AS belongs_to
+  FROM pg_class c JOIN pg_index ON indrelid = c.oid
+  WHERE relversioning = 'h' ORDER BY 1, 2, 3;
 ALTER TABLE sv_nopk ADD PRIMARY KEY (id);
-CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
-ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
-ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id) INCLUDE (x);
+CREATE UNIQUE INDEX sv_nopk_idx2 ON sv_nopk (x DESC, id) NULLS NOT DISTINCT;
+UPDATE sv_nopk SET x = id;
+CREATE UNIQUE INDEX CONCURRENTLY sv_nopk_idx3 ON sv_nopk (x);
+CREATE UNIQUE INDEX sv_nopk_idx4 ON sv_nopk (abs(x));
+CREATE UNIQUE INDEX sv_nopk_idx5 ON sv_nopk (x) WHERE id > 0;
+CREATE INDEX sv_nopk_idx6 ON sv_nopk (x);
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+DROP INDEX sv_nopk_history_id_sys_end_idx;
+DROP INDEX CONCURRENTLY sv_nopk_idx3;
+DROP INDEX CONCURRENTLY sv_nopk_idx4;
+REINDEX TABLE CONCURRENTLY sv_nopk;
+REINDEX TABLE CONCURRENTLY sv_nopk_history;
 INSERT INTO sv_nopk VALUES (3, 3);
+UPDATE sv_nopk SET id = 4, x = 4 WHERE id = 3;
 SELECT id, x FROM sv_nopk ORDER BY id;
+SELECT id, x FROM sv_nopk_history WHERE id = 3;
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+ALTER TABLE sv_nopk DROP CONSTRAINT sv_nopk_pkey;
+DROP INDEX sv_nopk_idx, sv_nopk_idx3;
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
+CREATE UNIQUE INDEX sv_nopk_idx ON sv_nopk (id);
+ALTER TABLE sv_nopk REPLICA IDENTITY USING INDEX sv_nopk_idx;
+ALTER TABLE sv_nopk ADD PRIMARY KEY USING INDEX sv_nopk_idx;
+INSERT INTO sv_nopk VALUES (3, 3);
+SELECT * FROM sv_indexes WHERE history = 'sv_nopk_history'::regclass;
 DROP TABLE sv_nopk;
+-- the index uses the same operator class and collation
+CREATE TABLE sv_opc (a text, b text COLLATE "C") WITH SYSTEM VERSIONING;
+CREATE UNIQUE INDEX ON sv_opc (a text_pattern_ops, b COLLATE "POSIX");
+SELECT * FROM sv_indexes WHERE history = 'sv_opc_history'::regclass;
+INSERT INTO sv_opc VALUES ('a', 'b');
+UPDATE sv_opc SET a = 'c';
+ALTER TABLE sv_opc DROP SYSTEM VERSIONING KEEP HISTORY;
+DROP INDEX sv_opc_a_b_idx;
+\d sv_opc_history
+DROP TABLE sv_opc, sv_opc_history;
+-- so do foreign keys, if both tables have system versioning
+CREATE TABLE sv_parent (id int, id2 text, PRIMARY KEY (id, id2));
+CREATE TABLE sv_child (p2 text, p int, q int,
+  FOREIGN KEY (p, p2) REFERENCES sv_parent) WITH SYSTEM VERSIONING;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+ALTER TABLE sv_parent SET SYSTEM VERSIONING;
+ALTER TABLE sv_child ADD FOREIGN KEY (q, p2) REFERENCES sv_parent;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+ALTER TABLE sv_parent DROP SYSTEM VERSIONING DROP HISTORY;
+ALTER TABLE sv_parent SET SYSTEM VERSIONING;
+ALTER TABLE sv_child DROP CONSTRAINT sv_child_q_p2_fkey;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+ALTER TABLE sv_child DROP SYSTEM VERSIONING DROP HISTORY;
+ALTER TABLE sv_child SET SYSTEM VERSIONING;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+INSERT INTO sv_parent VALUES (1, 'a'), (2, 'b');
+INSERT INTO sv_child VALUES ('a', 1, 1);
+UPDATE sv_child SET p2 = 'b', p = 2;
+DELETE FROM sv_parent WHERE id = 1;
+DELETE FROM sv_parent WHERE id = 2;
+DROP TABLE sv_parent CASCADE;
+SELECT * FROM sv_indexes WHERE history = 'sv_child_history'::regclass;
+DROP TABLE sv_child;
+DROP VIEW sv_indexes;
 
 --
 -- LIKE copies the period, but not the versioning

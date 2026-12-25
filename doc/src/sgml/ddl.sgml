@@ -2176,6 +2176,16 @@ SELECT product_no, price FROM prices_history
     </para>
 
     <para>
+     For every primary key, unique constraint and unique index of the table, the
+     history table has an index on the same columns and
+     <structfield>sys_end</structfield>.  There is also one for every foreign
+     key to a table with system versioning.  The system needs them to find <link
+     linkend="ddl-system-time-transactions">conflicting changes</link>, and
+     creates and drops them together with the constraint or index that they
+     belong to.  They cost time and disk space for every old version of a row.
+    </para>
+
+    <para>
      System versioning can be combined with a period or a range column for the
      <link linkend="ddl-application-time">application time</link>.  The table is
      <firstterm>bitemporal</firstterm> then.  If a command with <literal>FOR
@@ -2203,8 +2213,10 @@ SELECT product_no, price FROM prices_history
      a transaction can come across a row, or a key, whose latest change has the
      same system time as its own, or a later one, although that change has been
      committed already.  This also includes the referenced row of a foreign key
-     if the referenced table has system versioning.  The history can't
-     represent this, because a row would end before it starts.  The option
+     if the referenced table has system versioning, and rows that referenced a
+     row that is deleted.  The history can't represent this, because a row would
+     end before it starts, or would have been there together with another row
+     that contradicts it.  The option
      <literal>TIME CONFLICT</literal> tells what happens then:
 
      <variablelist>
@@ -2254,8 +2266,7 @@ SELECT product_no, price FROM prices_history
      <listitem>
       <para>
        The definition of a system-versioned table can't be changed much: it is
-       not possible to add, drop or rename columns, to change their types, or
-       to add or drop the primary key.
+       not possible to add, drop or rename columns, or to change their types.
       </para>
      </listitem>
 
@@ -2284,12 +2295,9 @@ SELECT product_no, price FROM prices_history
 
      <listitem>
       <para>
-       Time conflicts are detected for the changed rows, for the primary key,
-       and for the referenced rows of foreign keys.  They are not detected for
-       other unique constraints.  Also, if a referencing row is deleted by a
-       transaction, and the row that it referenced by another transaction with
-       an earlier system time, the history contains a short time with a
-       referencing row but no referenced row.
+       Time conflicts are not detected for exclusion constraints, nor for
+       unique indexes on expressions or with a predicate.  So the history can
+       contain a short time in which two rows violate such a constraint.
       </para>
      </listitem>
     </itemizedlist>

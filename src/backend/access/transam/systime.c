@@ -112,6 +112,18 @@ AdvanceSystemTime(TimestampTz t)
 }
 
 /*
+ * SystemTimeHasAdvanced
+ *		Has the current transaction written rows with different system times?
+ *
+ * More precisely, could it have?
+ */
+bool
+SystemTimeHasAdvanced(void)
+{
+	return XactSystemTime != 0 && XactSystemTime != MyProc->systemTime;
+}
+
+/*
  * AtEOXact_SystemTime
  *		Clean up at the end of a transaction.
  *

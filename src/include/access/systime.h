@@ -18,6 +18,7 @@
 
 extern TimestampTz GetSystemTime(void);
 extern void AdvanceSystemTime(TimestampTz t);
+extern bool SystemTimeHasAdvanced(void);
 
 extern void AtEOXact_SystemTime(void);
 extern void AtPrepare_SystemTime(void);

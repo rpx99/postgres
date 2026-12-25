@@ -19,6 +19,7 @@
 #define RelationIsSystemVersioned(rel) \
 	((rel)->rd_rel->relversioning == RELVERSIONING_CURRENT)
 
+extern bool IndexHasHistoryKey(Relation index);
 extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
@@ -29,9 +30,10 @@ extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,
 										  CmdType cmdtype);
 extern void ExecVersioningCheckKey(ResultRelInfo *resultRelInfo,
-								   EState *estate, TupleTableSlot *slot,
-								   bool update);
-extern void ExecVersioningRecheckKey(Relation rel, TupleTableSlot *slot);
+								   EState *estate, Relation index,
+								   TupleTableSlot *slot, bool update);
+extern void ExecVersioningRecheckKey(Relation rel, Relation index,
+									 TupleTableSlot *slot);
 extern void ExecVersioningFlush(EState *estate);
 extern void ExecVersioningClose(EState *estate);
 

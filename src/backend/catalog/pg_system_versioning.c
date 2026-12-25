@@ -21,8 +21,10 @@
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "catalog/indexing.h"
+#include "catalog/partition.h"
 #include "catalog/pg_class.h"
 #include "catalog/pg_system_versioning.h"
+#include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
@@ -143,6 +145,10 @@ GetSystemVersioning(Oid relid, FormData_pg_system_versioning *versioning)
 {
 	HeapTuple	tuple;
 
+	/* A partition shares the history of the topmost table */
+	if (get_rel_relispartition(relid))
+		relid = llast_oid(get_partition_ancestors(relid));
+
 	tuple = SearchSysCache1(SYSVERRELID, ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(tuple))
 		return false;
@@ -150,6 +156,20 @@ GetSystemVersioning(Oid relid, FormData_pg_system_versioning *versioning)
 	ReleaseSysCache(tuple);
 
 	return true;
+}
+
+/*
+ * GetHistoryTable
+ *		Return the history table of a table, or InvalidOid if there is none.
+ */
+Oid
+GetHistoryTable(Oid relid)
+{
+	FormData_pg_system_versioning versioning;
+
+	if (!GetSystemVersioning(relid, &versioning))
+		return InvalidOid;
+	return versioning.svhistrelid;
 }
 
 /*

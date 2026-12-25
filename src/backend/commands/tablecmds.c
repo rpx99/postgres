@@ -76,6 +76,7 @@
 #include "commands/vacuum.h"
 #include "common/int.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "foreign/fdwapi.h"
 #include "foreign/foreign.h"
 #include "miscadmin.h"
@@ -576,6 +577,10 @@ static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *
 static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
 static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename);
 static void CreateHistoryIndexes(Relation rel, Oid histrelid);
+static void CreateHistoryFKIndexes(List **wqueue, Oid relid);
+static bool HasInternalHistoryIndex(const ObjectAddress *constraint);
+static IndexElem *makeHistoryIndexElem(char *colname, List *collation,
+										List *opclass);
 static bool ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 								   LOCKMODE lockmode, ObjectAddress *address);
 static void CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd);
@@ -599,7 +604,7 @@ static ObjectAddress ATExecDropColumn(List **wqueue, Relation rel, const char *c
 static void ATPrepAddPrimaryKey(AlteredTableInfo *tab, Relation rel,
 								AlterTableCmd *cmd, LOCKMODE lockmode);
 static void verifyNotNullPKCompatible(HeapTuple tuple, const char *colname);
-static ObjectAddress ATExecAddIndex(AlteredTableInfo *tab, Relation rel,
+static ObjectAddress ATExecAddIndex(List **wqueue, AlteredTableInfo *tab, Relation rel,
 									IndexStmt *stmt, bool is_rebuild, LOCKMODE lockmode);
 static ObjectAddress ATExecAddStatistics(AlteredTableInfo *tab, Relation rel,
 										 CreateStatsStmt *stmt, bool is_rebuild, LOCKMODE lockmode);
@@ -1757,6 +1762,25 @@ RemoveRelations(DropStmt *drop)
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("cannot drop partitioned index \"%s\" concurrently",
 							rel->relname)));
+
+		/*
+		 * Nor can it be used if an index of a history table goes away with
+		 * the index.
+		 */
+		if ((flags & PERFORM_DELETION_CONCURRENTLY) != 0 &&
+			get_rel_versioning(state.heapOid) == RELVERSIONING_CURRENT)
+		{
+			Relation	index = index_open(relOid, NoLock);
+
+			if (IndexHasHistoryKey(index))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("cannot drop unique index \"%s\" concurrently",
+								rel->relname),
+						 errdetail("Table \"%s\" has system versioning, and an index of its history table depends on the index.",
+								   get_rel_name(state.heapOid))));
+			index_close(index, NoLock);
+		}
 
 		/*
 		 * If we're told to drop a partitioned index, we must acquire lock on
@@ -5703,11 +5727,11 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			address = ATExecDropSystemVersioning(rel, boolVal(cmd->def));
 			break;
 		case AT_AddIndex:		/* ADD INDEX */
-			address = ATExecAddIndex(tab, rel, (IndexStmt *) cmd->def, false,
+			address = ATExecAddIndex(wqueue, tab, rel, (IndexStmt *) cmd->def, false,
 									 lockmode);
 			break;
 		case AT_ReAddIndex:		/* ADD INDEX */
-			address = ATExecAddIndex(tab, rel, (IndexStmt *) cmd->def, true,
+			address = ATExecAddIndex(wqueue, tab, rel, (IndexStmt *) cmd->def, true,
 									 lockmode);
 			break;
 		case AT_ReAddStatistics:	/* ADD STATISTICS */
@@ -11088,6 +11112,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	StoreSystemVersioning(relid, histrelid, svconflict, GetSystemTime());
 	CommandCounterIncrement();
+	CreateHistoryFKIndexes(wqueue, relid);
 
 	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
 
@@ -11203,85 +11228,285 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
  * CreateHistoryIndexes
  *		Create the indexes of a new history table.
  *
- * A block-range index on the end of system time finds past states.  If the
- * table has a primary key, there is also a btree index on its columns and the
- * end of system time.  That one isn't just for speed, execVersioning.c needs
- * it to detect time conflicts.
+ * A block-range index on the end of system time finds past states.  The other
+ * ones correspond to the unique indexes of the table.
  */
 static void
 CreateHistoryIndexes(Relation rel, Oid histrelid)
 {
 	Oid			relid = RelationGetRelid(rel);
 	FormData_pg_period period;
-	Oid			pkeyoid;
 	IndexStmt  *stmt;
-	IndexElem  *endelem;
 
 	if (!GetSystemPeriod(relid, &period))
 		elog(ERROR, "cache lookup failed for system-time period of relation %u",
 			 relid);
 
-	endelem = makeNode(IndexElem);
-	endelem->name = get_attname(relid, period.perend, false);
-	endelem->ordering = SORTBY_DEFAULT;
-	endelem->nulls_ordering = SORTBY_NULLS_DEFAULT;
-	endelem->location = -1;
-
-	pkeyoid = RelationGetPrimaryKeyIndex(rel, true);
-	if (OidIsValid(pkeyoid))
+	foreach_oid(indexoid, RelationGetIndexList(rel))
 	{
-		Relation	pkey = index_open(pkeyoid, AccessShareLock);
-		int			nkeys = pkey->rd_index->indnkeyatts;
-		ObjectAddress indexaddress;
-		ObjectAddress address;
+		CreateHistoryKeyIndex(rel, histrelid, indexoid, false);
+	}
 
-		/* Leave out the WITHOUT OVERLAPS column */
-		if (pkey->rd_index->indisexclusion)
+	stmt = makeNode(IndexStmt);
+	stmt->accessMethod = "brin";
+	stmt->indexParams =
+		list_make1(makeHistoryIndexElem(get_attname(relid, period.perend, false),
+										NIL, NIL));
+	(void) DefineIndex(NULL, histrelid, stmt,
+					   InvalidOid, InvalidOid, InvalidOid,
+					   -1, false, false, false, false, true);
+	CommandCounterIncrement();
+}
+
+/*
+ * makeHistoryIndexElem
+ *		Build an element for an index of a history table.
+ */
+static IndexElem *
+makeHistoryIndexElem(char *colname, List *collation, List *opclass)
+{
+	IndexElem  *elem = makeNode(IndexElem);
+
+	elem->name = colname;
+	elem->collation = collation;
+	elem->opclass = opclass;
+	elem->ordering = SORTBY_DEFAULT;
+	elem->nulls_ordering = SORTBY_NULLS_DEFAULT;
+	elem->location = -1;
+	return elem;
+}
+
+/*
+ * CreateHistoryKeyIndex
+ *		Create the index of a history table that corresponds to a unique
+ *		index of its table.
+ *
+ * This is a btree index on the same columns and the end of system time.  It
+ * isn't just for speed, execVersioning.c needs it to detect time conflicts.
+ * It lives as long as the unique index does.
+ *
+ * Does nothing if the index isn't unique, or is of a kind that isn't looked
+ * for in the history.
+ */
+void
+CreateHistoryKeyIndex(Relation rel, Oid histrelid, Oid indexoid,
+					  bool skip_build)
+{
+	Oid			relid = RelationGetRelid(rel);
+	Relation	index = index_open(indexoid, AccessShareLock);
+	int			nkeys = index->rd_index->indnkeyatts;
+	FormData_pg_period period;
+	IndexStmt  *stmt;
+	ObjectAddress histaddress;
+	ObjectAddress address;
+
+	if (!IndexHasHistoryKey(index))
+	{
+		index_close(index, NoLock);
+		return;
+	}
+
+	if (!GetSystemPeriod(relid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 relid);
+
+	/* Leave out the WITHOUT OVERLAPS column */
+	if (index->rd_index->indisexclusion)
+		nkeys--;
+
+	stmt = makeNode(IndexStmt);
+	stmt->accessMethod = "btree";
+	for (int i = 0; i < nkeys; i++)
+	{
+		AttrNumber	attnum = index->rd_index->indkey.values[i];
+		Oid			atttype = TupleDescAttr(RelationGetDescr(rel),
+											attnum - 1)->atttypid;
+		List	   *opclass = NIL;
+
+		if (index->rd_index->indisexclusion)
+		{
+			if (!OidIsValid(GetDefaultOpClass(atttype, BTREE_AM_OID)))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("system versioning is not supported with key column \"%s\" of type %s",
+								get_attname(relid, attnum, false),
+								format_type_be(atttype)),
+						 errdetail("The type has no default operator class for access method \"%s\".",
+								   "btree")));
+		}
+		else
+		{
+			Datum		indclass = SysCacheGetAttrNotNull(INDEXRELID,
+														  index->rd_indextuple,
+														  Anum_pg_index_indclass);
+
+			opclass = get_opclass(((oidvector *) DatumGetPointer(indclass))->values[i],
+								  atttype);
+		}
+
+		stmt->indexParams =
+			lappend(stmt->indexParams,
+					makeHistoryIndexElem(get_attname(relid, attnum, false),
+										 get_collation(index->rd_indcollation[i],
+													   atttype),
+										 opclass));
+	}
+	stmt->indexParams =
+		lappend(stmt->indexParams,
+				makeHistoryIndexElem(get_attname(relid, period.perend, false),
+									 NIL, NIL));
+	index_close(index, NoLock);
+
+	histaddress = DefineIndex(NULL, histrelid, stmt,
+							  InvalidOid, InvalidOid, InvalidOid,
+							  -1, false, false, false, skip_build, true);
+	CommandCounterIncrement();
+
+	/* It goes away together with the unique index, and not before */
+	ObjectAddressSet(address, RelationRelationId, indexoid);
+	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
+}
+
+/*
+ * CreateHistoryFKIndexes
+ *		Create indexes of history tables for foreign keys of or to a table.
+ *
+ * When a row of a system-versioned table goes away, ri_triggers.c looks for
+ * old rows that referenced it, if the referencing table has system versioning,
+ * too.  So there is a btree index on the referencing columns and the end of
+ * system time in the history of that table.  It lives as long as the foreign
+ * key does.
+ *
+ * "wqueue" is the work queue of ALTER TABLE.
+ */
+static void
+CreateHistoryFKIndexes(List **wqueue, Oid relid)
+{
+	Relation	conrel;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	List	   *constraints = NIL;
+
+	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	scan = systable_beginscan(conrel, InvalidOid, false, NULL, 0, NULL);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (con->contype == CONSTRAINT_FOREIGN &&
+			!OidIsValid(con->conparentid) &&
+			(con->conrelid == relid || con->confrelid == relid) &&
+			get_rel_versioning(con->conrelid) == RELVERSIONING_CURRENT &&
+			get_rel_versioning(con->confrelid) == RELVERSIONING_CURRENT)
+			constraints = lappend(constraints, heap_copytuple(tuple));
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	foreach_ptr(HeapTupleData, contup, constraints)
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(contup);
+		Oid			histrelid = GetHistoryTable(con->conrelid);
+		FormData_pg_period period;
+		IndexStmt  *stmt;
+		int			nkeys;
+		AttrNumber	conkey[INDEX_MAX_KEYS];
+		AttrNumber	confkey[INDEX_MAX_KEYS];
+		Oid			conpfeqop[INDEX_MAX_KEYS];
+		ObjectAddress histaddress;
+		ObjectAddress address;
+		bool		skip_build = false;
+
+		/* There can be one if the other table had system versioning before */
+		ObjectAddressSet(address, ConstraintRelationId, con->oid);
+		if (HasInternalHistoryIndex(&address))
+			continue;
+
+		if (!GetSystemPeriod(con->conrelid, &period))
+			elog(ERROR, "cache lookup failed for system-time period of relation %u",
+				 con->conrelid);
+
+		/* Leave out the period of a temporal foreign key */
+		DeconstructFkConstraintRow(contup, &nkeys, conkey, confkey, conpfeqop,
+								   NULL, NULL, NULL, NULL);
+		if (con->conperiod)
 			nkeys--;
 
 		stmt = makeNode(IndexStmt);
 		stmt->accessMethod = "btree";
 		for (int i = 0; i < nkeys; i++)
 		{
-			IndexElem  *elem = makeNode(IndexElem);
-			AttrNumber	attnum = pkey->rd_index->indkey.values[i];
-			Oid			atttype = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid;
-
-			if (!OidIsValid(GetDefaultOpClass(atttype, BTREE_AM_OID)))
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg("system versioning is not supported with primary key column \"%s\" of type %s",
-								get_attname(relid, attnum, false),
-								format_type_be(atttype)),
-						 errdetail("The type has no default operator class for access method \"%s\".",
-								   "btree")));
-
-			elem->name = get_attname(relid, attnum, false);
-			elem->ordering = SORTBY_DEFAULT;
-			elem->nulls_ordering = SORTBY_NULLS_DEFAULT;
-			elem->location = -1;
-			stmt->indexParams = lappend(stmt->indexParams, elem);
+			/* This one is just for speed */
+			if (!OidIsValid(GetDefaultOpClass(get_atttype(con->conrelid,
+														  conkey[i]),
+											  BTREE_AM_OID)))
+				break;
+			stmt->indexParams =
+				lappend(stmt->indexParams,
+						makeHistoryIndexElem(get_attname(con->conrelid,
+														 conkey[i], false),
+											 NIL, NIL));
 		}
-		stmt->indexParams = lappend(stmt->indexParams, copyObject(endelem));
-		index_close(pkey, NoLock);
+		if (stmt->indexParams == NIL)
+			continue;
+		if (list_length(stmt->indexParams) == nkeys)
+			stmt->indexParams =
+				lappend(stmt->indexParams,
+						makeHistoryIndexElem(get_attname(con->conrelid,
+														 period.perend, false),
+											 NIL, NIL));
 
-		indexaddress = DefineIndex(NULL, histrelid, stmt,
-								   InvalidOid, InvalidOid, InvalidOid,
-								   -1, false, false, false, false, true);
+		foreach_ptr(AlteredTableInfo, histtab, *wqueue)
+		{
+			if (histtab->relid == histrelid)
+				skip_build = histtab->rewrite > 0;
+		}
+		histaddress = DefineIndex(NULL, histrelid, stmt,
+								  InvalidOid, InvalidOid, InvalidOid,
+								  -1, false, false, false, skip_build, true);
 		CommandCounterIncrement();
-
-		/* Prevent it from being dropped */
-		ObjectAddressSet(address, RelationRelationId, relid);
-		recordDependencyOn(&indexaddress, &address, DEPENDENCY_INTERNAL);
+		recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
+		CommandCounterIncrement();
 	}
+}
 
-	stmt = makeNode(IndexStmt);
-	stmt->accessMethod = "brin";
-	stmt->indexParams = list_make1(endelem);
-	(void) DefineIndex(NULL, histrelid, stmt,
-					   InvalidOid, InvalidOid, InvalidOid,
-					   -1, false, false, false, false, true);
-	CommandCounterIncrement();
+/*
+ * HasInternalHistoryIndex
+ *		Is there an index that is part of the implementation of the given
+ *		foreign key?
+ */
+static bool
+HasInternalHistoryIndex(const ObjectAddress *constraint)
+{
+	Relation	depRel;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	HeapTuple	tup;
+	bool		result = false;
+
+	depRel = table_open(DependRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_depend_refclassid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(constraint->classId));
+	ScanKeyInit(&key[1],
+				Anum_pg_depend_refobjid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(constraint->objectId));
+	scan = systable_beginscan(depRel, DependReferenceIndexId, true,
+							  NULL, 2, key);
+	while (HeapTupleIsValid(tup = systable_getnext(scan)))
+	{
+		Form_pg_depend dep = (Form_pg_depend) GETSTRUCT(tup);
+
+		if (dep->classid == RelationRelationId &&
+			dep->deptype == DEPENDENCY_INTERNAL)
+			result = true;
+	}
+	systable_endscan(scan);
+	table_close(depRel, AccessShareLock);
+
+	return result;
 }
 
 /*
@@ -11312,15 +11537,25 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 	SetRelationVersioning(relid, RELVERSIONING_NONE);
 	SetRelationVersioning(versioning.svhistrelid, RELVERSIONING_NONE);
 
-	/* The history table and its index no longer belong to the table */
+	/* The history table and its indexes no longer belong to the table */
 	deleteDependencyRecordsForSpecific(RelationRelationId,
 									   versioning.svhistrelid,
 									   DEPENDENCY_INTERNAL,
 									   RelationRelationId, relid);
-	foreach_oid(indexoid, RelationGetIndexList(histrel))
-		deleteDependencyRecordsForSpecific(RelationRelationId, indexoid,
-										   DEPENDENCY_INTERNAL,
-										   RelationRelationId, relid);
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		foreach_oid(histindexoid, RelationGetIndexList(histrel))
+			deleteDependencyRecordsForSpecific(RelationRelationId, histindexoid,
+											   DEPENDENCY_INTERNAL,
+											   RelationRelationId, indexoid);
+	}
+	foreach_node(ForeignKeyCacheInfo, fk, RelationGetFKeyList(rel))
+	{
+		foreach_oid(histindexoid, RelationGetIndexList(histrel))
+			deleteDependencyRecordsForSpecific(RelationRelationId, histindexoid,
+											   DEPENDENCY_INTERNAL,
+											   ConstraintRelationId, fk->conoid);
+	}
 	table_close(histrel, NoLock);
 	CommandCounterIncrement();
 
@@ -11381,8 +11616,11 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 		case AT_DropNotNull:
 		case AT_SetNotNull:
 		case AT_AddConstraint:
+		case AT_AddIndex:
+		case AT_AddIndexConstraint:
 		case AT_AlterConstraint:
 		case AT_ValidateConstraint:
+		case AT_DropConstraint:
 		case AT_EnableTrig:
 		case AT_EnableAlwaysTrig:
 		case AT_EnableReplicaTrig:
@@ -11408,23 +11646,6 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 				return;
 			break;
 
-		case AT_AddIndex:
-		case AT_AddIndexConstraint:
-			if (!history && !castNode(IndexStmt, cmd->def)->primary)
-				return;
-			break;
-
-		case AT_DropConstraint:
-			if (!history)
-			{
-				Oid			pkeyoid = RelationGetPrimaryKeyIndex(rel, true);
-
-				if (!OidIsValid(pkeyoid) ||
-					strcmp(get_rel_name(pkeyoid), cmd->name) != 0)
-					return;
-			}
-			break;
-
 		default:
 			break;
 	}
@@ -11443,10 +11664,7 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 			 errmsg("ALTER action %s cannot be performed on history table \"%s\"",
 					action, RelationGetRelationName(rel)) :
 			 errmsg("ALTER action %s cannot be performed on system-versioned table \"%s\"",
-					action, RelationGetRelationName(rel)),
-			 cmd->subtype == AT_AddIndex || cmd->subtype == AT_AddIndexConstraint ||
-			 cmd->subtype == AT_DropConstraint ?
-			 errdetail("The history table depends on the primary key.") : 0));
+					action, RelationGetRelationName(rel))));
 }
 
 /*
@@ -11595,7 +11813,7 @@ verifyNotNullPKCompatible(HeapTuple tuple, const char *colname)
  * Return value is the address of the new index.
  */
 static ObjectAddress
-ATExecAddIndex(AlteredTableInfo *tab, Relation rel,
+ATExecAddIndex(List **wqueue, AlteredTableInfo *tab, Relation rel,
 			   IndexStmt *stmt, bool is_rebuild, LOCKMODE lockmode)
 {
 	bool		check_rights;
@@ -11646,6 +11864,25 @@ ATExecAddIndex(AlteredTableInfo *tab, Relation rel,
 		irel->rd_firstRelfilelocatorSubid = stmt->oldFirstRelfilelocatorSubid;
 		RelationPreserveStorage(irel->rd_locator, true);
 		index_close(irel, NoLock);
+	}
+
+	/* DefineIndex left the index of the history table to us */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+	{
+		Oid			histrelid = GetHistoryTable(RelationGetRelid(rel));
+
+		if (OidIsValid(histrelid))
+		{
+			bool		rewrite = false;
+
+			foreach_ptr(AlteredTableInfo, histtab, *wqueue)
+			{
+				if (histtab->relid == histrelid)
+					rewrite = histtab->rewrite > 0;
+			}
+			CommandCounterIncrement();
+			CreateHistoryKeyIndex(rel, histrelid, address.objectId, rewrite);
+		}
 	}
 
 	return address;
@@ -12609,6 +12846,14 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 							lockmode,
 							InvalidOid, InvalidOid,
 							with_period);
+
+	/* If both tables have system versioning, the history needs an index */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		pkrel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+	{
+		CommandCounterIncrement();
+		CreateHistoryFKIndexes(wqueue, RelationGetRelid(rel));
+	}
 
 	/*
 	 * Done.  Close pk table, but keep lock until we've committed.

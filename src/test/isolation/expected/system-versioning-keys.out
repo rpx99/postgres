@@ -1,0 +1,967 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1rc t1 b2rc duq e2 iemail e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr duq e2 iemail e1 bad
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1s t1 b2s duq e2 iemail e1 bad
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq iemail e2 e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11); <waiting ...>
+step e2: COMMIT;
+step iemail: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq iemail r2 e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11); <waiting ...>
+step r2: ROLLBACK;
+step iemail: <... completed>
+ERROR:  duplicate key value violates unique constraint "uq_email_key"
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq e2 iid e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iid: INSERT INTO uq VALUES (1, 'x', 11);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq e2 inull e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step inull: INSERT INTO uq VALUES (11, 'x', NULL);
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq e2 uemail e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step uemail: UPDATE uq SET email = 'a' WHERE id = 2;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq e2 iother e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iother: INSERT INTO uq VALUES (11, NULL, 11);
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duq e2 unote e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step unote: UPDATE uq SET note = 'n' WHERE id = 2;
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc b2rc duq e2 iemail e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duq: DELETE FROM uq WHERE id = 1;
+step e2: COMMIT;
+step iemail: INSERT INTO uq VALUES (11, 'a', 11);
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duqa e2 ia e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duqa: DELETE FROM uqa WHERE id = 1;
+step e2: COMMIT;
+step ia: INSERT INTO uqa VALUES (11, 'a');
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duqa ia e2 e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duqa: DELETE FROM uqa WHERE id = 1;
+step ia: INSERT INTO uqa VALUES (11, 'a'); <waiting ...>
+step e2: COMMIT;
+step ia: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duqd e2 id e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duqd: DELETE FROM uqd WHERE id = 1;
+step e2: COMMIT;
+step id: INSERT INTO uqd VALUES (11, 'a');
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duqd id e2 e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duqd: DELETE FROM uqd WHERE id = 1;
+step id: INSERT INTO uqd VALUES (11, 'a');
+step e2: COMMIT;
+step e1: COMMIT;
+ERROR:  could not serialize access due to a later change in system time
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc duqd id r2 e1 bad
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step duqd: DELETE FROM uqd WHERE id = 1;
+step id: INSERT INTO uqd VALUES (11, 'a');
+step r2: ROLLBACK;
+step e1: COMMIT;
+ERROR:  duplicate key value violates unique constraint "uqd_email_key"
+step bad: 
+    SELECT DISTINCT a.t, a.k FROM keys a JOIN keys b USING (t, k)
+    WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+t|k
+-+-
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc d1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d1: DELETE FROM p WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr ic c2 dc d1 e1 orphans
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d1: DELETE FROM p WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1s t1 b2s ic c2 dc d1 e1 orphans
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d1: DELETE FROM p WHERE id = 1;
+ERROR:  could not serialize access due to read/write dependencies among transactions
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc d2 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d2: DELETE FROM p WHERE id = 2;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc d3 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d3: DELETE FROM p WHERE id = 3;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc d4 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d4: DELETE FROM p WHERE id = 4;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc d5 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d5: DELETE FROM p WHERE id = 5;
+step e1: COMMIT;
+ERROR:  could not serialize access due to a later change in system time
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc k1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step k1: UPDATE p SET id = 11 WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc k3 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step k3: UPDATE p SET id = 13 WHERE id = 3;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc ic t1 b2rc dc d1 e2 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d1: DELETE FROM p WHERE id = 1; <waiting ...>
+step e2: COMMIT;
+step d1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc ic t1 b2rc dc d3 e2 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d3: DELETE FROM p WHERE id = 3; <waiting ...>
+step e2: COMMIT;
+step d3: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc ic t1 b2rc dc d1 r2 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step d1: DELETE FROM p WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step d1: <... completed>
+ERROR:  update or delete on table "p" violates foreign key constraint "cna_pid_fkey" on table "cna"
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic e2 d3 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step e2: COMMIT;
+step d3: DELETE FROM p WHERE id = 3;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic e2 d4 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step e2: COMMIT;
+step d4: DELETE FROM p WHERE id = 4;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc x1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step x1: UPDATE p SET x = 'x' WHERE id = 1;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ic c2 dc di5 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step c2: COMMIT;
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step di5: DELETE FROM p WHERE id = 5; INSERT INTO p VALUES (5);
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: ic dc b1rc d1 d2 d3 d4 d5 e1 orphans
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step dc: DELETE FROM cna; DELETE FROM cr; DELETE FROM cc; DELETE FROM cn; DELETE FROM cdef;
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d1: DELETE FROM p WHERE id = 1;
+step d2: DELETE FROM p WHERE id = 2;
+step d3: DELETE FROM p WHERE id = 3;
+step d4: DELETE FROM p WHERE id = 4;
+step d5: DELETE FROM p WHERE id = 5;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents
+-------
+      9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: ic b1rc t1 d3 d4 e1 orphans
+step ic: INSERT INTO cna VALUES (1, 1); INSERT INTO cr VALUES (2, 2); INSERT INTO cc VALUES (3, 3); INSERT INTO cn VALUES (4, 4); INSERT INTO cdef VALUES (5, 5);
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step d3: DELETE FROM p WHERE id = 3;
+step d4: DELETE FROM p WHERE id = 4;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents
+-------
+1,2,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ica c2 dca up1 da1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ica: INSERT INTO ca VALUES (3, 1);
+step c2: COMMIT;
+step dca: DELETE FROM ca WHERE id = 3;
+step up1: UPDATE pa SET x = 'y' WHERE id = 1;
+step da1: DELETE FROM pa WHERE id = 1;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ica c2 dca up2 ua2 da1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ica: INSERT INTO ca VALUES (3, 1);
+step c2: COMMIT;
+step dca: DELETE FROM ca WHERE id = 3;
+step up2: UPDATE pa SET x = 'y' WHERE id = 2;
+step ua2: UPDATE pa SET x = 'x' WHERE id = 2;
+step da1: DELETE FROM pa WHERE id = 1;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc ica c2 dca da1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step ica: INSERT INTO ca VALUES (3, 1);
+step c2: COMMIT;
+step dca: DELETE FROM ca WHERE id = 3;
+step da1: DELETE FROM pa WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc up1 e2 da1 e1 orphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step up1: UPDATE pa SET x = 'y' WHERE id = 1;
+step e2: COMMIT;
+step da1: DELETE FROM pa WHERE id = 1;
+step e1: COMMIT;
+step orphans: 
+    SELECT string_agg(id::text, ',' ORDER BY id) AS parents FROM p;
+    SELECT c.*, o.* FROM unnest(ARRAY['cna', 'cr', 'cc', 'cn', 'cdef']) c, orphans(c, 'p') o
+    UNION ALL SELECT 'ca', * FROM orphans('ca', 'pa');
+
+parents    
+-----------
+1,2,3,4,5,9
+(1 row)
+
+c|id|pid
+-+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc itc c2 dtc dt e1 torphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step itc: INSERT INTO tc VALUES (1, '[1,2)', '2020-06-01', '2020-08-01');
+step c2: COMMIT;
+step dtc: DELETE FROM tc;
+step dt: DELETE FROM tp;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step torphans: 
+    SELECT count(*) AS parents FROM tp;
+    SELECT c.id FROM tc_history c WHERE NOT c.v <@ (
+      SELECT coalesce(range_agg(p.v), datemultirange())
+      FROM (SELECT id, v, sys_start, sys_end FROM tp UNION ALL
+            SELECT id, v, sys_start, sys_end FROM tp_history) p
+      WHERE p.id = c.pid AND p.sys_start <= c.sys_start AND c.sys_end <= p.sys_end);
+
+parents
+-------
+      1
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr itc c2 dtc dt e1 torphans
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step itc: INSERT INTO tc VALUES (1, '[1,2)', '2020-06-01', '2020-08-01');
+step c2: COMMIT;
+step dtc: DELETE FROM tc;
+step dt: DELETE FROM tp;
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step torphans: 
+    SELECT count(*) AS parents FROM tp;
+    SELECT c.id FROM tc_history c WHERE NOT c.v <@ (
+      SELECT coalesce(range_agg(p.v), datemultirange())
+      FROM (SELECT id, v, sys_start, sys_end FROM tp UNION ALL
+            SELECT id, v, sys_start, sys_end FROM tp_history) p
+      WHERE p.id = c.pid AND p.sys_start <= c.sys_start AND c.sys_end <= p.sys_end);
+
+parents
+-------
+      1
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc itc c2 dtc dtp e1 torphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step itc: INSERT INTO tc VALUES (1, '[1,2)', '2020-06-01', '2020-08-01');
+step c2: COMMIT;
+step dtc: DELETE FROM tc;
+step dtp: DELETE FROM tp FOR PORTION OF v FROM '2020-06-01' TO '2020-07-01';
+ERROR:  could not serialize access due to a later change in system time
+step e1: COMMIT;
+step torphans: 
+    SELECT count(*) AS parents FROM tp;
+    SELECT c.id FROM tc_history c WHERE NOT c.v <@ (
+      SELECT coalesce(range_agg(p.v), datemultirange())
+      FROM (SELECT id, v, sys_start, sys_end FROM tp UNION ALL
+            SELECT id, v, sys_start, sys_end FROM tp_history) p
+      WHERE p.id = c.pid AND p.sys_start <= c.sys_start AND c.sys_end <= p.sys_end);
+
+parents
+-------
+      1
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc itc c2 dtc dtq e1 torphans
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step itc: INSERT INTO tc VALUES (1, '[1,2)', '2020-06-01', '2020-08-01');
+step c2: COMMIT;
+step dtc: DELETE FROM tc;
+step dtq: DELETE FROM tp FOR PORTION OF v FROM '2020-10-01' TO '2020-11-01';
+step e1: COMMIT;
+step torphans: 
+    SELECT count(*) AS parents FROM tp;
+    SELECT c.id FROM tc_history c WHERE NOT c.v <@ (
+      SELECT coalesce(range_agg(p.v), datemultirange())
+      FROM (SELECT id, v, sys_start, sys_end FROM tp UNION ALL
+            SELECT id, v, sys_start, sys_end FROM tp_history) p
+      WHERE p.id = c.pid AND p.sys_start <= c.sys_start AND c.sys_end <= p.sys_end);
+
+parents
+-------
+      2
+(1 row)
+
+id
+--
+(0 rows)
+
+
+starting permutation: itc dtc b1rc dt e1 torphans
+step itc: INSERT INTO tc VALUES (1, '[1,2)', '2020-06-01', '2020-08-01');
+step dtc: DELETE FROM tc;
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step dt: DELETE FROM tp;
+step e1: COMMIT;
+step torphans: 
+    SELECT count(*) AS parents FROM tp;
+    SELECT c.id FROM tc_history c WHERE NOT c.v <@ (
+      SELECT coalesce(range_agg(p.v), datemultirange())
+      FROM (SELECT id, v, sys_start, sys_end FROM tp UNION ALL
+            SELECT id, v, sys_start, sys_end FROM tp_history) p
+      WHERE p.id = c.pid AND p.sys_start <= c.sys_start AND c.sys_end <= p.sys_end);
+
+parents
+-------
+      0
+(1 row)
+
+id
+--
+(0 rows)
+

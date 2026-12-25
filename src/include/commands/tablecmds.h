@@ -88,6 +88,9 @@ extern void find_composite_type_dependencies(Oid typeOid,
 											 Relation origRelation,
 											 const char *origTypeName);
 
+extern void CreateHistoryKeyIndex(Relation rel, Oid histrelid, Oid indexoid,
+								  bool skip_build);
+
 extern void check_of_type(HeapTuple typetuple);
 
 extern void register_on_commit_action(Oid relid, OnCommitAction action);
