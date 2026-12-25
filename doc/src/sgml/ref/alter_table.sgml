@@ -59,6 +59,8 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ALTER [ COLUMN ] <replaceable class="parameter">column_name</replaceable> SET { VISIBLE | INVISIBLE }
     ADD PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> ) [ NOT VALID ]
     DROP PERIOD FOR <replaceable class="parameter">period_name</replaceable> [ RESTRICT | CASCADE ]
+    SET SYSTEM VERSIONING [ ( <replaceable class="parameter">versioning_option</replaceable> [, ... ] ) ]
+    DROP SYSTEM VERSIONING [ KEEP HISTORY | DROP HISTORY ]
     ADD <replaceable class="parameter">table_constraint</replaceable> [ NOT VALID ]
     ADD <replaceable class="parameter">table_constraint_using_index</replaceable>
     ALTER CONSTRAINT <replaceable class="parameter">constraint_name</replaceable> [ DEFERRABLE | NOT DEFERRABLE ] [ INITIALLY DEFERRED | INITIALLY IMMEDIATE ] [ ENFORCED | NOT ENFORCED ]
@@ -91,6 +93,12 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     NOT OF
     OWNER TO { <replaceable class="parameter">new_owner</replaceable> | CURRENT_ROLE | CURRENT_USER | SESSION_USER }
     REPLICA IDENTITY { DEFAULT | USING INDEX <replaceable class="parameter">index_name</replaceable> | FULL | NOTHING }
+
+<phrase>and <replaceable class="parameter">versioning_option</replaceable> is:</phrase>
+
+{ HISTORY TABLE <replaceable class="parameter">history_table_name</replaceable> |
+  HISTORY TABLESPACE <replaceable class="parameter">tablespace_name</replaceable> |
+  TIME CONFLICT { ERROR | ADJUST } }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
 
@@ -550,6 +558,44 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       and you need to say <literal>CASCADE</literal> if anything outside the
       table depends on it.  The start and end columns remain, and stay
       <literal>NOT NULL</literal>.
+     </para>
+
+     <para>
+      <literal>DROP PERIOD FOR SYSTEM_TIME</literal> drops the system-time
+      period including its two columns.  The table must not have system
+      versioning any more.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-set-system-versioning">
+    <term><literal>SET SYSTEM VERSIONING</literal></term>
+    <listitem>
+     <para>
+      This form adds system versioning to a table, as described for <link
+      linkend="sql-createtable-parms-system-versioning"><command>CREATE
+      TABLE</command></link>.  If the table has no system-time period yet, the
+      table is rewritten, and all existing rows get the system time of the
+      current transaction as their start.  A new history table is always
+      created.
+     </para>
+
+     <para>
+      If the table has system versioning already, only the option
+      <literal>TIME CONFLICT</literal> can be given, and is changed.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-drop-system-versioning">
+    <term><literal>DROP SYSTEM VERSIONING</literal></term>
+    <listitem>
+     <para>
+      This form removes system versioning.  The system-time period of the table
+      remains.  The history table becomes an ordinary table with
+      <literal>KEEP HISTORY</literal>, which is the default, and is dropped
+      with <literal>DROP HISTORY</literal>.  Without the history table, the old
+      versions of the rows are lost.
      </para>
     </listitem>
    </varlistentry>

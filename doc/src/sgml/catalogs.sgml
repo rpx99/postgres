@@ -326,6 +326,11 @@
      </row>
 
      <row>
+      <entry><link linkend="catalog-pg-system-versioning"><structname>pg_system_versioning</structname></link></entry>
+      <entry>tables with system versioning and their history tables</entry>
+     </row>
+
+     <row>
       <entry><link linkend="catalog-pg-tablespace"><structname>pg_tablespace</structname></link></entry>
       <entry>tablespaces within this database cluster</entry>
      </row>
@@ -1316,9 +1321,14 @@
       <para>
        If a zero byte (<literal>''</literal>), then not a generated column.
        Otherwise, <literal>s</literal> = stored, <literal>v</literal> =
-       virtual.  A stored generated column is physically stored like a normal
+       virtual, <literal>r</literal> = start of the system time.  A stored
+       generated column is physically stored like a normal
        column.  A virtual generated column is physically stored as a null
        value, with the actual value being computed at run time.
+       A column with the start of the system time is stored, too, but has no
+       generation expression.  A column with the end of the system time is a
+       virtual generated column, because it is always
+       <literal>infinity</literal> in the table itself.
       </para></entry>
      </row>
 
@@ -2265,6 +2275,19 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       </para>
       <para>
        True if table or index is a partition
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>relversioning</structfield> <type>char</type>
+      </para>
+      <para>
+       Role of the table in system versioning:
+       <literal>n</literal> = none,
+       <literal>v</literal> = table with system versioning,
+       <literal>h</literal> = history table.  See <link
+       linkend="catalog-pg-system-versioning"><structname>pg_system_versioning</structname></link>.
       </para></entry>
      </row>
 
@@ -5884,7 +5907,7 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       </para>
       <para>
        Name of the period; also the name of the column
-       <structfield>perrange</structfield>
+       <structfield>perrange</structfield>, if there is one
       </para></entry>
      </row>
 
@@ -5893,7 +5916,8 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        <structfield>pertype</structfield> <type>char</type>
       </para>
       <para>
-       <literal>a</literal> = application time
+       <literal>a</literal> = application time,
+       <literal>s</literal> = system time
       </para></entry>
      </row>
 
@@ -5923,7 +5947,8 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        (references <link linkend="catalog-pg-attribute"><structname>pg_attribute</structname></link>.<structfield>attnum</structfield>)
       </para>
       <para>
-       The hidden generated column that holds the period as a range
+       The hidden generated column that holds the period as a range, or zero
+       for system time
       </para></entry>
      </row>
 
@@ -5943,7 +5968,8 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        (references <link linkend="catalog-pg-constraint"><structname>pg_constraint</structname></link>.<structfield>oid</structfield>)
       </para>
       <para>
-       The <literal>CHECK</literal> constraint that the start is before the end
+       The <literal>CHECK</literal> constraint that the start is before the
+       end, or zero for system time
       </para></entry>
      </row>
     </tbody>
@@ -8540,6 +8566,79 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        track replication progress the way it does for tables; see
        <xref linkend="sequences-out-of-sync"/> for how it is used to detect
        out-of-sync sequences.
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
+ <sect1 id="catalog-pg-system-versioning">
+  <title><structname>pg_system_versioning</structname></title>
+
+  <indexterm zone="catalog-pg-system-versioning">
+   <primary>pg_system_versioning</primary>
+  </indexterm>
+
+  <para>
+   The catalog <structname>pg_system_versioning</structname> stores which
+   tables have system versioning, and where their history is.  See <xref
+   linkend="ddl-system-versioning"/>.
+  </para>
+
+  <table>
+   <title><structname>pg_system_versioning</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svrelid</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-class"><structname>pg_class</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       The table with system versioning
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svhistrelid</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-class"><structname>pg_class</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       Its history table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svconflict</structfield> <type>char</type>
+      </para>
+      <para>
+       What happens if a change would have a system time that is not after the
+       previous change:
+       <literal>e</literal> = error,
+       <literal>a</literal> = adjust the system time of the transaction
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svsince</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       System time from which on the history is complete
       </para></entry>
      </row>
     </tbody>

@@ -3219,6 +3219,69 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
     </tgroup>
    </table>
 
+   <para>
+    The functions shown in <xref linkend="functions-pg-system-time"/>
+    provide information about the system time of tables with <link
+    linkend="ddl-system-versioning">system versioning</link>.
+   </para>
+
+   <table id="functions-pg-system-time">
+    <title>System Time Information Functions</title>
+    <tgroup cols="1">
+     <thead>
+      <row>
+       <entry role="func_table_entry"><para role="func_signature">
+        Function
+       </para>
+       <para>
+        Description
+       </para></entry>
+      </row>
+     </thead>
+
+     <tbody>
+      <row>
+       <entry role="func_table_entry"><para role="func_signature">
+        <indexterm>
+         <primary>pg_system_time</primary>
+        </indexterm>
+        <function>pg_system_time</function> ()
+        <returnvalue>timestamp with time zone</returnvalue>
+       </para>
+       <para>
+        Returns the system time of the current transaction, or
+        <literal>NULL</literal> if it hasn't been assigned yet.  That happens
+        when the transaction first changes a table with a system-time period.
+       </para></entry>
+      </row>
+
+      <row>
+       <entry role="func_table_entry"><para role="func_signature">
+        <indexterm>
+         <primary>pg_system_time_horizon</primary>
+        </indexterm>
+        <function>pg_system_time_horizon</function> ()
+        <returnvalue>timestamp with time zone</returnvalue>
+       </para>
+       <para>
+        Returns the latest system time whose state is final: no transaction,
+        including prepared ones, can add changes with this or an earlier system
+        time any more, and the current query sees all those that have been
+        committed.  Applications that repeatedly read the changes since their
+        last call should read only up to this time.
+       </para>
+       <para>
+        The function relies on the clock of the server not being set back.  It
+        can't be used during recovery, nor in a transaction with an imported
+        snapshot.  In a <literal>REPEATABLE READ</literal> or
+        <literal>SERIALIZABLE</literal> transaction, call it early, because it
+        fails if very many transactions with a system time have ended since the
+        start of the transaction.
+       </para></entry>
+      </row>
+     </tbody>
+    </tgroup>
+   </table>
   </sect2>
 
   <sect2 id="functions-info-commit-timestamp">

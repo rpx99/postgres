@@ -2099,11 +2099,201 @@ UPDATE products
     inserted/updated/deleted.
    </para>
 
-   <para>
-    <productname>PostgreSQL</productname> does not currently support system
-    time, but it could be emulated using triggers, and there are external
-    extensions that provide such functionality.
-   </para>
+   <sect3 id="ddl-system-versioning">
+    <title>System-Versioned Tables</title>
+
+    <indexterm zone="ddl-system-versioning">
+     <primary>system versioning</primary>
+    </indexterm>
+
+    <indexterm zone="ddl-system-versioning">
+     <primary>history table</primary>
+    </indexterm>
+
+    <para>
+     A table with <firstterm>system versioning</firstterm> keeps the old
+     versions of its rows in a second table, the <firstterm>history
+     table</firstterm>:
+
+<programlisting>
+CREATE TABLE prices (
+    product_no integer PRIMARY KEY,
+    price numeric
+) <emphasis>WITH SYSTEM VERSIONING</emphasis>;
+
+INSERT INTO prices VALUES (5, 5.00), (6, 9.00);
+UPDATE prices SET price = 6.00 WHERE product_no = 5;
+DELETE FROM prices WHERE product_no = 6;
+
+SELECT *, sys_start, sys_end FROM prices;
+ product_no | price |           sys_start           | sys_end
+------------+-------+-------------------------------+----------
+          5 |  6.00 | 2026-03-02 09:30:12.402117+00 | infinity
+
+SELECT * FROM prices_history ORDER BY product_no;
+ product_no | price |           sys_start           |            sys_end
+------------+-------+-------------------------------+-------------------------------
+          5 |  5.00 | 2026-03-01 14:05:51.713306+00 | 2026-03-02 09:30:12.402117+00
+          6 |  9.00 | 2026-03-01 14:05:51.713306+00 | 2026-03-02 11:47:03.118254+00
+</programlisting>
+
+     The system adds the columns <structfield>sys_start</structfield> and
+     <structfield>sys_end</structfield>, which hold the time from which on, and
+     the time until which, the row was in the table.  They are <link
+     linkend="ddl-invisible-columns">invisible</link> in the table itself, and
+     can't be assigned to.  If you want other names for them, or want them to
+     be visible, declare them:
+
+<programlisting>
+CREATE TABLE prices (
+    product_no integer PRIMARY KEY,
+    price numeric,
+    <emphasis>since timestamptz GENERATED ALWAYS AS ROW START,
+    until timestamptz GENERATED ALWAYS AS ROW END,
+    PERIOD FOR SYSTEM_TIME (since, until)</emphasis>
+) WITH SYSTEM VERSIONING;
+</programlisting>
+
+     An existing table gets system versioning with <command>ALTER TABLE ... SET
+     SYSTEM VERSIONING</command>.  Its history begins at that time.
+    </para>
+
+    <para>
+     The history table is written only by the system.  It can be read, and you
+     can create indexes on it, but <command>INSERT</command>,
+     <command>UPDATE</command>, <command>DELETE</command> and
+     <command>TRUNCATE</command> on it fail, even for its owner.  This query
+     returns the prices as they were at a given time:
+
+<programlisting>
+SELECT product_no, price FROM prices
+    WHERE sys_start &lt;= '2026-03-02 09:00:00+00'
+UNION ALL
+SELECT product_no, price FROM prices_history
+    WHERE sys_start &lt;= '2026-03-02 09:00:00+00'
+      AND sys_end &gt; '2026-03-02 09:00:00+00';
+</programlisting>
+    </para>
+
+    <para>
+     System versioning can be combined with a period or a range column for the
+     <link linkend="ddl-application-time">application time</link>.  The table is
+     <firstterm>bitemporal</firstterm> then.  If a command with <literal>FOR
+     PORTION OF</literal> splits a row, the original row goes to the history,
+     and all rows that replace it have the time of the change.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-system-time-transactions">
+    <title>System Time and Transactions</title>
+
+    <para>
+     All changes of a transaction have the same system time.  It is assigned
+     when the transaction first changes a table that has a system-time period,
+     and is later than the start of the transaction.  The function <link
+     linkend="functions-pg-system-time"><function>pg_system_time</function></link>
+     returns it.  The history shows only the state that a transaction left
+     behind: if it changes a row twice, there is no trace of the state in
+     between, and if it deletes a row that it has inserted itself, the history
+     doesn't contain it at all.
+    </para>
+
+    <para>
+     Transactions don't have to commit in the order of their system times.  So
+     a transaction can come across a row, or a key, whose latest change has the
+     same system time as its own, or a later one, although that change has been
+     committed already.  This also includes the referenced row of a foreign key
+     if the referenced table has system versioning.  The history can't
+     represent this, because a row would end before it starts.  The option
+     <literal>TIME CONFLICT</literal> tells what happens then:
+
+     <variablelist>
+      <varlistentry>
+       <term><literal>TIME CONFLICT ERROR</literal></term>
+       <listitem>
+        <para>
+         The command fails with a serialization error, SQLSTATE
+         <literal>40001</literal>, in all isolation levels.  Applications have
+         to be prepared to retry the transaction, see <xref
+         linkend="mvcc-serialization-failure-handling"/>.  This is the default.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term><literal>TIME CONFLICT ADJUST</literal></term>
+       <listitem>
+        <para>
+         The transaction gets a new system time after that change, and a
+         warning is raised.  Rows that the transaction has changed before
+         keep the earlier time.  So the changes of one transaction can have
+         several system times, and a query for a time between them shows only a
+         part of these changes.  Conflicts that are detected only after a row
+         has been stored are errors nevertheless.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
+
+     Short transactions rarely have such conflicts.
+    </para>
+
+    <para>
+     For the same reason, the state at a recent system time can still change,
+     while transactions with earlier system times are running.  The function
+     <link
+     linkend="functions-pg-system-time"><function>pg_system_time_horizon</function></link>
+     returns the latest time whose state is final.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-system-versioning-limitations">
+    <title>Limitations</title>
+
+    <itemizedlist>
+     <listitem>
+      <para>
+       The definition of a system-versioned table can't be changed much: it is
+       not possible to add, drop or rename columns, to change their types, or
+       to add or drop the primary key.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       Partitioned tables, partitions, tables in inheritance hierarchies, typed
+       tables, foreign tables, and temporary tables with <literal>ON COMMIT
+       DELETE ROWS</literal> can't have system versioning.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       <command>TRUNCATE</command> and <command>COPY FREEZE</command> are
+       rejected.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       <xref linkend="app-pgdump"/> and <xref linkend="pgupgrade"/> can't
+       transfer tables with a system-time period, nor history tables.  They
+       fail if there is one, unless it is excluded.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       Time conflicts are detected for the changed rows, for the primary key,
+       and for the referenced rows of foreign keys.  They are not detected for
+       other unique constraints.  Also, if a referencing row is deleted by a
+       transaction, and the row that it referenced by another transaction with
+       an earlier system time, the history contains a short time with a
+       referencing row but no referenced row.
+      </para>
+     </listitem>
+    </itemizedlist>
+   </sect3>
   </sect2>
  </sect1>
 

@@ -366,6 +366,9 @@
     <command>INSERT</command> with <literal>ON OVERLAP REPLACE</literal> or
     <literal>ON OVERLAP FILL</literal> if there is an overlapping row that is
     not visible to the command, see <xref linkend="sql-on-overlap"/>.
+    On tables with system versioning, a change can fail with a serialization
+    error because of the system time of a concurrent transaction, see <xref
+    linkend="ddl-system-time-transactions"/>.
    </para>
 
    <para>
