@@ -730,7 +730,9 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 		 */
 		initStringInfo(&querybuf);
 		quoteRelationName(pkrelname, pk_rel);
-		appendStringInfo(&querybuf, "SELECT 1 FROM ONLY %s x", pkrelname);
+		appendStringInfo(&querybuf, "SELECT 1 FROM %s%s x",
+						 pk_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+						 "" : "ONLY ", pkrelname);
 		querysep = "WHERE";
 		for (int i = 0; i < riinfo->nkeys; i++)
 		{

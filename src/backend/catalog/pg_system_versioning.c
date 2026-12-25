@@ -22,6 +22,7 @@
 #include "access/htup_details.h"
 #include "access/stratnum.h"
 #include "access/table.h"
+#include "access/xact.h"
 #include "catalog/catalog.h"
 #include "catalog/indexing.h"
 #include "catalog/partition.h"
@@ -117,10 +118,76 @@ UpdateSystemVersioningConflict(Oid relid, char conflict)
 }
 
 /*
+ * UpdateSystemVersioningSince
+ *		Set the time from which on the history of a table is complete.
+ */
+void
+UpdateSystemVersioningSince(Oid relid, TimestampTz since)
+{
+	Relation	pg_system_versioning;
+	HeapTuple	tuple;
+
+	pg_system_versioning = table_open(SystemVersioningRelationId,
+									  RowExclusiveLock);
+
+	tuple = SearchSysCacheCopy1(SYSVERRELID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 relid);
+	((Form_pg_system_versioning) GETSTRUCT(tuple))->svsince = since;
+	CatalogTupleUpdate(pg_system_versioning, &tuple->t_self, tuple);
+
+	heap_freetuple(tuple);
+	table_close(pg_system_versioning, RowExclusiveLock);
+}
+
+/*
+ * TransferVersioningGaps
+ *		Copy or move the entries for gaps in the history of a table to another
+ *		one, because it gets rows from that history.
+ */
+void
+TransferVersioningGaps(Oid fromrelid, Oid torelid, bool copy)
+{
+	Relation	pg_versioning_gap;
+	ScanKeyData key;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+
+	pg_versioning_gap = table_open(VersioningGapRelationId, RowExclusiveLock);
+	ScanKeyInit(&key,
+				Anum_pg_versioning_gap_vgrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(fromrelid));
+	scan = systable_beginscan(pg_versioning_gap, VersioningGapRelidEndIndexId,
+							  true, NULL, 1, &key);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		HeapTuple	newtuple = heap_copytuple(tuple);
+		Form_pg_versioning_gap gap = (Form_pg_versioning_gap) GETSTRUCT(newtuple);
+
+		gap->vgrelid = torelid;
+		if (copy)
+		{
+			gap->oid = GetNewOidWithIndex(pg_versioning_gap,
+										  VersioningGapOidIndexId,
+										  Anum_pg_versioning_gap_oid);
+			CatalogTupleInsert(pg_versioning_gap, newtuple);
+		}
+		else
+			CatalogTupleUpdate(pg_versioning_gap, &tuple->t_self, newtuple);
+		heap_freetuple(newtuple);
+	}
+	systable_endscan(scan);
+	table_close(pg_versioning_gap, RowExclusiveLock);
+	CommandCounterIncrement();
+}
+
+/*
  * SetSystemVersioningSuspended
  *		Set the svsuspended flag of a system-versioned table.
  */
-static void
+void
 SetSystemVersioningSuspended(Oid relid, bool suspended)
 {
 	Relation	pg_system_versioning;

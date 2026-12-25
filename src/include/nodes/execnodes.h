@@ -30,6 +30,7 @@
 #define EXECNODES_H
 
 #include "access/htup.h"
+#include "datatype/timestamp.h"
 #include "executor/instrument_node.h"
 #include "fmgr.h"
 #include "lib/ilist.h"
@@ -779,6 +780,8 @@ typedef struct EState
 	List	   *es_opened_result_relations; /* List of non-NULL entries in
 											 * es_result_relations in no
 											 * specific order */
+	TimestampTz es_versioning_start;	/* start of system time for inserted
+										 * rows that replace another one, or 0 */
 	List	   *es_versioned_result_relations;	/* List of states of system
 												 * versioning, one for each
 												 * result relation that needed

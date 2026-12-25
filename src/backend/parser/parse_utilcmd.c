@@ -1301,10 +1301,10 @@ transformSystemPeriod(CreateStmtContext *cxt, bool versioning)
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("periods are not supported on foreign tables"),
 					 parser_errposition(cxt->pstate, period->location)));
-		if (cxt->ispartitioned || cxt->partbound)
+		if (cxt->partbound)
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("PERIOD FOR SYSTEM_TIME is not supported on partitioned tables and partitions"),
+					 errmsg("PERIOD FOR SYSTEM_TIME is not supported on partitions"),
 					 parser_errposition(cxt->pstate, period->location)));
 		if (cxt->inhRelations != NIL)
 			ereport(ERROR,
@@ -1383,6 +1383,13 @@ transformSystemPeriod(CreateStmtContext *cxt, bool versioning)
 			column->raw_default = makeRowEndExpression();
 		}
 	}
+
+	if (versioning && cxt->partbound)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("partition \"%s\" cannot have system versioning of its own",
+						cxt->relation->relname),
+				 errdetail("A partition has system versioning if the partitioned table has it.")));
 
 	if (versioning && !cxt->sysperiod)
 	{

@@ -2233,8 +2233,10 @@ heap_drop_with_catalog(Oid relid)
 
 	/*
 	 * If a system-versioned table, delete the pg_system_versioning tuple.
+	 * Partitions have none of their own.
 	 */
-	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		!rel->rd_rel->relispartition)
 		RemoveSystemVersioning(relid);
 
 	/*

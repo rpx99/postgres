@@ -138,9 +138,6 @@ typedef struct ResultRelVersioning
 	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
 
-	/* start for inserted rows, or 0 for the system time of the transaction */
-	TimestampTz insertstart;
-
 	/* rows to be written */
 	TupleTableSlot **slots;
 	int			nslots;
@@ -177,11 +174,9 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 {
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
-	Form_pg_system_versioning form;
+	FormData_pg_system_versioning form;
 	FormData_pg_period period;
 	TupleDesc	tupdesc;
-	HeapTuple	tuple;
-	Oid			histrelid;
 	int			ncolumns = 0;
 	MemoryContext oldcontext;
 
@@ -195,18 +190,11 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	versioning = palloc0_object(ResultRelVersioning);
 	versioning->resultRelInfo = resultRelInfo;
 
-	tuple = SearchSysCache1(SYSVERRELID,
-							ObjectIdGetDatum(RelationGetRelid(rel)));
-	if (!HeapTupleIsValid(tuple))
+	if (!GetSystemVersioning(RelationGetRelid(rel), &form))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
 			 RelationGetRelid(rel));
-	form = (Form_pg_system_versioning) GETSTRUCT(tuple);
-	histrelid = form->svhistrelid;
-	versioning->adjust = (form->svconflict == TIME_CONFLICT_ADJUST);
-	versioning->suspended = form->svsuspended;
-	if (TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetXmin(tuple->t_data)))
-		versioning->newsince = form->svsince;
-	ReleaseSysCache(tuple);
+	versioning->adjust = (form.svconflict == TIME_CONFLICT_ADJUST);
+	versioning->suspended = form.svsuspended;
 
 	if (!GetSystemPeriod(RelationGetRelid(rel), &period))
 		elog(ERROR, "cache lookup failed for system-time period of relation %u",
@@ -214,8 +202,17 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	versioning->startattno = period.perstart;
 
 	/* Match the columns by name */
-	versioning->histrel = table_open(histrelid, RowExclusiveLock);
+	versioning->histrel = table_open(form.svhistrelid, RowExclusiveLock);
 	tupdesc = RelationGetDescr(versioning->histrel);
+
+	/*
+	 * DETACH PARTITION creates a history table, too, but the history itself
+	 * is an older one then.
+	 */
+	if (versioning->histrel->rd_createSubid != InvalidSubTransactionId &&
+		form.svsince >= GetInitialSystemTime())
+		versioning->newsince = form.svsince;
+
 	versioning->attmap = palloc0_array(AttrNumber, tupdesc->natts);
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
@@ -713,25 +710,25 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 }
 
 /*
- * ExecVersioningBeginLeftovers
- *		Prepare for inserting the leftovers of the row that was just changed.
+ * ExecVersioningBeginReplace
+ *		Prepare for inserting rows that replace the one that was just changed.
  *
- * If the row was a version of our own transaction, it keeps its start of
- * system time, and so do the leftovers.  That makes a difference only if the
- * system time of the transaction was adjusted in the meantime.
+ * These are leftovers of FOR PORTION OF, or the row itself if it moves to
+ * another partition.  If the row was a version of our own transaction, it
+ * keeps its start of system time, and so do the new rows.  That makes a
+ * difference only if the system time of the transaction was adjusted in the
+ * meantime.
  */
 void
-ExecVersioningBeginLeftovers(ResultRelInfo *resultRelInfo)
+ExecVersioningBeginReplace(ResultRelInfo *resultRelInfo, EState *estate)
 {
-	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
-
-	versioning->insertstart = versioning->newstart;
+	estate->es_versioning_start = resultRelInfo->ri_Versioning->newstart;
 }
 
 void
-ExecVersioningEndLeftovers(ResultRelInfo *resultRelInfo)
+ExecVersioningEndReplace(EState *estate)
 {
-	resultRelInfo->ri_Versioning->insertstart = 0;
+	estate->es_versioning_start = 0;
 }
 
 /*
@@ -770,8 +767,8 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 
 	if (cmdtype == CMD_UPDATE)
 		start = versioning->newstart;
-	else if (versioning->insertstart != 0)
-		start = versioning->insertstart;
+	else if (estate->es_versioning_start != 0)
+		start = estate->es_versioning_start;
 	else
 		start = GetSystemTime();
 

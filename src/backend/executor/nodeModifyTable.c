@@ -1743,9 +1743,9 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 
 		if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
 		{
-			ExecVersioningBeginLeftovers(resultRelInfo);
+			ExecVersioningBeginReplace(resultRelInfo, context->estate);
 			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
-			ExecVersioningEndLeftovers(resultRelInfo);
+			ExecVersioningEndReplace(context->estate);
 		}
 		else
 			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
@@ -3169,9 +3169,13 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 									 mtstate->mt_root_tuple_slot);
 
 	/* Tuple routing starts from the root table. */
+	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+		ExecVersioningBeginReplace(resultRelInfo, estate);
 	context->cpUpdateReturningSlot =
 		ExecInsert(context, mtstate->rootResultRelInfo, slot, canSetTag,
 				   inserted_tuple, insert_destrel);
+	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+		ExecVersioningEndReplace(estate);
 
 	/*
 	 * Insert temporal leftovers in FOR PORTION OF.  This can reuse the slots

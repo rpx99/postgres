@@ -24,8 +24,9 @@ extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
 									 EState *estate);
-extern void ExecVersioningBeginLeftovers(ResultRelInfo *resultRelInfo);
-extern void ExecVersioningEndLeftovers(ResultRelInfo *resultRelInfo);
+extern void ExecVersioningBeginReplace(ResultRelInfo *resultRelInfo,
+									   EState *estate);
+extern void ExecVersioningEndReplace(EState *estate);
 extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,
 										  CmdType cmdtype);

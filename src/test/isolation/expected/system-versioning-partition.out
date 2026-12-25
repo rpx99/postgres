@@ -1,0 +1,1043 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b1rc b2rc m2 x1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step x1: <... completed>
+ERROR:  tuple to be locked was already moved to another partition due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr b2rr m2 x1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step x1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1s b2s m2 x1 c2 c1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step x1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc x2 m1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step x2: UPDATE pt SET x = x || ' s2' WHERE id = 1;
+step m1: UPDATE pt SET k = 2 WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step m1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt_history| 1|1|a s2|t       
+pt2       | 1|2|a s2|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(6 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr b2rr x2 m1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step x2: UPDATE pt SET x = x || ' s2' WHERE id = 1;
+step m1: UPDATE pt SET k = 2 WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step m1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s2|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1s b2s x2 m1 c2 c1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step x2: UPDATE pt SET x = x || ' s2' WHERE id = 1;
+step m1: UPDATE pt SET k = 2 WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step m1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s2|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc m2 x1 r2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step x1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s1|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc m2 xp1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step xp1: <... completed>
+ERROR:  tuple to be locked was already moved to another partition due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc m2 c2 x1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step c2: COMMIT;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr t1 b2rr m2 c2 x1 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step c2: COMMIT;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1s t1 b2s m2 c2 x1 c1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step t1: INSERT INTO tick VALUES (1);
+step b2s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step c2: COMMIT;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1;
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc x2 c2 m1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step x2: UPDATE pt SET x = x || ' s2' WHERE id = 1;
+step c2: COMMIT;
+step m1: UPDATE pt SET k = 2 WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s2|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc m2 c2 i1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step m2: UPDATE pt SET k = 2 WHERE id = 1;
+step c2: COMMIT;
+step i1: INSERT INTO pt VALUES (1, 1, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|t       
+pt2       | 1|2|a|t       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 c2 ip1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM pt WHERE id = 1;
+step c2: COMMIT;
+step ip1: INSERT INTO pt1 VALUES (1, 1, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|f       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 b2rc d2 ip1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step d2: DELETE FROM pt WHERE id = 1;
+step ip1: INSERT INTO pt1 VALUES (1, 1, 'again'); <waiting ...>
+step c2: COMMIT;
+step ip1: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt_history| 1|1|a|f       
+pt2       | 2|2|b|t       
+pt3       | 3|3|c|t       
+pt44      | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc x1 detach c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1;
+step detach: ALTER TABLE pt DETACH PARTITION pt1; <waiting ...>
+step c1: COMMIT;
+step detach: <... completed>
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1_history| 1|1|a   |t       
+pt1        | 1|1|a s1|t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc xp1 detach c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1;
+step detach: ALTER TABLE pt DETACH PARTITION pt1; <waiting ...>
+step c1: COMMIT;
+step detach: <... completed>
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1_history| 1|1|a   |t       
+pt1        | 1|1|a s1|t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc xp4 detach4 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step xp4: UPDATE pt44 SET x = x || ' s1' WHERE id = 4;
+step detach4: ALTER TABLE pt DETACH PARTITION pt4; <waiting ...>
+step c1: COMMIT;
+step detach4: <... completed>
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1        | 1|1|a   |t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt4_history| 4|4|d   |t       
+pt44       | 4|4|d s1|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc detach xp1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step xp1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1_history| 1|1|a   |t       
+pt1        | 1|1|a s1|t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr b2rc detach xp1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step xp1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1_history| 1|1|a   |t       
+pt1        | 1|1|a s1|t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1s b2rc detach xp1 c2 c1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step xp1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1_history| 1|1|a   |t       
+pt1        | 1|1|a s1|t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc detach x1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step x1: UPDATE pt SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step x1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab |id|k|x|seamless
+----+--+-+-+--------
+pt1 | 1|1|a|t       
+pt2 | 2|2|b|t       
+pt3 | 3|3|c|t       
+pt44| 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc detach xp1 r2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step r2: ROLLBACK;
+step xp1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s1|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc detach4 xp4 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step detach4: ALTER TABLE pt DETACH PARTITION pt4;
+step xp4: UPDATE pt44 SET x = x || ' s1' WHERE id = 4; <waiting ...>
+step c2: COMMIT;
+step xp4: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1        | 1|1|a   |t       
+pt2        | 2|2|b   |t       
+pt3        | 3|3|c   |t       
+pt4_history| 4|4|d   |t       
+pt44       | 4|4|d s1|t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 d2 detach ip1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step d2: DELETE FROM pt WHERE id = 1;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step ip1: INSERT INTO pt1 VALUES (1, 1, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x|seamless
+-----------+--+-+-+--------
+pt1_history| 1|1|a|f       
+pt2        | 2|2|b|t       
+pt3        | 3|3|c|t       
+pt44       | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr t1 d2 detach ip1 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step d2: DELETE FROM pt WHERE id = 1;
+step detach: ALTER TABLE pt DETACH PARTITION pt1;
+step ip1: INSERT INTO pt1 VALUES (1, 1, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x|seamless
+-----------+--+-+-+--------
+pt1_history| 1|1|a|f       
+pt2        | 2|2|b|t       
+pt3        | 3|3|c|t       
+pt44       | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc xp3 attach c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step xp3: UPDATE pt3 SET x = x || ' s1' WHERE id = 3;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3); <waiting ...>
+step c1: COMMIT;
+step attach: <... completed>
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt1       | 1|1|a   |t       
+pt2       | 2|2|b   |t       
+pt_history| 3|3|c   |t       
+pt3       | 3|3|c s1|t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc attach xp3 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step xp3: UPDATE pt3 SET x = x || ' s1' WHERE id = 3; <waiting ...>
+step c2: COMMIT;
+step xp3: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt1       | 1|1|a   |t       
+pt2       | 2|2|b   |t       
+pt_history| 3|3|c   |t       
+pt3       | 3|3|c s1|t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr b2rc attach xp3 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step xp3: UPDATE pt3 SET x = x || ' s1' WHERE id = 3; <waiting ...>
+step c2: COMMIT;
+step xp3: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt1       | 1|1|a   |t       
+pt2       | 2|2|b   |t       
+pt_history| 3|3|c   |t       
+pt3       | 3|3|c s1|t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1s b2rc attach xp3 c2 c1 show
+step b1s: BEGIN ISOLATION LEVEL SERIALIZABLE;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step xp3: UPDATE pt3 SET x = x || ' s1' WHERE id = 3; <waiting ...>
+step c2: COMMIT;
+step xp3: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt1       | 1|1|a   |t       
+pt2       | 2|2|b   |t       
+pt_history| 3|3|c   |t       
+pt3       | 3|3|c s1|t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc attach xp3 r2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step xp3: UPDATE pt3 SET x = x || ' s1' WHERE id = 3; <waiting ...>
+step r2: ROLLBACK;
+step xp3: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab        |id|k|x   |seamless
+-----------+--+-+----+--------
+pt1        | 1|1|a   |t       
+pt2        | 2|2|b   |t       
+pt3_history| 3|3|c   |t       
+pt3        | 3|3|c s1|t       
+pt44       | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc t1 d3 attach i3 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step t1: INSERT INTO tick VALUES (1);
+step d3: DELETE FROM pt3;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step i3: INSERT INTO pt VALUES (3, 3, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt1       | 1|1|a|t       
+pt2       | 2|2|b|t       
+pt_history| 3|3|c|f       
+pt44      | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rr t1 d3 attach i3 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step t1: INSERT INTO tick VALUES (1);
+step d3: DELETE FROM pt3;
+step attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES IN (3);
+step i3: INSERT INTO pt VALUES (3, 3, 'again');
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x|seamless
+----------+--+-+-+--------
+pt1       | 1|1|a|t       
+pt2       | 2|2|b|t       
+pt_history| 3|3|c|f       
+pt44      | 4|4|d|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc xp1 suspend c1 resume show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1;
+step suspend: ALTER TABLE pt SET SYSTEM VERSIONING SUSPEND; <waiting ...>
+step c1: COMMIT;
+step suspend: <... completed>
+step resume: ALTER TABLE pt SET SYSTEM VERSIONING RESUME;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s1|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc suspend xp4 resume c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step suspend: ALTER TABLE pt SET SYSTEM VERSIONING SUSPEND;
+step xp4: UPDATE pt44 SET x = x || ' s1' WHERE id = 4;
+step resume: ALTER TABLE pt SET SYSTEM VERSIONING RESUME; <waiting ...>
+step c1: COMMIT;
+step resume: <... completed>
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab |id|k|x   |seamless
+----+--+-+----+--------
+pt1 | 1|1|a   |t       
+pt2 | 2|2|b   |t       
+pt3 | 3|3|c   |t       
+pt44| 4|4|d s1|t       
+(4 rows)
+
+id|bad
+--+---
+(0 rows)
+
+
+starting permutation: b1rc b2rc suspend xp1 resume c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
+step suspend: ALTER TABLE pt SET SYSTEM VERSIONING SUSPEND;
+step xp1: UPDATE pt1 SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step resume: ALTER TABLE pt SET SYSTEM VERSIONING RESUME;
+step c2: COMMIT;
+step xp1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT tab, id, k, x,
+        lead(s, 1, 'infinity') OVER w = e AS seamless
+      FROM versions() WINDOW w AS (PARTITION BY id ORDER BY s) ORDER BY id, s;
+    SELECT DISTINCT a.id, a.k AS bad FROM versions() a JOIN versions() b USING (id, k)
+      WHERE a.s <> b.s AND a.s < b.e AND b.s < a.e;
+
+tab       |id|k|x   |seamless
+----------+--+-+----+--------
+pt_history| 1|1|a   |t       
+pt1       | 1|1|a s1|t       
+pt2       | 2|2|b   |t       
+pt3       | 3|3|c   |t       
+pt44      | 4|4|d   |t       
+(5 rows)
+
+id|bad
+--+---
+(0 rows)
+

@@ -565,7 +565,8 @@ static PeriodDef *makePeriodDefFromCatalog(Form_pg_period perform);
 static ObjectAddress CreatePeriod(Relation rel, PeriodDef *def);
 static void CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds);
 static void CheckConstraintNotInPeriod(Relation rel, Oid constraintOid);
-static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel);
+static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel,
+								 bool ispartition);
 static void CreatePeriodsOfChildren(Oid relid, PeriodDef *def, LOCKMODE lockmode);
 static ObjectAddress ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 									 PeriodDef *def, bool recurse, LOCKMODE lockmode);
@@ -573,14 +574,24 @@ static void CheckSystemPeriodColumn(Relation rel, const char *colName);
 static void DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local);
 static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab,
 											   Relation rel, SystemVersioningDef *def,
-											   LOCKMODE lockmode);
+											   bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
-static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename);
+static void CheckPartitionVersioning(Relation rel);
+static void CheckNoPartitionForVersioning(Relation rel);
+static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
+							   Relation template);
+static void CreatePartitionHistoryIndexes(List **wqueue, List *partitions,
+										  Oid histrelid);
+static void SeparateHistoryTable(Oid relid, Relation histrel);
+static void AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
+								   FormData_pg_system_versioning *versioning);
+static void DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
+								   FormData_pg_system_versioning *versioning);
 static void CreateHistoryIndexes(Relation rel, Oid histrelid);
 static void CreateHistoryFKIndexes(List **wqueue, Oid relid);
 static bool HasInternalHistoryIndex(const ObjectAddress *constraint);
 static IndexElem *makeHistoryIndexElem(char *colname, List *collation,
-										List *opclass);
+									   List *opclass);
 static bool ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 								   LOCKMODE lockmode, ObjectAddress *address);
 static ObjectAddress ATExecSuspendSystemVersioning(Relation rel, bool suspend);
@@ -1457,6 +1468,16 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 
 			if (GetApplicationPeriod(parentId, &parentperiod))
 				CreatePeriod(rel, makePeriodDefFromCatalog(&parentperiod));
+			if (GetSystemPeriod(parentId, &parentperiod))
+				CreatePeriod(rel, makePeriodDefFromCatalog(&parentperiod));
+
+			/* A partition shares the history of the partitioned table */
+			if (get_rel_versioning(parentId) == RELVERSIONING_CURRENT)
+			{
+				CheckPartitionVersioning(rel);
+				SetRelationVersioning(relationId, RELVERSIONING_CURRENT);
+				CommandCounterIncrement();
+			}
 		}
 		foreach_node(PeriodDef, period, stmt->periods)
 			CreatePeriod(rel, period);
@@ -1652,6 +1673,7 @@ RemoveRelations(DropStmt *drop)
 	ListCell   *cell;
 	int			flags = 0;
 	LOCKMODE	lockmode = AccessExclusiveLock;
+	List	   *versionedparts = NIL;
 
 	/* DROP CONCURRENTLY uses a weaker lock, and has some restrictions */
 	if (drop->concurrent)
@@ -1755,6 +1777,15 @@ RemoveRelations(DropStmt *drop)
 		}
 
 		/*
+		 * A partition would leave its history behind, but its current rows
+		 * would be gone without a trace.
+		 */
+		if (relkind == RELKIND_RELATION &&
+			get_rel_versioning(relOid) == RELVERSIONING_CURRENT &&
+			get_rel_relispartition(relOid))
+			versionedparts = lappend_oid(versionedparts, relOid);
+
+		/*
 		 * Decide if concurrent mode needs to be used here or not.  The
 		 * callback retrieved the rel's persistence for us.
 		 */
@@ -1814,6 +1845,28 @@ RemoveRelations(DropStmt *drop)
 		obj.objectSubId = 0;
 
 		add_exact_object_address(&obj, objects);
+	}
+
+	/* It's fine if the partitioned table is dropped as well */
+	foreach_oid(partrelid, versionedparts)
+	{
+		bool		found = false;
+
+		foreach_oid(ancestor, get_partition_ancestors(partrelid))
+		{
+			ObjectAddress address;
+
+			ObjectAddressSet(address, RelationRelationId, ancestor);
+			if (object_address_present(&address, objects))
+				found = true;
+		}
+		if (!found)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot drop partition \"%s\" of a system-versioned table",
+							get_rel_name(partrelid)),
+					 errhint("Use %s first.",
+							 "ALTER TABLE ... DETACH PARTITION")));
 	}
 
 	performMultipleDeletions(objects, drop->behavior, flags);
@@ -2887,7 +2940,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 
 		tupleDesc = RelationGetDescr(relation);
 		constr = tupleDesc->constr;
-		if (GetSystemPeriod(parent, NULL))
+		if (!is_partition && GetSystemPeriod(parent, NULL))
 			ereport(ERROR,
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("inheritance is not supported for tables with a system-time period"),
@@ -5352,21 +5405,26 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			pass = AT_PASS_DROP;
 			break;
 		case AT_SetSystemVersioning:	/* SET SYSTEM VERSIONING */
-			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
-			/* This command never recurses */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE);
+			/* Recursion occurs during execution phase */
+			if (recurse)
+				cmd->recurse = true;
 			/* This must come after everything that changes the table */
 			pass = AT_PASS_MISC;
 			break;
 		case AT_SuspendSystemVersioning:	/* SET SYSTEM VERSIONING SUSPEND */
 		case AT_ResumeSystemVersioning: /* SET SYSTEM VERSIONING RESUME */
-			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
-			/* This command never recurses */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE);
+			/* This always affects all partitions */
 			/* No command-specific prep needed */
 			pass = AT_PASS_MISC;
 			break;
 		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
-			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
-			/* This command never recurses */
+			ATSimplePermissions(cmd->subtype, rel,
+								ATT_TABLE | ATT_PARTITIONED_TABLE);
+			/* This always affects all partitions */
 			pass = AT_PASS_DROP;
 			break;
 		case AT_AddIndex:		/* ADD INDEX */
@@ -5442,7 +5500,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot change persistence setting twice")));
 			ATPrepChangePersistence(tab, rel, cmd->subtype == AT_SetLogged);
-			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+				!rel->rd_rel->relispartition)
 				ATPrepHistoryTable(wqueue, rel, cmd, lockmode, context);
 			pass = AT_PASS_MISC;
 			break;
@@ -5793,7 +5852,7 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 		case AT_SetSystemVersioning:	/* SET SYSTEM VERSIONING */
 			address = ATExecSetSystemVersioning(wqueue, tab, rel,
 												castNode(SystemVersioningDef, cmd->def),
-												lockmode);
+												cmd->recurse, lockmode);
 			break;
 		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
 			address = ATExecDropSystemVersioning(rel, boolVal(cmd->def));
@@ -8389,8 +8448,8 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 * We can skip this entirely for relations without storage, since Phase 3
 	 * is certainly not going to touch them.
 	 *
-	 * In a history table, the value is NULL, whatever the data type says about
-	 * that.  Nobody knew the value back then.
+	 * In a history table, the value is NULL, whatever the data type says
+	 * about that.  Nobody knew the value back then.
 	 */
 	if (RELKIND_HAS_STORAGE(relkind) &&
 		rel->rd_rel->relversioning != RELVERSIONING_HISTORY)
@@ -10720,10 +10779,10 @@ CheckConstraintNotInPeriod(Relation rel, Oid constraintOid)
 /*
  * CheckInheritedPeriod
  *		Check that a table to be attached to a parent table has the same
- *		periods as the parent.
+ *		periods as the parent, and system versioning if the parent has it.
  */
 static void
-CheckInheritedPeriod(Relation child_rel, Relation parent_rel)
+CheckInheritedPeriod(Relation child_rel, Relation parent_rel, bool ispartition)
 {
 	FormData_pg_period parentperiod;
 	FormData_pg_period childperiod;
@@ -10731,8 +10790,51 @@ CheckInheritedPeriod(Relation child_rel, Relation parent_rel)
 	PeriodDef  *childdef;
 	bool		child_has_period;
 
-	if (GetSystemPeriod(RelationGetRelid(child_rel), NULL) ||
-		GetSystemPeriod(RelationGetRelid(parent_rel), NULL))
+	if (ispartition)
+	{
+		bool		child_versioned;
+		bool		parent_versioned;
+
+		child_versioned = child_rel->rd_rel->relversioning == RELVERSIONING_CURRENT;
+		parent_versioned = parent_rel->rd_rel->relversioning == RELVERSIONING_CURRENT;
+		child_has_period = GetSystemPeriod(RelationGetRelid(child_rel),
+										   &childperiod);
+
+		if (parent_versioned != child_versioned)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 parent_versioned ?
+					 errmsg("partition \"%s\" must have system versioning like table \"%s\"",
+							RelationGetRelationName(child_rel),
+							RelationGetRelationName(parent_rel)) :
+					 errmsg("partition \"%s\" must not have system versioning unlike table \"%s\"",
+							RelationGetRelationName(child_rel),
+							RelationGetRelationName(parent_rel)),
+					 errhint("Use %s first.",
+							 parent_versioned ?
+							 "ALTER TABLE ... SET SYSTEM VERSIONING" :
+							 "ALTER TABLE ... DROP SYSTEM VERSIONING")));
+		if (GetSystemPeriod(RelationGetRelid(parent_rel), &parentperiod) != child_has_period)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("tables \"%s\" and \"%s\" must both have a system-time period, or none of them",
+							RelationGetRelationName(child_rel),
+							RelationGetRelationName(parent_rel))));
+		if (child_has_period)
+		{
+			parentdef = makePeriodDefFromCatalog(&parentperiod);
+			childdef = makePeriodDefFromCatalog(&childperiod);
+			if (strcmp(parentdef->startcolname, childdef->startcolname) != 0 ||
+				strcmp(parentdef->endcolname, childdef->endcolname) != 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("child table is missing period \"%s\" (%s, %s)",
+								parentdef->periodname, parentdef->startcolname,
+								parentdef->endcolname)));
+		}
+	}
+	else if (GetSystemPeriod(RelationGetRelid(child_rel), NULL) ||
+			 GetSystemPeriod(RelationGetRelid(parent_rel), NULL))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("inheritance is not supported for tables with a system-time period"),
@@ -10968,7 +11070,8 @@ ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 	colnames[1] = get_attname(relid, period.perend, false);
 	for (int i = 0; i < 2; i++)
 	{
-		(void) ATExecDropColumn(wqueue, rel, colnames[i], behavior, false,
+		(void) ATExecDropColumn(wqueue, rel, colnames[i], behavior,
+								rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE,
 								false, false, lockmode, NULL);
 		CommandCounterIncrement();
 	}
@@ -11079,7 +11182,8 @@ ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
  */
 static ObjectAddress
 ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
-						  SystemVersioningDef *def, LOCKMODE lockmode)
+						  SystemVersioningDef *def, bool recurse,
+						  LOCKMODE lockmode)
 {
 	Oid			relid = RelationGetRelid(rel);
 	RangeVar   *histrel = NULL;
@@ -11087,8 +11191,11 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	char	   *conflict = NULL;
 	char		svconflict = TIME_CONFLICT_ERROR;
 	Oid			histrelid;
+	List	   *partitions = NIL;
 	ObjectAddress address;
 	ObjectAddress histaddress;
+
+	CheckNoPartitionForVersioning(rel);
 
 	foreach_node(DefElem, defel, def->options)
 	{
@@ -11150,21 +11257,31 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("system versioning is not supported for typed tables")));
-	if (rel->rd_rel->relispartition)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("system versioning is not supported for partitions")));
-	if (has_superclass(relid) || find_inheritance_children(relid, NoLock) != NIL)
+	if (has_superclass(relid) ||
+		(rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE &&
+		 find_inheritance_children(relid, NoLock) != NIL))
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("system versioning is not supported for tables with inheritance")));
-	foreach_ptr(OnCommitItem, oc, on_commits)
+	CheckPartitionVersioning(rel);
+
+	/* All partitions share the history table */
+	if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
 	{
-		if (oc->relid == relid && oc->oncommit == ONCOMMIT_DELETE_ROWS &&
-			oc->deleting_subid == InvalidSubTransactionId)
+		partitions = find_all_inheritors(relid, lockmode, NULL);
+		partitions = list_delete_oid(partitions, relid);
+		if (partitions != NIL && !recurse)
 			ereport(ERROR,
-					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-					 errmsg("system versioning is not supported for tables with ON COMMIT DELETE ROWS")));
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("system versioning must be added to the partitions too")));
+		foreach_oid(partrelid, partitions)
+		{
+			Relation	partrel = table_open(partrelid, NoLock);
+
+			CheckAlterTableIsSafe(partrel);
+			CheckPartitionVersioning(partrel);
+			table_close(partrel, NoLock);
+		}
 	}
 
 	/*
@@ -11188,29 +11305,33 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 			cmd->subtype = AT_AddColumn;
 			cmd->def = (Node *) columns[i];
-			(void) ATExecAddColumn(wqueue, tab, rel, &cmd, false, false,
+			(void) ATExecAddColumn(wqueue, tab, rel, &cmd, recurse, false,
 								   lockmode, AT_PASS_MISC, NULL);
 			CommandCounterIncrement();
 		}
 
 		/* No need to scan the table, all rows have the same value */
 		(void) ATExecSetNotNull(wqueue, rel, NULL, period->startcolname,
-								false, false, false, lockmode);
+								recurse, false, false, lockmode);
 		CommandCounterIncrement();
 		tab->verify_new_notnull = verify_new_notnull;
 
 		(void) CreatePeriod(rel, period);
+		CreatePeriodsOfChildren(relid, period, lockmode);
 	}
 
 	/* Create the history table, and make it part of this one */
-	histrelid = CreateHistoryTable(rel, histrel, histspace);
+	histrelid = CreateHistoryTable(rel, histrel, histspace, NULL);
 	ObjectAddressSet(histaddress, RelationRelationId, histrelid);
 	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
 	CreateHistoryIndexes(rel, histrelid);
 
 	StoreSystemVersioning(relid, histrelid, svconflict, GetSystemTime());
+	foreach_oid(partrelid, partitions)
+		SetRelationVersioning(partrelid, RELVERSIONING_CURRENT);
 	CommandCounterIncrement();
 	CreateHistoryFKIndexes(wqueue, relid);
+	CreatePartitionHistoryIndexes(wqueue, partitions, histrelid);
 
 	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
 
@@ -11225,9 +11346,13 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
  * its rows are copies of rows that met the constraints of their time.  Stored
  * generated columns become ordinary columns.  Virtual ones have to be computed
  * from the old values, so they stay as they are.
+ *
+ * If "template" is given, the history table also gets the columns that only
+ * this other history table has, because they were dropped from its table.
  */
 static Oid
-CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
+CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
+				   Relation template)
 {
 	Oid			relid = RelationGetRelid(rel);
 	TupleDesc	tupdesc = RelationGetDescr(rel);
@@ -11277,6 +11402,25 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
 		stmt->tableElts = lappend(stmt->tableElts, column);
 	}
 
+	for (int i = 0; template && i < RelationGetNumberOfAttributes(template); i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(template), i);
+		ColumnDef  *column;
+
+		if (att->attisdropped ||
+			get_attnum(relid, NameStr(att->attname)) != InvalidAttrNumber)
+			continue;
+
+		column = makeColumnDef(pstrdup(NameStr(att->attname)), att->atttypid,
+							   att->atttypmod, att->attcollation);
+		column->storage = att->attstorage;
+		if (CompressionMethodIsValid(att->attcompression))
+			column->compression =
+				pstrdup(GetCompressionMethodName(att->attcompression));
+		column->is_invisible = att->attinvisible;
+		stmt->tableElts = lappend(stmt->tableElts, column);
+	}
+
 	stmt->relation = histrel;
 	stmt->oncommit = ONCOMMIT_NOOP;
 	stmt->accessMethod = get_am_name(rel->rd_rel->relam);
@@ -11297,6 +11441,50 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
 	free_attrmap(attmap);
 
 	return address.objectId;
+}
+
+/*
+ * CheckPartitionVersioning
+ *		Complain if a table can't have system versioning, be it on its own or
+ *		as a partition.
+ */
+static void
+CheckPartitionVersioning(Relation rel)
+{
+	if (rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("system versioning is not supported for foreign tables")));
+	foreach_ptr(OnCommitItem, oc, on_commits)
+	{
+		if (oc->relid == RelationGetRelid(rel) &&
+			oc->oncommit == ONCOMMIT_DELETE_ROWS &&
+			oc->deleting_subid == InvalidSubTransactionId)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("system versioning is not supported for tables with ON COMMIT DELETE ROWS")));
+	}
+}
+
+/*
+ * CheckNoPartitionForVersioning
+ *		Complain if a command for system versioning names a partition.
+ */
+static void
+CheckNoPartitionForVersioning(Relation rel)
+{
+	if (rel->rd_rel->relispartition)
+	{
+		Oid			relid = RelationGetRelid(rel);
+		Oid			rootrelid = llast_oid(get_partition_ancestors(relid));
+
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot change system versioning of partition \"%s\"",
+						RelationGetRelationName(rel)),
+				 errhint("Change the partitioned table \"%s\" instead.",
+						 get_rel_name(rootrelid))));
+	}
 }
 
 /*
@@ -11796,6 +11984,380 @@ CreateHistoryFKIndexes(List **wqueue, Oid relid)
 }
 
 /*
+ * CreatePartitionHistoryIndexes
+ *		Create the indexes of a history table for what only the partitions
+ *		have, that is, unique indexes and foreign keys of their own.
+ */
+static void
+CreatePartitionHistoryIndexes(List **wqueue, List *partitions, Oid histrelid)
+{
+	foreach_oid(partrelid, partitions)
+	{
+		Relation	partrel = table_open(partrelid, NoLock);
+
+		foreach_oid(indexoid, RelationGetIndexList(partrel))
+		{
+			if (!get_rel_relispartition(indexoid))
+				CreateHistoryKeyIndex(partrel, histrelid, indexoid, false);
+		}
+		table_close(partrel, NoLock);
+
+		CreateHistoryFKIndexes(wqueue, partrelid);
+	}
+}
+
+/*
+ * SeparateHistoryTable
+ *		Make a history table and its indexes independent of the table with the
+ *		given OID, and of its indexes and foreign keys.
+ */
+static void
+SeparateHistoryTable(Oid relid, Relation histrel)
+{
+	deleteDependencyRecordsForSpecific(RelationRelationId,
+									   RelationGetRelid(histrel),
+									   DEPENDENCY_INTERNAL,
+									   RelationRelationId, relid);
+	foreach_oid(histindexoid, RelationGetIndexList(histrel))
+	{
+		deleteDependencyRecordsForClass(RelationRelationId, histindexoid,
+										RelationRelationId,
+										DEPENDENCY_INTERNAL);
+		deleteDependencyRecordsForClass(RelationRelationId, histindexoid,
+										ConstraintRelationId,
+										DEPENDENCY_INTERNAL);
+	}
+}
+
+/*
+ * MoveHistoryRows
+ *		Move rows from one history table to another one.
+ *
+ * "qual" is an implicitly-ANDed condition for the rows of the source table, or
+ * NIL to move all of them.  Columns are matched by name.
+ */
+static void
+MoveHistoryRows(Relation from, Relation to, List *qual)
+{
+	TupleDesc	fromdesc = RelationGetDescr(from);
+	TupleDesc	todesc = RelationGetDescr(to);
+	AttrNumber *attmap = palloc0_array(AttrNumber, todesc->natts);
+	EState	   *estate = CreateExecutorState();
+	ExprContext *econtext = GetPerTupleExprContext(estate);
+	ExprState  *qualstate = NULL;
+	ResultRelInfo *resultRelInfo = makeNode(ResultRelInfo);
+	TupleTableSlot *fromslot = table_slot_create(from, NULL);
+	TupleTableSlot *toslot = table_slot_create(to, NULL);
+	BulkInsertState bistate = GetBulkInsertState();
+	CommandId	cid = GetCurrentCommandId(true);
+	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
+	TableScanDesc scan;
+
+	for (int i = 0; i < fromdesc->natts; i++)
+	{
+		Form_pg_attribute fromatt = TupleDescAttr(fromdesc, i);
+		Form_pg_attribute toatt;
+		AttrNumber	attnum;
+
+		if (fromatt->attisdropped)
+			continue;
+		attnum = get_attnum(RelationGetRelid(to), NameStr(fromatt->attname));
+		toatt = attnum > 0 ? TupleDescAttr(todesc, attnum - 1) : NULL;
+		if (toatt == NULL ||
+			fromatt->atttypid != toatt->atttypid ||
+			fromatt->atttypmod != toatt->atttypmod ||
+			fromatt->attcollation != toatt->attcollation ||
+			fromatt->attgenerated != toatt->attgenerated)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("column \"%s\" of history table \"%s\" has no counterpart in history table \"%s\"",
+							NameStr(fromatt->attname),
+							RelationGetRelationName(from),
+							RelationGetRelationName(to))));
+		if (fromatt->attgenerated != ATTRIBUTE_GENERATED_VIRTUAL)
+			attmap[attnum - 1] = i + 1;
+	}
+
+	if (qual != NIL)
+	{
+		qual = (List *) expand_generated_columns_in_expr((Node *) qual, from, 1);
+		qualstate = ExecPrepareCheck(qual, estate);
+	}
+
+	InitResultRelInfo(resultRelInfo, to, 0, NULL, 0);
+	ExecOpenIndices(resultRelInfo, false);
+
+	scan = table_beginscan(from, snapshot, 0, NULL, SO_NONE);
+	while (table_scan_getnextslot(scan, ForwardScanDirection, fromslot))
+	{
+		MemoryContext oldcontext;
+
+		CHECK_FOR_INTERRUPTS();
+
+		/* ExecInsertIndexTuples uses the same context, for the other slot */
+		ResetExprContext(econtext);
+		econtext->ecxt_scantuple = fromslot;
+		if (qualstate && !ExecCheck(qualstate, econtext))
+			continue;
+
+		slot_getallattrs(fromslot);
+		ExecClearTuple(toslot);
+		for (int i = 0; i < todesc->natts; i++)
+		{
+			toslot->tts_isnull[i] = attmap[i] == 0 ||
+				fromslot->tts_isnull[attmap[i] - 1];
+			toslot->tts_values[i] = toslot->tts_isnull[i] ? (Datum) 0 :
+				fromslot->tts_values[attmap[i] - 1];
+		}
+		ExecStoreVirtualTuple(toslot);
+
+		oldcontext = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
+		table_tuple_insert(to, toslot, cid, 0, bistate);
+		(void) ExecInsertIndexTuples(resultRelInfo, estate, 0, toslot, NIL,
+									 NULL);
+		MemoryContextSwitchTo(oldcontext);
+
+		if (qual != NIL)
+			simple_table_tuple_delete(from, &fromslot->tts_tid, snapshot);
+	}
+	table_endscan(scan);
+	UnregisterSnapshot(snapshot);
+
+	ExecCloseIndices(resultRelInfo);
+	FreeBulkInsertState(bistate);
+	ExecDropSingleTupleTableSlot(fromslot);
+	ExecDropSingleTupleTableSlot(toslot);
+	FreeExecutorState(estate);
+
+	CommandCounterIncrement();
+}
+
+/*
+ * HasRowsSince
+ *		Does a table have rows whose system time starts at the given time or
+ *		before that?
+ */
+static bool
+HasRowsSince(Relation rel, const char *startcolname, TimestampTz since)
+{
+	AttrNumber	attnum = get_attnum(RelationGetRelid(rel), startcolname);
+	TupleTableSlot *slot = table_slot_create(rel, NULL);
+	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
+	ScanKeyData key;
+	TableScanDesc scan;
+	bool		result;
+
+	ScanKeyInit(&key, attnum, BTLessEqualStrategyNumber, F_TIMESTAMPTZ_LE,
+				TimestampTzGetDatum(since));
+	scan = table_beginscan(rel, snapshot, 1, &key, SO_NONE);
+	result = table_scan_getnextslot(scan, ForwardScanDirection, slot);
+	table_endscan(scan);
+	UnregisterSnapshot(snapshot);
+	ExecDropSingleTupleTableSlot(slot);
+
+	return result;
+}
+
+/*
+ * AttachPartitionHistory
+ *		Merge the history of a table that has become a partition into that of
+ *		the partitioned table.
+ *
+ * "partitions" has the table itself and its own partitions.  "versioning" is
+ * the entry that it had before.
+ */
+static void
+AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
+					   FormData_pg_system_versioning *versioning)
+{
+	Oid			partrelid = RelationGetRelid(partrel);
+	FormData_pg_system_versioning rootversioning;
+	FormData_pg_period period;
+	Relation	roothistrel;
+	Relation	histrel;
+	ObjectAddress histaddress;
+
+	if (versioning->svsuspended)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot attach table \"%s\" while its system versioning is suspended",
+						RelationGetRelationName(partrel)),
+				 errhint("Use %s first.",
+						 "ALTER TABLE ... SET SYSTEM VERSIONING RESUME")));
+
+	CommandCounterIncrement();
+	if (!GetSystemVersioning(partrelid, &rootversioning))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 partrelid);
+	if (!GetSystemPeriod(partrelid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 partrelid);
+
+	histrel = table_open(versioning->svhistrelid, AccessExclusiveLock);
+	CheckAlterTableIsSafe(histrel);
+	roothistrel = table_open(rootversioning.svhistrelid, RowExclusiveLock);
+
+	/*
+	 * If the partition had rows already when it got system versioning, their
+	 * history before that isn't known.
+	 */
+	if (versioning->svsince > rootversioning.svsince)
+	{
+		char	   *startcolname = get_attname(partrelid, period.perstart, false);
+		bool		incomplete;
+
+		incomplete = HasRowsSince(histrel, startcolname, versioning->svsince);
+		foreach_oid(childrelid, partitions)
+		{
+			Relation	childrel;
+
+			if (incomplete)
+				break;
+			childrel = table_open(childrelid, NoLock);
+			if (RELKIND_HAS_STORAGE(childrel->rd_rel->relkind))
+				incomplete = HasRowsSince(childrel, startcolname,
+										  versioning->svsince);
+			table_close(childrel, NoLock);
+		}
+		if (incomplete)
+			UpdateSystemVersioningSince(rootversioning.svrelid,
+										versioning->svsince);
+	}
+
+	MoveHistoryRows(histrel, roothistrel, NIL);
+
+	TransferVersioningGaps(partrelid, rootversioning.svrelid, false);
+	RemoveSystemVersioning(partrelid);
+	SeparateHistoryTable(partrelid, histrel);
+	table_close(roothistrel, NoLock);
+	table_close(histrel, NoLock);
+	CommandCounterIncrement();
+
+	ObjectAddressSet(histaddress, RelationRelationId, versioning->svhistrelid);
+	performDeletion(&histaddress, DROP_RESTRICT, 0);
+
+	CreatePartitionHistoryIndexes(wqueue, partitions, rootversioning.svhistrelid);
+}
+
+/*
+ * DetachPartitionHistory
+ *		Give a former partition a history table of its own.
+ *
+ * It gets those old rows that would belong to the partition now, according to
+ * "partqual", which was its partition constraint.  "versioning" is the entry
+ * of the partitioned table.
+ */
+static void
+DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
+					   FormData_pg_system_versioning *versioning)
+{
+	Oid			partrelid = RelationGetRelid(partrel);
+	List	   *partitions;
+	Relation	roothistrel;
+	Relation	histrel;
+	RangeVar   *histname;
+	Oid			histrelid;
+	ObjectAddress address;
+	ObjectAddress histaddress;
+
+	/*
+	 * Nobody may be in the middle of changing one of our partitions, as the
+	 * old versions would end up in the history of the partitioned table.
+	 */
+	partitions = find_all_inheritors(partrelid, AccessExclusiveLock, NULL);
+	roothistrel = table_open(versioning->svhistrelid, RowExclusiveLock);
+
+	/*
+	 * If someone else has just set up system versioning, rows that they have
+	 * written would look like our own ones, see execVersioning.c.
+	 */
+	if (roothistrel->rd_createSubid == InvalidSubTransactionId &&
+		versioning->svsince >= GetInitialSystemTime())
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to a later change in system time"),
+				 errhint("The transaction might succeed if retried.")));
+
+	/* Indexes for keys that only this partition had are of no use any more */
+	foreach_oid(histindexoid, RelationGetIndexList(roothistrel))
+	{
+		long		count = 0;
+
+		foreach_oid(childrelid, partitions)
+		{
+			Relation	childrel = table_open(childrelid, NoLock);
+
+			foreach_oid(indexoid, RelationGetIndexList(childrel))
+				count += deleteDependencyRecordsForSpecific(RelationRelationId,
+															histindexoid,
+															DEPENDENCY_INTERNAL,
+															RelationRelationId,
+															indexoid);
+			foreach_node(ForeignKeyCacheInfo, fk, RelationGetFKeyList(childrel))
+				count += deleteDependencyRecordsForSpecific(RelationRelationId,
+															histindexoid,
+															DEPENDENCY_INTERNAL,
+															ConstraintRelationId,
+															fk->conoid);
+			table_close(childrel, NoLock);
+		}
+		if (count > 0)
+		{
+			CommandCounterIncrement();
+			ObjectAddressSet(address, RelationRelationId, histindexoid);
+			performDeletion(&address, DROP_RESTRICT, 0);
+		}
+	}
+
+	histname = makeRangeVar(get_namespace_name(RelationGetNamespace(partrel)),
+							ChooseRelationName(RelationGetRelationName(partrel),
+											   NULL, "history",
+											   RelationGetNamespace(partrel),
+											   false),
+							-1);
+	histrelid = CreateHistoryTable(partrel, histname, NULL, roothistrel);
+	ObjectAddressSet(address, RelationRelationId, partrelid);
+	ObjectAddressSet(histaddress, RelationRelationId, histrelid);
+	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
+	CommandCounterIncrement();
+
+	/* The condition is for the columns of the partition */
+	if (partqual != NIL)
+	{
+		AttrMap    *attmap;
+		bool		found_whole_row;
+
+		attmap = build_attrmap_by_name(RelationGetDescr(roothistrel),
+									   RelationGetDescr(partrel), false);
+		partqual = (List *) map_variable_attnos((Node *) partqual, 1, 0, attmap,
+												InvalidOid, &found_whole_row);
+		if (found_whole_row)
+			elog(ERROR, "unexpected whole-row reference found in partition constraint");
+		free_attrmap(attmap);
+	}
+	else
+		partqual = list_make1(makeBoolConst(true, false));
+
+	histrel = table_open(histrelid, AccessExclusiveLock);
+	MoveHistoryRows(roothistrel, histrel, partqual);
+	table_close(histrel, NoLock);
+	table_close(roothistrel, NoLock);
+
+	CreateHistoryIndexes(partrel, histrelid);
+	StoreSystemVersioning(partrelid, histrelid, versioning->svconflict,
+						  versioning->svsince);
+	CommandCounterIncrement();
+	if (versioning->svsuspended)
+		SetSystemVersioningSuspended(partrelid, true);
+	TransferVersioningGaps(versioning->svrelid, partrelid, true);
+	CommandCounterIncrement();
+
+	CreateHistoryFKIndexes(wqueue, partrelid);
+	CreatePartitionHistoryIndexes(wqueue, list_delete_oid(partitions, partrelid),
+								  histrelid);
+}
+
+/*
  * HasInternalHistoryIndex
  *		Is there an index that is part of the implementation of the given
  *		foreign key?
@@ -11849,6 +12411,7 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 	ObjectAddress address;
 	ObjectAddress histaddress;
 
+	CheckNoPartitionForVersioning(rel);
 	if (!GetSystemVersioning(relid, &versioning))
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -11859,28 +12422,20 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 	CheckAlterTableIsSafe(histrel);
 
 	RemoveSystemVersioning(relid);
-	SetRelationVersioning(relid, RELVERSIONING_NONE);
-	SetRelationVersioning(versioning.svhistrelid, RELVERSIONING_NONE);
+	foreach_oid(childrelid, find_all_inheritors(relid, AccessExclusiveLock, NULL))
+	{
+		/* Our caller has checked the table itself */
+		if (childrelid != relid)
+		{
+			Relation	childrel = table_open(childrelid, NoLock);
 
-	/* The history table and its indexes no longer belong to the table */
-	deleteDependencyRecordsForSpecific(RelationRelationId,
-									   versioning.svhistrelid,
-									   DEPENDENCY_INTERNAL,
-									   RelationRelationId, relid);
-	foreach_oid(indexoid, RelationGetIndexList(rel))
-	{
-		foreach_oid(histindexoid, RelationGetIndexList(histrel))
-			deleteDependencyRecordsForSpecific(RelationRelationId, histindexoid,
-											   DEPENDENCY_INTERNAL,
-											   RelationRelationId, indexoid);
+			CheckAlterTableIsSafe(childrel);
+			table_close(childrel, NoLock);
+		}
+		SetRelationVersioning(childrelid, RELVERSIONING_NONE);
 	}
-	foreach_node(ForeignKeyCacheInfo, fk, RelationGetFKeyList(rel))
-	{
-		foreach_oid(histindexoid, RelationGetIndexList(histrel))
-			deleteDependencyRecordsForSpecific(RelationRelationId, histindexoid,
-											   DEPENDENCY_INTERNAL,
-											   ConstraintRelationId, fk->conoid);
-	}
+	SetRelationVersioning(versioning.svhistrelid, RELVERSIONING_NONE);
+	SeparateHistoryTable(relid, histrel);
 	table_close(histrel, NoLock);
 	CommandCounterIncrement();
 
@@ -11909,6 +12464,7 @@ ATExecSuspendSystemVersioning(Relation rel, bool suspend)
 	FormData_pg_system_versioning versioning;
 	ObjectAddress address;
 
+	CheckNoPartitionForVersioning(rel);
 	if (!GetSystemVersioning(relid, &versioning))
 		ereport(ERROR,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
@@ -11929,8 +12485,21 @@ ATExecSuspendSystemVersioning(Relation rel, bool suspend)
 	 * Our lock makes sure that everybody else who has changed the table is
 	 * finished, and so has a system time before now.  The system time of our
 	 * own transaction can be earlier than theirs, so it won't do as the end
-	 * of the gap.
+	 * of the gap.  Those who change a partition directly have no lock on the
+	 * partitioned table, so we need to lock all partitions, too.
 	 */
+	foreach_oid(childrelid, find_all_inheritors(relid, AccessExclusiveLock, NULL))
+	{
+		/* Our caller has checked the table itself */
+		if (childrelid != relid)
+		{
+			Relation	childrel = table_open(childrelid, NoLock);
+
+			CheckAlterTableIsSafe(childrel);
+			table_close(childrel, NoLock);
+		}
+	}
+
 	if (suspend)
 		SuspendSystemVersioning(relid, GetCurrentTimestamp());
 	else
@@ -12026,6 +12595,8 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 		case AT_DropSystemVersioning:
 		case AT_SuspendSystemVersioning:
 		case AT_ResumeSystemVersioning:
+		case AT_AttachPartition:
+		case AT_DetachPartition:
 			if (!history)
 				return;
 			break;
@@ -19598,7 +20169,8 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 							  true, lockmode);
 
 		/* If it has a history table, recurse to change its ownership */
-		if (tuple_class->relversioning == RELVERSIONING_CURRENT)
+		if (tuple_class->relversioning == RELVERSIONING_CURRENT &&
+			!tuple_class->relispartition)
 		{
 			FormData_pg_system_versioning versioning;
 
@@ -20819,7 +21391,7 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 	parent_desc = RelationGetDescr(parent_rel);
 
 	/* Periods must match, too */
-	CheckInheritedPeriod(child_rel, parent_rel);
+	CheckInheritedPeriod(child_rel, parent_rel, ispartition);
 
 	for (AttrNumber parent_attno = 1; parent_attno <= parent_desc->natts; parent_attno++)
 	{
@@ -23619,6 +24191,8 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	Oid			defaultPartOid;
 	List	   *partBoundConstraint;
 	List	   *exceptpuboids = NIL;
+	bool		versioned;
+	FormData_pg_system_versioning versioning;
 	ParseState *pstate = make_parsestate(NULL);
 
 	pstate->p_sourcetext = context->queryString;
@@ -23835,6 +24409,9 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	check_new_partition_bound(RelationGetRelationName(attachrel), rel,
 							  cmd->bound, pstate);
 
+	/* Afterwards, this would be the versioning of the partitioned table */
+	versioned = GetSystemVersioning(RelationGetRelid(attachrel), &versioning);
+
 	/* OK to create inheritance.  Rest of the checks performed there */
 	CreateInheritance(attachrel, rel, true);
 
@@ -23852,6 +24429,10 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	 * for phase 3 constraint verification.
 	 */
 	CloneForeignKeyConstraints(wqueue, rel, attachrel);
+
+	/* The history goes to the one of the partitioned table */
+	if (versioned)
+		AttachPartitionHistory(wqueue, attachrel, attachrel_children, &versioning);
 
 	/*
 	 * Generate partition constraint from the partition bound specification.
@@ -24307,6 +24888,9 @@ ATExecDetachPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	Relation	partRel;
 	ObjectAddress address;
 	Oid			defaultPartOid;
+	bool		versioned;
+	FormData_pg_system_versioning versioning;
+	List	   *partqual = NIL;
 
 	/*
 	 * We must lock the default partition, because detaching this partition
@@ -24345,6 +24929,23 @@ ATExecDetachPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 */
 	partRel = table_openrv(name, concurrent ? ShareUpdateExclusiveLock :
 						   AccessExclusiveLock);
+
+	/*
+	 * The partition will need to take its history along.  This can't be done
+	 * while others are changing it.
+	 */
+	versioned = (rel->rd_rel->relversioning == RELVERSIONING_CURRENT);
+	if (versioned && concurrent)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot detach partitions of a system-versioned table concurrently")));
+	if (versioned && partRel->rd_rel->relispartition)
+	{
+		if (!GetSystemVersioning(RelationGetRelid(rel), &versioning))
+			elog(ERROR, "cache lookup failed for system versioning of relation %u",
+				 RelationGetRelid(rel));
+		partqual = copyObject(RelationGetPartitionQual(partRel));
+	}
 
 	/*
 	 * Check inheritance conditions and either delete the pg_inherits row (in
@@ -24456,6 +25057,12 @@ ATExecDetachPartition(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Do the final part of detaching */
 	DetachPartitionFinalize(rel, partRel, concurrent, defaultPartOid);
+
+	if (versioned)
+	{
+		CommandCounterIncrement();
+		DetachPartitionHistory(wqueue, partRel, partqual, &versioning);
+	}
 
 	PopActiveSnapshot();
 

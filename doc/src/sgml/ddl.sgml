@@ -2339,6 +2339,34 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-partitioning">
+    <title>Partitioned Tables</title>
+
+    <para>
+     A partitioned table can have system versioning, too.  All of its
+     partitions have it then, and share a single history table, which isn't
+     partitioned.  So a row that moves to another partition keeps its history,
+     and a query for old versions needs to look at one table only.
+    </para>
+
+    <para>
+     A table must have system versioning itself before it can be attached as a
+     partition.  <command>ALTER TABLE ... ATTACH PARTITION</command> moves the
+     rows of its history table to the one of the partitioned table, and drops
+     the empty history table.  In the other direction, <command>ALTER TABLE ...
+     DETACH PARTITION</command> creates a history table for the partition, and
+     moves those old versions there that match the partition bounds.  Which
+     partition a version has been in at its time doesn't matter.  Both commands
+     can take a while if the history is large.
+    </para>
+
+    <para>
+     To get rid of a partition, detach it first, and drop it afterwards.
+     <command>DROP TABLE</command> of a partition is rejected, because it isn't
+     clear what should happen to its old versions.
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-limitations">
     <title>Limitations</title>
 
@@ -2352,9 +2380,24 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
 
      <listitem>
       <para>
-       Partitioned tables, partitions, tables in inheritance hierarchies, typed
+       Tables in inheritance hierarchies other than partitioning, typed
        tables, foreign tables, and temporary tables with <literal>ON COMMIT
        DELETE ROWS</literal> can't have system versioning.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       With system versioning, partitions can't be detached
+       <literal>CONCURRENTLY</literal>.
+      </para>
+     </listitem>
+
+     <listitem>
+      <para>
+       When a partition is attached, the old versions in its history table are
+       not compared with those of the partitioned table.  If both contain the
+       same key for the same time, the history has it twice.
       </para>
      </listitem>
 

@@ -2700,11 +2700,14 @@ describeOneTableDetails(const char *schemaname,
 		{
 			addQueryComment(&buf, "Get system versioning of this table");
 			appendPQExpBuffer(&buf,
-							  "SELECT svrelid = '%s', svconflict,\n"
-							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass, svsuspended\n"
+							  "SELECT svhistrelid <> '%s', svconflict,\n"
+							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass, %s\n"
 							  "FROM pg_catalog.pg_system_versioning\n"
-							  "WHERE '%s' IN (svrelid, svhistrelid);",
-							  oid, oid);
+							  "WHERE svhistrelid = '%s'\n"
+							  "  OR svrelid = COALESCE(pg_catalog.pg_partition_root('%s'), '%s');",
+							  oid,
+							  has_unversioned ? "svsuspended" : "false AS svsuspended",
+							  oid, oid, oid);
 			result = PSQLexec(buf.data);
 			if (!result)
 				goto error_return;

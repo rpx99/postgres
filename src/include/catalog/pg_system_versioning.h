@@ -75,6 +75,9 @@ extern void SetRelationVersioning(Oid relid, char versioning);
 extern void StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
 								  TimestampTz since);
 extern void UpdateSystemVersioningConflict(Oid relid, char conflict);
+extern void UpdateSystemVersioningSince(Oid relid, TimestampTz since);
+extern void TransferVersioningGaps(Oid fromrelid, Oid torelid, bool copy);
+extern void SetSystemVersioningSuspended(Oid relid, bool suspended);
 extern void SuspendSystemVersioning(Oid relid, TimestampTz start);
 extern void ResumeSystemVersioning(Oid relid, TimestampTz end);
 extern void RemoveSystemVersioning(Oid relid);

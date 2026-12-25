@@ -167,9 +167,6 @@ ERROR:  conflicting or redundant options
 CREATE TABLE sv_bad (id int) WITH SYSTEM VERSIONING (TIME CONFLICT foo);
 ERROR:  unrecognized value "foo" for TIME CONFLICT
 DETAIL:  Valid values are ERROR and ADJUST.
-CREATE TABLE sv_bad (id int) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
-ERROR:  ALTER action SET SYSTEM VERSIONING cannot be performed on relation "sv_bad"
-DETAIL:  This operation is not supported for partitioned tables.
 CREATE TABLE sv_bad () INHERITS (sv_short) WITH SYSTEM VERSIONING;
 ERROR:  inheritance is not supported for tables with a system-time period
 DETAIL:  Table "sv_short" has PERIOD FOR SYSTEM_TIME.
