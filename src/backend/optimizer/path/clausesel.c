@@ -14,11 +14,16 @@
  */
 #include "postgres.h"
 
+#include "catalog/pg_class.h"
+#include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
+#include "catalog/pg_type.h"
 #include "nodes/nodeFuncs.h"
 #include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "optimizer/pathnode.h"
 #include "optimizer/plancat.h"
+#include "parser/parsetree.h"
 #include "statistics/statistics.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
@@ -38,6 +43,7 @@ typedef struct RangeQueryClause
 	Selectivity hibound;		/* Selectivity of a var < something clause */
 } RangeQueryClause;
 
+static void matchHistoryClauses(PlannerInfo *root, RangeQueryClause *rqlist);
 static void addRangeClause(RangeQueryClause **rqlist, Node *clause,
 						   bool varonleft, bool isLTsel, Selectivity s2);
 static RelOptInfo *find_single_rel_for_clauses(PlannerInfo *root,
@@ -266,6 +272,8 @@ clauselist_selectivity_ext(PlannerInfo *root,
 	/*
 	 * Now scan the rangequery pair list.
 	 */
+	if (rqlist != NULL && rqlist->next != NULL)
+		matchHistoryClauses(root, rqlist);
 	while (rqlist != NULL)
 	{
 		RangeQueryClause *rqnext;
@@ -339,6 +347,74 @@ clauselist_selectivity_ext(PlannerInfo *root,
 	}
 
 	return s1;
+}
+
+/*
+ * matchHistoryClauses -
+ *	  Pair up "start <= x" and "end > y" for a history table.
+ *
+ * These are the quals of FOR SYSTEM_TIME AS OF and the like.  The start and
+ * end of a version are closely related: usually, most versions with a start
+ * before some time also ended before it.  So the product of the two
+ * selectivities would be far too high.  But since the end is always after the
+ * start, the versions whose end isn't after y are among those whose start is
+ * before x, as long as y <= x.  Therefore the formula for a pair of range
+ * clauses about a single variable is exact here, too.
+ *
+ * This looks up what kind of table it is only if there is a candidate for a
+ * pair, so that it doesn't cost anything for other queries.
+ */
+static void
+matchHistoryClauses(PlannerInfo *root, RangeQueryClause *rqlist)
+{
+	for (RangeQueryClause *hi = rqlist; hi != NULL; hi = hi->next)
+	{
+		if (!hi->have_hibound || hi->have_lobound || !IsA(hi->var, Var) ||
+			exprType(hi->var) != TIMESTAMPTZOID)
+			continue;
+
+		for (RangeQueryClause *lo = rqlist; lo != NULL; lo = lo->next)
+		{
+			Var		   *hivar = (Var *) hi->var;
+			Var		   *lovar;
+			RangeTblEntry *rte;
+			Oid			relid;
+			FormData_pg_period period;
+
+			if (!lo->have_lobound || lo->have_hibound || !IsA(lo->var, Var) ||
+				exprType(lo->var) != TIMESTAMPTZOID)
+				continue;
+			lovar = (Var *) lo->var;
+			if (lovar->varno != hivar->varno || lovar->varlevelsup != 0 ||
+				hivar->varlevelsup != 0 || IS_SPECIAL_VARNO(hivar->varno))
+				continue;
+
+			rte = planner_rt_fetch(hivar->varno, root);
+			if (rte->rtekind != RTE_RELATION ||
+				get_rel_versioning(rte->relid) != RELVERSIONING_HISTORY)
+				return;
+
+			/* The history has the same names of columns as the table */
+			relid = GetSystemVersionedTable(rte->relid);
+			if (!OidIsValid(relid) || !GetSystemPeriod(relid, &period) ||
+				hivar->varattno != get_attnum(rte->relid,
+											  get_attname(relid,
+														  period.perstart,
+														  false)) ||
+				lovar->varattno != get_attnum(rte->relid,
+											  get_attname(relid,
+														  period.perend,
+														  false)))
+				continue;
+
+			/* An entry without any bound is ignored */
+			hi->have_lobound = true;
+			hi->lobound = lo->lobound;
+			lo->have_lobound = false;
+			lo->hibound = 1.0;
+			return;
+		}
+	}
 }
 
 /*

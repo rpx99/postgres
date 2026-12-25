@@ -155,6 +155,40 @@ RESET enable_bitmapscan;
 RESET enable_hashjoin;
 RESET enable_mergejoin;
 
+-- estimates
+CREATE FUNCTION ps_estimate(query text) RETURNS TABLE (tab text, rows numeric) LANGUAGE plpgsql AS $$
+DECLARE
+  j json;
+BEGIN
+  EXECUTE 'EXPLAIN (FORMAT JSON) ' || query INTO j;
+  RETURN QUERY
+    WITH RECURSIVE p AS (
+      SELECT j->0->'Plan' AS plan
+      UNION ALL
+      SELECT json_array_elements(plan->'Plans') FROM p)
+    SELECT plan->>'Relation Name', (plan->>'Plan Rows')::numeric FROM p
+      WHERE plan->>'Relation Name' IS NOT NULL ORDER BY 1;
+END$$;
+CREATE TABLE ps_est (id int PRIMARY KEY, n int,
+  sys_start timestamptz GENERATED ALWAYS AS ROW START,
+  sys_end timestamptz GENERATED ALWAYS AS ROW END,
+  PERIOD FOR SYSTEM_TIME (sys_start, sys_end)) WITH SYSTEM VERSIONING (HISTORY TABLE ps_est_history);
+ALTER TABLE ps_est SET (autovacuum_enabled = off);
+INSERT INTO ps_est SELECT i, 0 FROM generate_series(1, 100) i;
+DO $$BEGIN
+  FOR i IN 1..50 LOOP
+    UPDATE ps_est SET n = i;
+    COMMIT;
+  END LOOP;
+END$$;
+ANALYZE ps_est, ps_est_history;
+SELECT sys_start AS mid FROM ps_est_history WHERE n = 25 LIMIT 1 \gset
+SELECT tab, rows BETWEEN 50 AND 250 AS ok
+  FROM ps_estimate(format('SELECT * FROM ps_est FOR SYSTEM_TIME AS OF %L', :'mid')) WHERE tab = 'ps_est_history';
+SELECT tab, rows BETWEEN 50 AND 250 AS ok
+  FROM ps_estimate(format('SELECT * FROM ps_est FOR SYSTEM_TIME AS OF timestamptz %L + interval %L', :'mid', '0')) WHERE tab = 'ps_est_history';
+DROP TABLE ps_est;
+
 --
 -- Changes of the table
 --
@@ -313,7 +347,7 @@ DROP VIEW ps_def;
 -- pg_dump can't handle system versioning yet, but it should see the rest
 DROP TABLE ps_t, ps_b, ps_v2 CASCADE;
 DROP VIEW ps_none, ps_range;
-DROP FUNCTION ps_time;
+DROP FUNCTION ps_time, ps_estimate;
 CREATE VIEW ps_dump AS
   SELECT v.*, w.x AS wx FROM ps_v FOR valid_time AS OF current_date AS v
     LEFT JOIN ps_v FOR PORTION OF valid_time FROM '2020-01-01' TO NULL AS w ON v.id = w.id;

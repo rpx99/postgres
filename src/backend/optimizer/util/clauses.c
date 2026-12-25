@@ -71,6 +71,7 @@ typedef struct
 	List	   *active_fns;
 	Node	   *case_val;
 	bool		estimate;
+	PlannerInfo *estimate_root; /* where to look for period bounds, or NULL */
 } eval_const_expressions_context;
 
 typedef struct
@@ -138,6 +139,8 @@ static bool grouping_check_operands(Oid opno, Oid inputcollid,
 									List *args, grouping_walker_ctx *ctx);
 static bool grouping_check_operand(Node *arg, Oid opno, Oid inputcollid,
 								   grouping_walker_ctx *ctx);
+static Node *estimate_period_bound(Param *param,
+								   eval_const_expressions_context *context);
 static Node *eval_const_expressions_mutator(Node *node,
 											eval_const_expressions_context *context);
 static bool contain_non_const_walker(Node *node, void *context);
@@ -2808,6 +2811,7 @@ eval_const_expressions(PlannerInfo *root, Node *node)
 	context.active_fns = NIL;	/* nothing being recursively simplified */
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = false;	/* safe transformations only */
+	context.estimate_root = NULL;
 	return eval_const_expressions_mutator(node, &context);
 }
 
@@ -2950,7 +2954,91 @@ estimate_expression_value(PlannerInfo *root, Node *node)
 	context.active_fns = NIL;	/* nothing being recursively simplified */
 	context.case_val = NULL;	/* no CASE being examined */
 	context.estimate = true;	/* unsafe transformations OK */
+	context.estimate_root = root;
 	return eval_const_expressions_mutator(node, &context);
+}
+
+/*
+ * contain_user_function_checker
+ */
+static bool
+contain_user_function_checker(Oid func_id, void *context)
+{
+	return func_id >= FirstNormalObjectId;
+}
+
+static bool
+contain_user_function_walker(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (check_functions_in_node(node, contain_user_function_checker, context))
+		return true;
+	return expression_tree_walker(node, contain_user_function_walker, context);
+}
+
+/*
+ * estimate_period_bound
+ *		Estimate the value of a Param that is the time of a period clause.
+ *
+ * The rewriter puts these times into sub-SELECTs in order to have them
+ * evaluated only once, see make_period_bound() in rewritePeriod.c.  That must
+ * not make the estimates worse than without the sub-SELECT.  Returns NULL if
+ * it isn't such a Param, or if there is no value.
+ */
+static Node *
+estimate_period_bound(Param *param, eval_const_expressions_context *context)
+{
+	for (PlannerInfo *root = context->estimate_root; root != NULL;
+		 root = root->parent_root)
+	{
+		ListCell   *lc1,
+				   *lc2;
+
+		forboth(lc1, root->period_bound_params, lc2, root->period_bound_exprs)
+		{
+			FuncExpr   *expr = lfirst_node(FuncExpr, lc2);
+			Node	   *result;
+
+			if (lfirst_node(Param, lc1)->paramid != param->paramid)
+				continue;
+
+			/* EXPLAIN shouldn't call a user's functions here */
+			if (contain_user_function_walker((Node *) expr, NULL))
+				return NULL;
+
+			/*
+			 * Don't call the functions that check the time either.  Two of
+			 * them return their first argument.  The third one makes a range,
+			 * and complains about null values.
+			 */
+			if (expr->funcid != F_PG_PERIOD_RANGE)
+				result = eval_const_expressions_mutator(linitial(expr->args),
+														context);
+			else
+			{
+				List	   *args;
+
+				args = castNode(List,
+								eval_const_expressions_mutator((Node *) expr->args,
+															   context));
+				for (int i = 1; i <= 2; i++)
+				{
+					Node	   *arg = list_nth(args, i);
+
+					if (!IsA(arg, Const) || ((Const *) arg)->constisnull)
+						return NULL;
+				}
+				expr = copyObject(expr);
+				expr->args = args;
+				result = eval_const_expressions_mutator((Node *) expr, context);
+			}
+
+			return IsA(result, Const) ? result : NULL;
+		}
+	}
+
+	return NULL;
 }
 
 /*
@@ -3062,6 +3150,16 @@ eval_const_expressions_mutator(Node *node,
 							return (Node *) con;
 						}
 					}
+				}
+
+				/* Perhaps it's the time of a period clause */
+				if (param->paramkind == PARAM_EXEC &&
+					context->estimate_root != NULL)
+				{
+					Node	   *value = estimate_period_bound(param, context);
+
+					if (value != NULL)
+						return value;
 				}
 
 				/*
