@@ -37,7 +37,7 @@ CATALOG(pg_period,8431,PeriodRelationId)
 	/* table containing the period */
 	Oid			perrelid BKI_LOOKUP(pg_class);
 
-	/* name of the period, also the name of its hidden range column */
+	/* name of the period, also the name of its hidden range column, if any */
 	NameData	pername;
 
 	/* kind of period, see PERIOD_xxx constants below */
@@ -45,13 +45,17 @@ CATALOG(pg_period,8431,PeriodRelationId)
 
 	int16		perstart;		/* attnum of the start column */
 	int16		perend;			/* attnum of the end column */
-	int16		perrange;		/* attnum of the hidden range column */
+	int16		perrange;		/* attnum of the hidden range column, or 0 for
+								 * system time */
 
-	/* range type of the hidden range column */
+	/* range type that corresponds to the period */
 	Oid			perrngtype BKI_LOOKUP(pg_type);
 
-	/* CHECK constraint that keeps the start before the end */
-	Oid			percheck BKI_LOOKUP(pg_constraint);
+	/*
+	 * CHECK constraint that keeps the start before the end, or 0 for system
+	 * time
+	 */
+	Oid			percheck BKI_LOOKUP_OPT(pg_constraint);
 } FormData_pg_period;
 
 END_CATALOG_STRUCT
@@ -71,26 +75,31 @@ MAKE_SYSCACHE(PERIODRELNAME, pg_period_perrelid_pername_index, 8);
 
 DECLARE_FOREIGN_KEY((perrelid, perstart), pg_attribute, (attrelid, attnum));
 DECLARE_FOREIGN_KEY((perrelid, perend), pg_attribute, (attrelid, attnum));
-DECLARE_FOREIGN_KEY((perrelid, perrange), pg_attribute, (attrelid, attnum));
+DECLARE_FOREIGN_KEY_OPT((perrelid, perrange), pg_attribute, (attrelid, attnum));
 
 #ifdef EXPOSE_TO_CLIENT_CODE
 
 #define		  PERIOD_APPLICATION	'a' /* application time (valid time) */
+#define		  PERIOD_SYSTEM			's' /* system time */
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 
 
-extern Oid	StorePeriod(Relation rel, const char *pername,
+/* the name of the system-time period of every table that has one */
+#define SYSTEM_PERIOD_NAME	"system_time"
+
+extern Oid	StorePeriod(Relation rel, const char *pername, char pertype,
 						AttrNumber startattnum, AttrNumber endattnum,
 						AttrNumber rangeattnum, Oid rngtypid, Oid checkoid);
 extern void RemovePeriodById(Oid periodId);
 extern void RenamePeriod(Oid relid, const char *oldname, const char *newname);
 
 extern bool GetApplicationPeriod(Oid relid, FormData_pg_period *period);
+extern bool GetSystemPeriod(Oid relid, FormData_pg_period *period);
 extern bool GetPeriodUsingColumn(Oid relid, AttrNumber attnum,
 								 FormData_pg_period *period);
 extern Oid	GetPeriodRangeType(Oid boundtype);
 extern char *MakePeriodCheckName(const char *pername);
-extern ObjectAddress GetPeriodColumnAddress(Oid periodId);
+extern Oid	GetPeriodRelation(Oid periodId);
 
 #endif							/* PG_PERIOD_H */

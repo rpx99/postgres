@@ -165,6 +165,12 @@ get_altertable_subcmdinfo(PG_FUNCTION_ARGS)
 			case AT_DropPeriod:
 				strtype = "DROP PERIOD";
 				break;
+			case AT_SetSystemVersioning:
+				strtype = "SET SYSTEM VERSIONING";
+				break;
+			case AT_DropSystemVersioning:
+				strtype = "DROP SYSTEM VERSIONING";
+				break;
 			case AT_AddIndex:
 				strtype = "ADD INDEX";
 				break;

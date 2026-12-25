@@ -35,6 +35,8 @@ extern List *transformCreateSchemaStmtElements(ParseState *pstate,
 											   const char *schemaName);
 extern PartitionBoundSpec *transformPartitionBound(ParseState *pstate, Relation parent,
 												   PartitionBoundSpec *spec);
+extern PeriodDef *makeSystemPeriodColumns(ColumnDef **startcol,
+										  ColumnDef **endcol);
 extern ColumnDef *makePeriodRangeColumn(ParseState *pstate, PeriodDef *period,
 										const Oid *typids, const int32 *typmods);
 extern Constraint *makePeriodCheckConstraint(PeriodDef *period);

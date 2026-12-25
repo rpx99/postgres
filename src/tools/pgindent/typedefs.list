@@ -944,6 +944,7 @@ FormData_pg_statistic_ext
 FormData_pg_statistic_ext_data
 FormData_pg_subscription
 FormData_pg_subscription_rel
+FormData_pg_system_versioning
 FormData_pg_tablespace
 FormData_pg_transform
 FormData_pg_trigger
@@ -1005,6 +1006,7 @@ Form_pg_statistic_ext
 Form_pg_statistic_ext_data
 Form_pg_subscription
 Form_pg_subscription_rel
+Form_pg_system_versioning
 Form_pg_tablespace
 Form_pg_transform
 Form_pg_trigger
@@ -3063,6 +3065,7 @@ SysloggerStartupData
 SystemRowsSamplerData
 SystemSamplerData
 SystemTimeSamplerData
+SystemVersioningDef
 TAPtype
 TAR_MEMBER
 TBMIterateResult
@@ -3134,6 +3137,7 @@ TableFuncScanState
 TableFuncType
 TableInfo
 TableLikeClause
+TableOptions
 TableSampleClause
 TableScanDesc
 TableScanDescData

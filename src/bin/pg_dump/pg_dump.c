@@ -357,6 +357,8 @@ static void buildMatViewRefreshDependencies(Archive *fout);
 static void getTableDataFKConstraints(void);
 static bool serverHasColumn(Archive *fout, const char *catalog,
 							const char *column);
+static void checkSystemVersioning(Archive *fout, TableInfo *tblinfo,
+								  int numTables);
 static void getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 					   const char *tbloids);
 static void appendPeriodDefinition(PQExpBuffer buf, const TableInfo *tbinfo);
@@ -7782,6 +7784,8 @@ getTables(Archive *fout, int *numTables)
 
 	PQclear(res);
 
+	checkSystemVersioning(fout, tblinfo, ntups);
+
 	destroyPQExpBuffer(query);
 
 	return tblinfo;
@@ -9421,6 +9425,51 @@ getTransforms(Archive *fout)
 	PQclear(res);
 
 	destroyPQExpBuffer(query);
+}
+
+/*
+ * checkSystemVersioning
+ *	  fail if a table to be dumped has system versioning
+ *
+ * There is no way yet to restore the times of the rows, and the history.  It
+ * would be dangerous to leave them out silently.
+ */
+static void
+checkSystemVersioning(Archive *fout, TableInfo *tblinfo, int numTables)
+{
+	PGresult   *res;
+
+	if (!serverHasColumn(fout, "pg_class", "relversioning"))
+		return;
+
+	res = ExecuteSqlQuery(fout,
+						  "SELECT oid FROM pg_catalog.pg_class "
+						  "WHERE relversioning <> 'n'\n"
+						  "UNION SELECT perrelid FROM pg_catalog.pg_period "
+						  "WHERE pertype = 's'\n"
+						  "ORDER BY 1",
+						  PGRES_TUPLES_OK);
+
+	for (int i = 0; i < PQntuples(res); i++)
+	{
+		Oid			relid = atooid(PQgetvalue(res, i, 0));
+
+		for (int j = 0; j < numTables; j++)
+		{
+			if (tblinfo[j].dobj.catId.oid != relid || !tblinfo[j].dobj.dump)
+				continue;
+
+			pg_log_error("dumping tables with system versioning is not supported yet");
+			pg_log_error_detail("Table \"%s.%s\" has system versioning, a system-time period, or is a history table.",
+								tblinfo[j].dobj.namespace->dobj.name,
+								tblinfo[j].dobj.name);
+			pg_log_error_hint("Use the option %s to leave out such tables, and save their contents by other means.",
+							  "--exclude-table");
+			exit_nicely(1);
+		}
+	}
+
+	PQclear(res);
 }
 
 /*

@@ -1335,12 +1335,13 @@ EventTriggerSQLDropAddObject(const ObjectAddress *object, bool original, bool no
 	else if (object->classId == PeriodRelationId)
 	{
 		/* Similarly, a period is temp if its table is temp */
-		ObjectAddress colobject;
+		ObjectAddress relobject;
 
-		colobject = GetPeriodColumnAddress(object->objectId);
-		if (OidIsValid(colobject.objectId))
+		ObjectAddressSet(relobject, RelationRelationId,
+						 GetPeriodRelation(object->objectId));
+		if (OidIsValid(relobject.objectId))
 		{
-			if (!obtain_object_name_namespace(&colobject, obj))
+			if (!obtain_object_name_namespace(&relobject, obj))
 			{
 				pfree(obj);
 				MemoryContextSwitchTo(oldcxt);

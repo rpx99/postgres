@@ -142,7 +142,7 @@ ERROR:  cannot define more than one application-time period for table "per_bad"
 LINE 1: ...BLE per_bad (a date, b date, PERIOD FOR p (a, b), PERIOD FOR...
                                                              ^
 CREATE TABLE per_bad (a date, b date, PERIOD FOR system_time (a, b));
-ERROR:  PERIOD FOR SYSTEM_TIME is not supported
+ERROR:  start column "a" of the system-time period must be GENERATED ALWAYS AS ROW START
 LINE 1: CREATE TABLE per_bad (a date, b date, PERIOD FOR system_time...
                                               ^
 CREATE TABLE per_bad (a date, b date, PERIOD FOR ctid (a, b));
@@ -180,9 +180,15 @@ drop cascades to table per_s.per_path
 CREATE TABLE per (id int, a date, b date);
 INSERT INTO per VALUES (1, '2020-01-01', '2021-01-01'), (2, NULL, '2021-01-01');
 ALTER TABLE per ADD PERIOD FOR p (a, b);  -- fail, null
+NOTICE:  table "per" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ERROR:  column "a" of relation "per" contains null values
 UPDATE per SET a = '2022-01-01' WHERE id = 2;
 ALTER TABLE per ADD PERIOD FOR p (a, b);  -- fail, not in order
+NOTICE:  table "per" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ERROR:  check constraint "p_check" of relation "per" is violated by some row
 DELETE FROM per WHERE id = 2;
 ALTER TABLE per ADD PERIOD FOR p (a, nope);  -- fail
@@ -190,8 +196,14 @@ ERROR:  column "nope" of relation "per" does not exist
 ALTER TABLE per ADD PERIOD FOR p (a, ctid);  -- fail
 ERROR:  cannot use system column "ctid" in period "p"
 ALTER TABLE per ADD PERIOD FOR id (a, b);  -- fail
+NOTICE:  table "per" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ERROR:  column "id" of relation "per" already exists
 ALTER TABLE per ADD PERIOD FOR p (a, b);
+NOTICE:  table "per" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 SELECT *, p FROM per;
  id |     a      |     b      |            p            
 ----+------------+------------+-------------------------
@@ -294,6 +306,9 @@ SELECT * FROM per;
 -- several things in one command
 ALTER TABLE per ADD PERIOD FOR p (von, x), ADD COLUMN x date DEFAULT 'infinity',
   ADD CONSTRAINT per_ex EXCLUDE USING gist (p WITH &&);
+NOTICE:  table "per" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 SELECT *, p FROM per;
  id |    von     |     b      |    x     |           p           
 ----+------------+------------+----------+-----------------------
@@ -494,6 +509,9 @@ SELECT conrelid::regclass, conname, coninhcount, conislocal FROM pg_constraint
 (10 rows)
 
 ALTER TABLE per_p ADD PERIOD FOR q (a, b);
+NOTICE:  table "per_p" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 NOTICE:  merging definition of column "q" for child "per_c3"
 NOTICE:  merging definition of column "q" for child "per_c2"
 NOTICE:  merging constraint "q_check" with inherited definition
@@ -536,6 +554,9 @@ DROP TABLE per_c3;
 CREATE TABLE per_p (a date, b date);
 CREATE TABLE per_c (p daterange) INHERITS (per_p);
 ALTER TABLE per_p ADD PERIOD FOR p (a, b);  -- fail
+NOTICE:  table "per_p" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ERROR:  "p" is a period in one table and a column in the other
 DETAIL:  The other table is child table "per_c".
 CREATE TABLE per_c2 (PERIOD FOR p2 (a, b)) INHERITS (per_p);
@@ -555,8 +576,14 @@ DROP TABLE per_p, per_c, per_c2, per_c3;
 CREATE TABLE per_nv (id int, a date, b date);
 INSERT INTO per_nv VALUES (1, '2020-01-01', '2021-01-01'), (2, '2021-01-01', '2020-01-01'), (3, NULL, '2020-01-01');
 ALTER TABLE per_nv ADD PERIOD FOR p (a, b);
+NOTICE:  table "per_nv" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ERROR:  check constraint "p_check" of relation "per_nv" is violated by some row
 ALTER TABLE per_nv ADD PERIOD FOR p (a, b) NOT VALID;
+NOTICE:  table "per_nv" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 \d+ per_nv
                                   Table "public.per_nv"
  Column |  Type   | Collation | Nullable | Default | Storage | Stats target | Description 
@@ -642,6 +669,9 @@ CREATE TABLE per_nv (id int, a date NOT NULL, b date);
 CREATE TABLE per_nv_child () INHERITS (per_nv);
 INSERT INTO per_nv_child VALUES (1, '2021-01-01', '2020-01-01');
 ALTER TABLE per_nv ADD PERIOD FOR p (a, b) NOT VALID;
+NOTICE:  table "per_nv" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 \d+ per_nv
                                   Table "public.per_nv"
  Column |  Type   | Collation | Nullable | Default | Storage | Stats target | Description 
@@ -691,6 +721,9 @@ CREATE TABLE per_part3 (id int4range, a date, b date);
 ALTER TABLE per_part ATTACH PARTITION per_part3 FOR VALUES IN ('[3,4)');  -- fail
 ERROR:  child table is missing period "p" (a, b)
 ALTER TABLE per_part3 ADD PERIOD FOR p (b, a);
+NOTICE:  table "per_part3" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ALTER TABLE per_part ATTACH PARTITION per_part3 FOR VALUES IN ('[3,4)');  -- fail
 ERROR:  child table is missing period "p" (a, b)
 DROP TABLE per_part3;
@@ -734,6 +767,9 @@ SELECT * FROM period_cat ORDER BY tab::text;
 ALTER TABLE per_part1 ADD PERIOD FOR p (a, b);  -- fail
 ERROR:  cannot add period to a partition
 ALTER TABLE per_part ADD PERIOD FOR p (a, b);
+NOTICE:  table "per_part" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 SELECT * FROM period_cat ORDER BY tab::text;
     tab    | pername | pertype | startcol | endcol |  rngtype  | conname | coninhcount | conislocal | attinvisible | attinhcount | attislocal 
 -----------+---------+---------+----------+--------+-----------+---------+-------------+------------+--------------+-------------+------------
@@ -934,9 +970,15 @@ CREATE TABLE per_keep_nv_child (c int) INHERITS (per_keep_nv);
 INSERT INTO per_keep_nv VALUES (1, '2021-01-01', '2020-01-01'), (2, NULL, '2020-01-01');
 INSERT INTO per_keep_nv_child VALUES (3, '2021-01-01', '2020-01-01', 1);
 ALTER TABLE per_keep_nv ADD PERIOD FOR p (a, b) NOT VALID;
+NOTICE:  table "per_keep_nv" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 CREATE INDEX ON per_keep_nv USING gist (p);
 CREATE TABLE per_keep_nv2 (id int, a date, b date);
 INSERT INTO per_keep_nv2 VALUES (1, NULL, '2020-01-01');
 ALTER TABLE per_keep_nv2 ADD PERIOD FOR p (a, b) NOT VALID;
+NOTICE:  table "per_keep_nv2" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
 ALTER TABLE per_keep_nv2 RENAME CONSTRAINT per_keep_nv2_a_not_null TO zzz;
 ALTER TABLE per_keep_nv2 VALIDATE CONSTRAINT p_check;

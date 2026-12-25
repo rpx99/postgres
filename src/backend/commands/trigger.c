@@ -320,6 +320,14 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 				 errmsg("permission denied: \"%s\" is a system catalog",
 						RelationGetRelationName(rel))));
 
+	/* No trigger would ever be fired for the rows of a history table. */
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("relation \"%s\" cannot have triggers",
+						RelationGetRelationName(rel)),
+				 errdetail("This operation is not supported for history tables.")));
+
 	if (stmt->isconstraint)
 	{
 		/*

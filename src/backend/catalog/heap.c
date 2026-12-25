@@ -53,6 +53,7 @@
 #include "catalog/pg_partitioned_table.h"
 #include "catalog/pg_statistic.h"
 #include "catalog/pg_subscription_rel.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "catalog/storage.h"
@@ -1262,6 +1263,7 @@ InsertPgClassTuple(Relation pg_class_desc,
 	values[Anum_pg_class_relispopulated - 1] = BoolGetDatum(rd_rel->relispopulated);
 	values[Anum_pg_class_relreplident - 1] = CharGetDatum(rd_rel->relreplident);
 	values[Anum_pg_class_relispartition - 1] = BoolGetDatum(rd_rel->relispartition);
+	values[Anum_pg_class_relversioning - 1] = CharGetDatum(rd_rel->relversioning);
 	values[Anum_pg_class_relrewrite - 1] = ObjectIdGetDatum(rd_rel->relrewrite);
 	values[Anum_pg_class_relfrozenxid - 1] = TransactionIdGetDatum(rd_rel->relfrozenxid);
 	values[Anum_pg_class_relminmxid - 1] = MultiXactIdGetDatum(rd_rel->relminmxid);
@@ -1334,6 +1336,9 @@ AddNewRelationTuple(Relation pg_class_desc,
 
 	/* relispartition is always set by updating this tuple later */
 	new_rel_reltup->relispartition = false;
+
+	/* likewise relversioning */
+	new_rel_reltup->relversioning = RELVERSIONING_NONE;
 
 	/* fill rd_att's type ID with something sane even if reltype is zero */
 	new_rel_desc->rd_att->tdtypeid = new_type_oid ? new_type_oid : RECORDOID;
@@ -2217,6 +2222,12 @@ heap_drop_with_catalog(Oid relid)
 		ReleaseSysCache(fttuple);
 		table_close(ftrel, RowExclusiveLock);
 	}
+
+	/*
+	 * If a system-versioned table, delete the pg_system_versioning tuple.
+	 */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+		RemoveSystemVersioning(relid);
 
 	/*
 	 * If a partitioned table, delete the pg_partitioned_table tuple.

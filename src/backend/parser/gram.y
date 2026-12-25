@@ -136,6 +136,13 @@ typedef struct KeyActions
 	KeyAction *deleteAction;
 } KeyActions;
 
+/* Private struct for the result of OptTableOptions production */
+typedef struct TableOptions
+{
+	List	   *options;
+	SystemVersioningDef *versioning;
+} TableOptions;
+
 /* ConstraintAttributeSpec yields an integer bitmask of these flags: */
 #define CAS_NOT_DEFERRABLE			0x01
 #define CAS_DEFERRABLE				0x02
@@ -271,6 +278,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	MergeMatchKind mergematch;
 	MergeWhenClause *mergewhen;
 	struct KeyActions *keyactions;
+	struct TableOptions *tableoptions;
 	struct KeyAction *keyaction;
 	ReturningClause *retclause;
 	ReturningOptionKind retoptionkind;
@@ -529,6 +537,10 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 %type <node>	TableElement TypedTableElement ConstraintElem DomainConstraintElem TableFuncElement
 %type <node>	columnDef columnOptions periodDef optionalPeriodName
+				SystemVersioning
+%type <list>	opt_system_versioning_options system_versioning_options
+%type <defelt>	system_versioning_option
+%type <boolean> opt_history_behavior
 %type <defelt>	def_elem reloption_elem old_aggr_elem operator_def_elem
 %type <node>	def_arg columnElem where_clause where_or_current_clause
 				a_expr b_expr c_expr AexprConst indirection_el opt_slice_bound
@@ -611,6 +623,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <ival>	key_match
 %type <keyaction> key_delete key_update key_action
 %type <keyactions> key_actions
+%type <tableoptions> OptTableOptions
 %type <ival>	ConstraintAttributeSpec ConstraintAttributeElem
 %type <str>		ExistingIndex
 
@@ -649,7 +662,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <str>		opt_existing_window_name
 %type <boolean> opt_if_not_exists
 %type <boolean> opt_unique_null_treatment
-%type <ival>	generated_when override_kind opt_virtual_or_stored
+%type <ival>	generated_when override_kind opt_virtual_or_stored row_start_or_end
 %type <partspec>	PartitionSpec OptPartitionSpec
 %type <partelem>	part_elem
 %type <list>		part_params
@@ -740,7 +753,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	GAPS GENERATED GLOBAL GRANT GRANTED GREATEST GROUP_P GROUPING GROUPS
 
-	HANDLER HAVING HEADER_P HOLD HOUR_P
+	HANDLER HAVING HEADER_P HISTORY HOLD HOUR_P
 
 	IDENTITY_P IF_P IGNORE_P ILIKE IMMEDIATE IMMUTABLE IMPLICIT_P IMPORT_P IN_P INCLUDE
 	INCLUDING INCREMENT INDENT INDEX INDEXES INHERIT INHERITS INITIALLY INLINE_P
@@ -796,7 +809,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	UNLISTEN UNLOGGED UNTIL UPDATE USER USING
 
 	VACUUM VALID VALIDATE VALIDATOR VALUE_P VALUES VARCHAR VARIADIC VARYING
-	VERBOSE VERSION_P VIEW VIEWS VIRTUAL VISIBLE VOLATILE
+	VERBOSE VERSION_P VERSIONING VIEW VIEWS VIRTUAL VISIBLE VOLATILE
 
 	WAIT WHEN WHERE WHITESPACE_P WINDOW WITH WITHIN WITHOUT WORK WRAPPER WRITE
 
@@ -2744,6 +2757,28 @@ alter_table_cmd:
 					n->behavior = $6;
 					$$ = (Node *) n;
 				}
+			/* ALTER TABLE <name> SET SYSTEM VERSIONING [ ( <options> ) ] */
+			| SET SystemVersioning
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_SetSystemVersioning;
+					n->def = $2;
+					$$ = (Node *) n;
+				}
+			/*
+			 * ALTER TABLE <name> DROP SYSTEM VERSIONING [KEEP HISTORY|DROP HISTORY]
+			 *
+			 * As above, opt_column is accepted only because of the grammar.
+			 */
+			| DROP opt_column SYSTEM_P VERSIONING opt_history_behavior
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					n->subtype = AT_DropSystemVersioning;
+					n->def = (Node *) makeBoolean($5);
+					$$ = (Node *) n;
+				}
 			/*
 			 * ALTER TABLE <name> ALTER [COLUMN] <colname> [SET DATA] TYPE <typename>
 			 *		[ USING <expression> ]
@@ -3135,6 +3170,13 @@ alter_table_cmd:
 					n->def = (Node *) $1;
 					$$ = (Node *) n;
 				}
+		;
+
+/* true if the history is to be dropped */
+opt_history_behavior:
+			KEEP HISTORY							{ $$ = false; }
+			| DROP HISTORY							{ $$ = true; }
+			| /*EMPTY*/								{ $$ = false; }
 		;
 
 alter_column_default:
@@ -3749,7 +3791,7 @@ copy_generic_opt_arg_list_item:
  *****************************************************************************/
 
 CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
-			OptInherit OptPartitionSpec table_access_method_clause OptWith
+			OptInherit OptPartitionSpec table_access_method_clause OptTableOptions
 			OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
@@ -3762,7 +3804,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename = NULL;
 					n->constraints = NIL;
 					n->accessMethod = $10;
-					n->options = $11;
+					n->options = $11->options;
+					n->versioning = $11->versioning;
 					n->oncommit = $12;
 					n->tablespacename = $13;
 					n->if_not_exists = false;
@@ -3770,7 +3813,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name '('
 			OptTableElementList ')' OptInherit OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptTableOptions OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -3782,7 +3825,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename = NULL;
 					n->constraints = NIL;
 					n->accessMethod = $13;
-					n->options = $14;
+					n->options = $14->options;
+					n->versioning = $14->versioning;
 					n->oncommit = $15;
 					n->tablespacename = $16;
 					n->if_not_exists = true;
@@ -3790,7 +3834,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				}
 		| CREATE OptTemp TABLE qualified_name OF any_name
 			OptTypedTableElementList OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptTableOptions OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -3803,7 +3847,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename->location = @6;
 					n->constraints = NIL;
 					n->accessMethod = $9;
-					n->options = $10;
+					n->options = $10->options;
+					n->versioning = $10->versioning;
 					n->oncommit = $11;
 					n->tablespacename = $12;
 					n->if_not_exists = false;
@@ -3811,7 +3856,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name OF any_name
 			OptTypedTableElementList OptPartitionSpec table_access_method_clause
-			OptWith OnCommitOption OptTableSpace
+			OptTableOptions OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -3824,7 +3869,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename->location = @9;
 					n->constraints = NIL;
 					n->accessMethod = $12;
-					n->options = $13;
+					n->options = $13->options;
+					n->versioning = $13->versioning;
 					n->oncommit = $14;
 					n->tablespacename = $15;
 					n->if_not_exists = true;
@@ -3832,7 +3878,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				}
 		| CREATE OptTemp TABLE qualified_name PARTITION OF qualified_name
 			OptTypedTableElementList PartitionBoundSpec OptPartitionSpec
-			table_access_method_clause OptWith OnCommitOption OptTableSpace
+			table_access_method_clause OptTableOptions OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -3845,7 +3891,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename = NULL;
 					n->constraints = NIL;
 					n->accessMethod = $11;
-					n->options = $12;
+					n->options = $12->options;
+					n->versioning = $12->versioning;
 					n->oncommit = $13;
 					n->tablespacename = $14;
 					n->if_not_exists = false;
@@ -3853,7 +3900,7 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 				}
 		| CREATE OptTemp TABLE IF_P NOT EXISTS qualified_name PARTITION OF
 			qualified_name OptTypedTableElementList PartitionBoundSpec OptPartitionSpec
-			table_access_method_clause OptWith OnCommitOption OptTableSpace
+			table_access_method_clause OptTableOptions OnCommitOption OptTableSpace
 				{
 					CreateStmt *n = makeNode(CreateStmt);
 
@@ -3866,7 +3913,8 @@ CreateStmt:	CREATE OptTemp TABLE qualified_name '(' OptTableElementList ')'
 					n->ofTypename = NULL;
 					n->constraints = NIL;
 					n->accessMethod = $14;
-					n->options = $15;
+					n->options = $15->options;
+					n->versioning = $15->versioning;
 					n->oncommit = $16;
 					n->tablespacename = $17;
 					n->if_not_exists = true;
@@ -4174,6 +4222,26 @@ ColConstraintElem:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+			| GENERATED generated_when AS ROW row_start_or_end
+				{
+					Constraint *n = makeNode(Constraint);
+
+					n->contype = CONSTR_GENERATED;
+					n->generated_when = $2;
+					n->raw_expr = NULL;
+					n->cooked_expr = NULL;
+					n->generated_kind = $5;
+					n->location = @1;
+
+					/* As for generation expressions, see below. */
+					if ($2 != ATTRIBUTE_IDENTITY_ALWAYS)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("for a generated column, GENERATED ALWAYS must be specified"),
+								 parser_errposition(@2)));
+
+					$$ = (Node *) n;
+				}
 			| GENERATED generated_when AS '(' a_expr ')' opt_virtual_or_stored
 				{
 					Constraint *n = makeNode(Constraint);
@@ -4225,6 +4293,11 @@ ColConstraintElem:
 					n->initially_valid = true;
 					$$ = (Node *) n;
 				}
+		;
+
+row_start_or_end:
+			START							{ $$ = ATTRIBUTE_GENERATED_ROW_START; }
+			| END_P							{ $$ = ATTRIBUTE_GENERATED_ROW_END; }
 		;
 
 opt_unique_null_treatment:
@@ -4828,6 +4901,78 @@ table_access_method_clause:
 		;
 
 /* WITHOUT OIDS is legacy only */
+/*
+ * The options of CREATE TABLE: storage parameters, system versioning or both.
+ */
+OptTableOptions:
+			OptWith
+				{
+					TableOptions *n = palloc_object(TableOptions);
+
+					n->options = $1;
+					n->versioning = NULL;
+					$$ = n;
+				}
+			| WITH SystemVersioning
+				{
+					TableOptions *n = palloc_object(TableOptions);
+
+					n->options = NIL;
+					n->versioning = (SystemVersioningDef *) $2;
+					$$ = n;
+				}
+			| WITH reloptions WITH SystemVersioning
+				{
+					TableOptions *n = palloc_object(TableOptions);
+
+					n->options = $2;
+					n->versioning = (SystemVersioningDef *) $4;
+					$$ = n;
+				}
+		;
+
+SystemVersioning:
+			SYSTEM_P VERSIONING opt_system_versioning_options
+				{
+					SystemVersioningDef *n = makeNode(SystemVersioningDef);
+
+					n->options = $3;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
+		;
+
+opt_system_versioning_options:
+			'(' system_versioning_options ')'		{ $$ = $2; }
+			| /*EMPTY*/								{ $$ = NIL; }
+		;
+
+system_versioning_options:
+			system_versioning_option
+				{
+					$$ = list_make1($1);
+				}
+			| system_versioning_options ',' system_versioning_option
+				{
+					$$ = lappend($1, $3);
+				}
+		;
+
+system_versioning_option:
+			HISTORY TABLE qualified_name
+				{
+					$$ = makeDefElem("history_table", (Node *) $3, @1);
+				}
+			| HISTORY TABLESPACE name
+				{
+					$$ = makeDefElem("history_tablespace", (Node *) makeString($3), @1);
+				}
+			| TIME CONFLICT ColId
+				{
+					$$ = makeDefElem("time_conflict", (Node *) makeString($3), @1);
+				}
+		;
+
 OptWith:
 			WITH reloptions				{ $$ = $2; }
 			| WITHOUT OIDS				{ $$ = NIL; }
@@ -18298,6 +18443,7 @@ unreserved_keyword:
 			| GROUPS
 			| HANDLER
 			| HEADER_P
+			| HISTORY
 			| HOLD
 			| HOUR_P
 			| IDENTITY_P
@@ -18509,6 +18655,7 @@ unreserved_keyword:
 			| VALUE_P
 			| VARYING
 			| VERSION_P
+			| VERSIONING
 			| VIEW
 			| VIEWS
 			| VIRTUAL
@@ -18898,6 +19045,7 @@ bare_label_keyword:
 			| GROUPS
 			| HANDLER
 			| HEADER_P
+			| HISTORY
 			| HOLD
 			| IDENTITY_P
 			| IF_P
@@ -19176,6 +19324,7 @@ bare_label_keyword:
 			| VARIADIC
 			| VERBOSE
 			| VERSION_P
+			| VERSIONING
 			| VIEW
 			| VIEWS
 			| VIRTUAL

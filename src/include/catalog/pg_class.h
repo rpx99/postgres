@@ -124,6 +124,9 @@ CATALOG(pg_class,1259,RelationRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(83,Relat
 	/* is relation a partition? */
 	bool		relispartition BKI_DEFAULT(f);
 
+	/* see RELVERSIONING_xxx constants */
+	char		relversioning BKI_DEFAULT(n);
+
 	/* link to original rel during table rewrite; otherwise 0 */
 	Oid			relrewrite BKI_DEFAULT(0) BKI_LOOKUP_OPT(pg_class);
 
@@ -195,6 +198,13 @@ MAKE_SYSCACHE(RELNAMENSP, pg_class_relname_nsp_index, 128);
  * has the same meaning as 'n'.
  */
 #define		  REPLICA_IDENTITY_INDEX	'i'
+
+/* not involved in system versioning */
+#define		  RELVERSIONING_NONE		'n'
+/* table with system versioning */
+#define		  RELVERSIONING_CURRENT		'v'
+/* history table of a table with system versioning */
+#define		  RELVERSIONING_HISTORY		'h'
 
 /*
  * Relation kinds that have physical storage. These relations normally have

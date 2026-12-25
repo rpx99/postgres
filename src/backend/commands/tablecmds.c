@@ -23,6 +23,7 @@
 #include "access/reloptions.h"
 #include "access/relscan.h"
 #include "access/sysattr.h"
+#include "access/systime.h"
 #include "access/tableam.h"
 #include "access/toast_compression.h"
 #include "access/tupconvert.h"
@@ -55,6 +56,7 @@
 #include "catalog/pg_publication_rel.h"
 #include "catalog/pg_rewrite.h"
 #include "catalog/pg_statistic_ext.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
@@ -566,7 +568,17 @@ static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel);
 static void CreatePeriodsOfChildren(Oid relid, PeriodDef *def, LOCKMODE lockmode);
 static ObjectAddress ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 									 PeriodDef *def, bool recurse, LOCKMODE lockmode);
+static void CheckSystemPeriodColumn(Relation rel, const char *colName);
 static void DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local);
+static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab,
+											   Relation rel, SystemVersioningDef *def,
+											   LOCKMODE lockmode);
+static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
+static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename);
+static void CreateHistoryIndexes(Relation rel, Oid histrelid);
+static bool ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
+								   LOCKMODE lockmode, ObjectAddress *address);
+static void CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd);
 static ObjectAddress ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
 									  DropBehavior behavior, bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecSetVisibility(Relation rel, const char *colName, bool invisible);
@@ -2492,6 +2504,19 @@ truncate_check_rel(Oid relid, Form_pg_class reltuple)
 				 errmsg("permission denied: \"%s\" is a system catalog",
 						relname)));
 
+	/* The history of the rows would be lost, and the history must not change */
+	if (reltuple->relversioning == RELVERSIONING_CURRENT)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot truncate system-versioned table \"%s\"",
+						relname),
+				 errhint("Use DELETE instead.")));
+	if (reltuple->relversioning == RELVERSIONING_HISTORY)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot truncate history table \"%s\"",
+						relname)));
+
 	InvokeObjectTruncateHook(relid);
 }
 
@@ -2823,6 +2848,12 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 
 		tupleDesc = RelationGetDescr(relation);
 		constr = tupleDesc->constr;
+		if (GetSystemPeriod(parent, NULL))
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("inheritance is not supported for tables with a system-time period"),
+					 errdetail("Table \"%s\" has PERIOD FOR SYSTEM_TIME.",
+							   RelationGetRelationName(relation))));
 		has_period = GetApplicationPeriod(parent, &period);
 
 		/*
@@ -3984,6 +4015,14 @@ renameatt_internal(Oid myrelid,
 	 */
 	targetrelation = relation_open(myrelid, AccessExclusiveLock);
 	renameatt_check(myrelid, RelationGetForm(targetrelation), recursing);
+	if (targetrelation->rd_rel->relversioning != RELVERSIONING_NONE)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 targetrelation->rd_rel->relversioning == RELVERSIONING_CURRENT ?
+				 errmsg("cannot rename columns of system-versioned table \"%s\"",
+						RelationGetRelationName(targetrelation)) :
+				 errmsg("cannot rename columns of history table \"%s\"",
+						RelationGetRelationName(targetrelation))));
 
 	/*
 	 * if the 'recurse' flag is set then we are supposed to rename this
@@ -4790,6 +4829,8 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_DropColumn: /* change visible to SELECT */
 			case AT_AddPeriod:	/* rewrites heap, visible to SELECT */
 			case AT_DropPeriod: /* change visible to SELECT */
+			case AT_SetSystemVersioning:	/* adds columns */
+			case AT_DropSystemVersioning:	/* may change SELECT results */
 			case AT_AddColumnToView:	/* CREATE VIEW */
 			case AT_DropOids:	/* used to equiv to DropColumn */
 			case AT_EnableAlwaysRule:	/* may change SELECT rules */
@@ -5238,6 +5279,17 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 				cmd->recurse = true;
 			pass = AT_PASS_DROP;
 			break;
+		case AT_SetSystemVersioning:	/* SET SYSTEM VERSIONING */
+			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+			/* This command never recurses */
+			/* This must come after everything that changes the table */
+			pass = AT_PASS_MISC;
+			break;
+		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
+			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+			/* This command never recurses */
+			pass = AT_PASS_DROP;
+			break;
 		case AT_AddIndex:		/* ADD INDEX */
 			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE | ATT_PARTITIONED_TABLE);
 			/* This command never recurses */
@@ -5552,6 +5604,10 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 	ObjectAddress address = InvalidObjectAddress;
 	Relation	rel = tab->rel;
 
+	/* Not everything goes in combination with system versioning */
+	if (rel->rd_rel->relversioning != RELVERSIONING_NONE)
+		CheckVersionedTableAlter(rel, cmd);
+
 	switch (cmd->subtype)
 	{
 		case AT_AddColumn:		/* ADD COLUMN */
@@ -5582,6 +5638,7 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			address = ATExecDropIdentity(rel, cmd->name, cmd->missing_ok, lockmode, cmd->recurse, false);
 			break;
 		case AT_DropNotNull:	/* ALTER COLUMN DROP NOT NULL */
+			CheckSystemPeriodColumn(rel, cmd->name);
 			address = ATExecDropNotNull(rel, cmd->name, cmd->recurse, lockmode);
 			break;
 		case AT_SetNotNull:		/* ALTER COLUMN SET NOT NULL */
@@ -5590,10 +5647,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_SetExpression:
 			CheckColumnNotInPeriod(rel, cmd->name, false);
+			CheckSystemPeriodColumn(rel, cmd->name);
 			address = ATExecSetExpression(tab, rel, cmd->name, cmd->def, lockmode);
 			break;
 		case AT_DropExpression:
 			CheckColumnNotInPeriod(rel, cmd->name, false);
+			CheckSystemPeriodColumn(rel, cmd->name);
 			address = ATExecDropExpression(rel, cmd->name, cmd->missing_ok, lockmode);
 			break;
 		case AT_SetVisible:		/* ALTER COLUMN SET VISIBLE */
@@ -5634,6 +5693,14 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 		case AT_DropPeriod:		/* DROP PERIOD */
 			address = ATExecDropPeriod(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, lockmode);
+			break;
+		case AT_SetSystemVersioning:	/* SET SYSTEM VERSIONING */
+			address = ATExecSetSystemVersioning(wqueue, tab, rel,
+												castNode(SystemVersioningDef, cmd->def),
+												lockmode);
+			break;
+		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
+			address = ATExecDropSystemVersioning(rel, boolVal(cmd->def));
 			break;
 		case AT_AddIndex:		/* ADD INDEX */
 			address = ATExecAddIndex(tab, rel, (IndexStmt *) cmd->def, false,
@@ -6826,6 +6893,10 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "ADD PERIOD";
 		case AT_DropPeriod:
 			return "DROP PERIOD";
+		case AT_SetSystemVersioning:
+			return "SET SYSTEM VERSIONING";
+		case AT_DropSystemVersioning:
+			return "DROP SYSTEM VERSIONING";
 		case AT_AddIndex:
 		case AT_ReAddIndex:
 			return NULL;		/* not real grammar */
@@ -8255,6 +8326,18 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 													-1);
 			if (defval == NULL) /* should not happen */
 				elog(ERROR, "failed to coerce base type to domain");
+		}
+
+		/*
+		 * The start column of a system-time period has no default.  Existing
+		 * rows are known since now, as far as we can tell.
+		 */
+		if (attribute->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+		{
+			StoreAttrMissingVal(rel, attribute->attnum,
+								TimestampTzGetDatum(GetSystemTime()));
+			CommandCounterIncrement();
+			has_missing = true;
 		}
 
 		if (defval)
@@ -10384,6 +10467,18 @@ CreatePeriod(Relation rel, PeriodDef *def)
 
 	startattnum = get_attnum(relid, def->startcolname);
 	endattnum = get_attnum(relid, def->endcolname);
+
+	if (strcmp(def->periodname, SYSTEM_PERIOD_NAME) == 0)
+	{
+		Assert(startattnum > 0 && endattnum > 0);
+		periodId = StorePeriod(rel, def->periodname, PERIOD_SYSTEM,
+							   startattnum, endattnum, InvalidAttrNumber,
+							   TSTZRANGEOID, InvalidOid);
+		CommandCounterIncrement();
+		ObjectAddressSet(address, PeriodRelationId, periodId);
+		return address;
+	}
+
 	rangeattnum = get_attnum(relid, def->periodname);
 	Assert(startattnum > 0 && endattnum > 0 && rangeattnum > 0);
 
@@ -10424,7 +10519,7 @@ CreatePeriod(Relation rel, PeriodDef *def)
 							NameStr(att->attname), def->periodname)));
 	}
 
-	periodId = StorePeriod(rel, def->periodname,
+	periodId = StorePeriod(rel, def->periodname, PERIOD_APPLICATION,
 						   startattnum, endattnum, rangeattnum,
 						   TupleDescAttr(RelationGetDescr(rel), rangeattnum - 1)->atttypid,
 						   get_relation_constraint_oid(relid,
@@ -10464,6 +10559,23 @@ CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds)
 }
 
 /*
+ * CheckSystemPeriodColumn
+ *		Complain if a column whose definition is about to be changed belongs to
+ *		the system-time period.
+ */
+static void
+CheckSystemPeriodColumn(Relation rel, const char *colName)
+{
+	AttrNumber	attnum = get_attnum(RelationGetRelid(rel), colName);
+	FormData_pg_period period;
+
+	if (attnum > 0 &&
+		GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
+		period.pertype == PERIOD_SYSTEM)
+		CheckColumnNotInPeriod(rel, colName, true);
+}
+
+/*
  * CheckConstraintNotInPeriod
  *		Complain if a constraint that is about to be changed is the CHECK
  *		constraint of a period.
@@ -10496,6 +10608,16 @@ CheckInheritedPeriod(Relation child_rel, Relation parent_rel)
 	PeriodDef  *parentdef;
 	PeriodDef  *childdef;
 	bool		child_has_period;
+
+	if (GetSystemPeriod(RelationGetRelid(child_rel), NULL) ||
+		GetSystemPeriod(RelationGetRelid(parent_rel), NULL))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("inheritance is not supported for tables with a system-time period"),
+				 errdetail("Table \"%s\" has PERIOD FOR SYSTEM_TIME.",
+						   GetSystemPeriod(RelationGetRelid(child_rel), NULL) ?
+						   RelationGetRelationName(child_rel) :
+						   RelationGetRelationName(parent_rel))));
 
 	child_has_period = GetApplicationPeriod(RelationGetRelid(child_rel),
 											&childperiod);
@@ -10546,6 +10668,13 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	ColumnDef  *column;
 	AlterTableCmd *cmd;
 	ObjectAddress address;
+
+	if (strcmp(def->periodname, SYSTEM_PERIOD_NAME) == 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot add a system-time period to an existing table by itself"),
+				 errhint("%s adds the system-time period with its columns.",
+						 "ALTER TABLE ... SET SYSTEM VERSIONING")));
 
 	if (rel->rd_rel->reloftype)
 		ereport(ERROR,
@@ -10603,6 +10732,19 @@ ATExecAddPeriod(List **wqueue, AlteredTableInfo *tab, Relation rel,
 			CreatePeriodsOfChildren(relid, def, lockmode);
 		return address;
 	}
+
+	/*
+	 * Without system versioning, a correction of the past overwrites what was
+	 * known before.  Better tell the user while the table is still being
+	 * designed.
+	 */
+	if (rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+		ereport(NOTICE,
+				(errmsg("table \"%s\" has a period but no system versioning",
+						RelationGetRelationName(rel)),
+				 errdetail("Corrections of past values will overwrite the old values without a trace."),
+				 errhint("Use %s to keep the old values.",
+						 "ALTER TABLE ... SET SYSTEM VERSIONING")));
 
 	cmd = makeNode(AlterTableCmd);
 	cmd->subtype = AT_AddColumn;
@@ -10684,6 +10826,36 @@ DisinheritPeriodConstraint(Relation conrel, HeapTuple contup, bool make_local)
 }
 
 /*
+ * Subroutine of ATExecDropPeriod for PERIOD FOR SYSTEM_TIME
+ *
+ * The columns of this period are of no use without it, so they are dropped.
+ * Returns false if there is no such period.
+ */
+static bool
+ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
+					   LOCKMODE lockmode, ObjectAddress *address)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_period period;
+	char	   *colnames[2];
+
+	if (!GetSystemPeriod(relid, &period))
+		return false;
+
+	colnames[0] = get_attname(relid, period.perstart, false);
+	colnames[1] = get_attname(relid, period.perend, false);
+	for (int i = 0; i < 2; i++)
+	{
+		(void) ATExecDropColumn(wqueue, rel, colnames[i], behavior, false,
+								false, false, lockmode, NULL);
+		CommandCounterIncrement();
+	}
+
+	ObjectAddressSet(*address, PeriodRelationId, period.oid);
+	return true;
+}
+
+/*
  * ALTER TABLE DROP PERIOD FOR
  *
  * Dropping the hidden range column takes the period, its CHECK constraint and
@@ -10702,6 +10874,10 @@ ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
 	List	   *children = NIL;
 	ListCell   *lc1,
 			   *lc2;
+
+	if (strcmp(periodName, SYSTEM_PERIOD_NAME) == 0 &&
+		ATExecDropSystemPeriod(wqueue, rel, behavior, lockmode, &address))
+		return address;
 
 	if (!GetApplicationPeriod(relid, &period) ||
 		strcmp(NameStr(period.pername), periodName) != 0)
@@ -10770,6 +10946,507 @@ ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
 	}
 
 	return address;
+}
+
+/*
+ * ALTER TABLE SET SYSTEM VERSIONING
+ *
+ * Add the columns for system time if there are none yet, create the history
+ * table, and record both.  CREATE TABLE ... WITH SYSTEM VERSIONING uses this,
+ * too.
+ */
+static ObjectAddress
+ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
+						  SystemVersioningDef *def, LOCKMODE lockmode)
+{
+	Oid			relid = RelationGetRelid(rel);
+	RangeVar   *histrel = NULL;
+	char	   *histspace = NULL;
+	char	   *conflict = NULL;
+	char		svconflict = TIME_CONFLICT_ERROR;
+	Oid			histrelid;
+	ObjectAddress address;
+	ObjectAddress histaddress;
+
+	foreach_node(DefElem, defel, def->options)
+	{
+		if (strcmp(defel->defname, "history_table") == 0)
+		{
+			if (histrel)
+				errorConflictingDefElem(defel, NULL);
+			histrel = copyObject(castNode(RangeVar, defel->arg));
+		}
+		else if (strcmp(defel->defname, "history_tablespace") == 0)
+		{
+			if (histspace)
+				errorConflictingDefElem(defel, NULL);
+			histspace = defGetString(defel);
+		}
+		else if (strcmp(defel->defname, "time_conflict") == 0)
+		{
+			if (conflict)
+				errorConflictingDefElem(defel, NULL);
+			conflict = defGetString(defel);
+			if (strcmp(conflict, "error") == 0)
+				svconflict = TIME_CONFLICT_ERROR;
+			else if (strcmp(conflict, "adjust") == 0)
+				svconflict = TIME_CONFLICT_ADJUST;
+			else
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("unrecognized value \"%s\" for %s",
+								conflict, "TIME CONFLICT"),
+						 errdetail("Valid values are %s and %s.",
+								   "ERROR", "ADJUST")));
+		}
+		else
+			elog(ERROR, "unrecognized system versioning option \"%s\"",
+				 defel->defname);
+	}
+
+	ObjectAddressSet(address, RelationRelationId, relid);
+
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+	{
+		/* The only thing that can be changed later on */
+		if (conflict == NULL || histrel != NULL || histspace != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("table \"%s\" already has system versioning",
+							RelationGetRelationName(rel)),
+					 errdetail("Only %s can be changed.", "TIME CONFLICT")));
+		UpdateSystemVersioningConflict(relid, svconflict);
+		CacheInvalidateRelcache(rel);
+		return address;
+	}
+
+	if (IsSystemRelation(rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("system catalogs cannot have system versioning")));
+	if (rel->rd_rel->reloftype)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("system versioning is not supported for typed tables")));
+	if (rel->rd_rel->relispartition)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("system versioning is not supported for partitions")));
+	if (has_superclass(relid) || find_inheritance_children(relid, NoLock) != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("system versioning is not supported for tables with inheritance")));
+	foreach_ptr(OnCommitItem, oc, on_commits)
+	{
+		if (oc->relid == relid && oc->oncommit == ONCOMMIT_DELETE_ROWS &&
+			oc->deleting_subid == InvalidSubTransactionId)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("system versioning is not supported for tables with ON COMMIT DELETE ROWS")));
+	}
+
+	/*
+	 * If the table is older than our transaction, other transactions can have
+	 * changed it after we got our system time.  The history doesn't have
+	 * those changes, so it must not start before now.
+	 */
+	if (rel->rd_createSubid == InvalidSubTransactionId)
+		AdvanceSystemTime(GetCurrentTimestamp());
+
+	if (!GetSystemPeriod(relid, NULL))
+	{
+		PeriodDef  *period;
+		ColumnDef  *columns[2];
+		bool		verify_new_notnull = tab->verify_new_notnull;
+
+		period = makeSystemPeriodColumns(&columns[0], &columns[1]);
+		for (int i = 0; i < 2; i++)
+		{
+			AlterTableCmd *cmd = makeNode(AlterTableCmd);
+
+			cmd->subtype = AT_AddColumn;
+			cmd->def = (Node *) columns[i];
+			(void) ATExecAddColumn(wqueue, tab, rel, &cmd, false, false,
+								   lockmode, AT_PASS_MISC, NULL);
+			CommandCounterIncrement();
+		}
+
+		/* No need to scan the table, all rows have the same value */
+		(void) ATExecSetNotNull(wqueue, rel, NULL, period->startcolname,
+								false, false, false, lockmode);
+		CommandCounterIncrement();
+		tab->verify_new_notnull = verify_new_notnull;
+
+		(void) CreatePeriod(rel, period);
+	}
+
+	/* Create the history table, and make it part of this one */
+	histrelid = CreateHistoryTable(rel, histrel, histspace);
+	ObjectAddressSet(histaddress, RelationRelationId, histrelid);
+	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
+	CreateHistoryIndexes(rel, histrelid);
+
+	StoreSystemVersioning(relid, histrelid, svconflict, GetSystemTime());
+	CommandCounterIncrement();
+
+	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
+
+	return address;
+}
+
+/*
+ * CreateHistoryTable
+ *		Create the history table for a table that gets system versioning.
+ *
+ * It has the same columns, but none of the defaults and constraints, since
+ * its rows are copies of rows that met the constraints of their time.  Stored
+ * generated columns become ordinary columns.  Virtual ones have to be computed
+ * from the old values, so they stay as they are.
+ */
+static Oid
+CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
+{
+	Oid			relid = RelationGetRelid(rel);
+	TupleDesc	tupdesc = RelationGetDescr(rel);
+	CreateStmt *stmt = makeNode(CreateStmt);
+	FormData_pg_period period;
+	AttrMap    *attmap;
+	AttrNumber	histattno = 0;
+	ObjectAddress address;
+	Datum		toast_options;
+
+	if (!GetSystemPeriod(relid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 relid);
+
+	/* By default, the history table is a neighbor of the table */
+	if (histrel == NULL)
+		histrel = makeRangeVar(NULL,
+							   makeObjectName(RelationGetRelationName(rel),
+											  NULL, "history"),
+							   -1);
+	histrel->relpersistence = rel->rd_rel->relpersistence;
+	if (histrel->schemaname == NULL &&
+		rel->rd_rel->relpersistence != RELPERSISTENCE_TEMP)
+		histrel->schemaname = get_namespace_name(RelationGetNamespace(rel));
+
+	/* Column numbers differ if there are dropped columns */
+	attmap = make_attrmap(tupdesc->natts);
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		if (!TupleDescAttr(tupdesc, i)->attisdropped)
+			attmap->attnums[i] = ++histattno;
+	}
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		ColumnDef  *column;
+
+		if (att->attisdropped)
+			continue;
+
+		column = makeColumnDef(NameStr(att->attname), att->atttypid,
+							   att->atttypmod, att->attcollation);
+		column->storage = att->attstorage;
+		if (CompressionMethodIsValid(att->attcompression))
+			column->compression =
+				pstrdup(GetCompressionMethodName(att->attcompression));
+		if (att->attnum == period.perstart || att->attnum == period.perend)
+			stmt->nnconstraints =
+				lappend(stmt->nnconstraints,
+						makeNotNullConstraint(makeString(column->colname)));
+		else
+			column->is_invisible = att->attinvisible;
+
+		if (att->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL &&
+			att->attnum != period.perend)
+		{
+			bool		found_whole_row;
+
+			column->generated = ATTRIBUTE_GENERATED_VIRTUAL;
+			column->cooked_default =
+				map_variable_attnos(TupleDescGetDefault(tupdesc, att->attnum),
+									1, 0, attmap, InvalidOid,
+									&found_whole_row);
+			/* virtual generated columns can't have that */
+			if (found_whole_row)
+				elog(ERROR, "unexpected whole-row reference found in generation expression");
+		}
+
+		stmt->tableElts = lappend(stmt->tableElts, column);
+	}
+
+	stmt->relation = histrel;
+	stmt->oncommit = ONCOMMIT_NOOP;
+	stmt->accessMethod = get_am_name(rel->rd_rel->relam);
+	if (tablespacename)
+		stmt->tablespacename = tablespacename;
+	else if (OidIsValid(rel->rd_rel->reltablespace))
+		stmt->tablespacename = get_tablespace_name(rel->rd_rel->reltablespace);
+
+	address = DefineRelation(stmt, RELKIND_RELATION, rel->rd_rel->relowner,
+							 NULL, NULL);
+	CommandCounterIncrement();
+
+	toast_options = transformRelOptions((Datum) 0, NIL, "toast", NULL,
+										true, false);
+	NewRelationCreateToastTable(address.objectId, toast_options);
+	CommandCounterIncrement();
+
+	free_attrmap(attmap);
+
+	return address.objectId;
+}
+
+/*
+ * CreateHistoryIndexes
+ *		Create the indexes of a new history table.
+ *
+ * A block-range index on the end of system time finds past states.  If the
+ * table has a primary key, there is also a btree index on its columns and the
+ * end of system time.  That one isn't just for speed, execVersioning.c needs
+ * it to detect time conflicts.
+ */
+static void
+CreateHistoryIndexes(Relation rel, Oid histrelid)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_period period;
+	Oid			pkeyoid;
+	IndexStmt  *stmt;
+	IndexElem  *endelem;
+
+	if (!GetSystemPeriod(relid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 relid);
+
+	endelem = makeNode(IndexElem);
+	endelem->name = get_attname(relid, period.perend, false);
+	endelem->ordering = SORTBY_DEFAULT;
+	endelem->nulls_ordering = SORTBY_NULLS_DEFAULT;
+	endelem->location = -1;
+
+	pkeyoid = RelationGetPrimaryKeyIndex(rel, true);
+	if (OidIsValid(pkeyoid))
+	{
+		Relation	pkey = index_open(pkeyoid, AccessShareLock);
+		int			nkeys = pkey->rd_index->indnkeyatts;
+		ObjectAddress indexaddress;
+		ObjectAddress address;
+
+		/* Leave out the WITHOUT OVERLAPS column */
+		if (pkey->rd_index->indisexclusion)
+			nkeys--;
+
+		stmt = makeNode(IndexStmt);
+		stmt->accessMethod = "btree";
+		for (int i = 0; i < nkeys; i++)
+		{
+			IndexElem  *elem = makeNode(IndexElem);
+			AttrNumber	attnum = pkey->rd_index->indkey.values[i];
+			Oid			atttype = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid;
+
+			if (!OidIsValid(GetDefaultOpClass(atttype, BTREE_AM_OID)))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("system versioning is not supported with primary key column \"%s\" of type %s",
+								get_attname(relid, attnum, false),
+								format_type_be(atttype)),
+						 errdetail("The type has no default operator class for access method \"%s\".",
+								   "btree")));
+
+			elem->name = get_attname(relid, attnum, false);
+			elem->ordering = SORTBY_DEFAULT;
+			elem->nulls_ordering = SORTBY_NULLS_DEFAULT;
+			elem->location = -1;
+			stmt->indexParams = lappend(stmt->indexParams, elem);
+		}
+		stmt->indexParams = lappend(stmt->indexParams, copyObject(endelem));
+		index_close(pkey, NoLock);
+
+		indexaddress = DefineIndex(NULL, histrelid, stmt,
+								   InvalidOid, InvalidOid, InvalidOid,
+								   -1, false, false, false, false, true);
+		CommandCounterIncrement();
+
+		/* Prevent it from being dropped */
+		ObjectAddressSet(address, RelationRelationId, relid);
+		recordDependencyOn(&indexaddress, &address, DEPENDENCY_INTERNAL);
+	}
+
+	stmt = makeNode(IndexStmt);
+	stmt->accessMethod = "brin";
+	stmt->indexParams = list_make1(endelem);
+	(void) DefineIndex(NULL, histrelid, stmt,
+					   InvalidOid, InvalidOid, InvalidOid,
+					   -1, false, false, false, false, true);
+	CommandCounterIncrement();
+}
+
+/*
+ * ALTER TABLE DROP SYSTEM VERSIONING
+ *
+ * Drop the history table, or turn it into an ordinary table.  The columns for
+ * system time stay in either case.
+ */
+static ObjectAddress
+ATExecDropSystemVersioning(Relation rel, bool drop_history)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_system_versioning versioning;
+	Relation	histrel;
+	ObjectAddress address;
+	ObjectAddress histaddress;
+
+	if (!GetSystemVersioning(relid, &versioning))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("table \"%s\" does not have system versioning",
+						RelationGetRelationName(rel))));
+
+	histrel = table_open(versioning.svhistrelid, AccessExclusiveLock);
+	CheckAlterTableIsSafe(histrel);
+
+	RemoveSystemVersioning(relid);
+	SetRelationVersioning(relid, RELVERSIONING_NONE);
+	SetRelationVersioning(versioning.svhistrelid, RELVERSIONING_NONE);
+
+	/* The history table and its index no longer belong to the table */
+	deleteDependencyRecordsForSpecific(RelationRelationId,
+									   versioning.svhistrelid,
+									   DEPENDENCY_INTERNAL,
+									   RelationRelationId, relid);
+	foreach_oid(indexoid, RelationGetIndexList(histrel))
+		deleteDependencyRecordsForSpecific(RelationRelationId, indexoid,
+										   DEPENDENCY_INTERNAL,
+										   RelationRelationId, relid);
+	table_close(histrel, NoLock);
+	CommandCounterIncrement();
+
+	if (drop_history)
+	{
+		ObjectAddressSet(histaddress, RelationRelationId,
+						 versioning.svhistrelid);
+		performDeletion(&histaddress, DROP_RESTRICT, 0);
+	}
+
+	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
+
+	ObjectAddressSet(address, RelationRelationId, relid);
+	return address;
+}
+
+/*
+ * CheckVersionedTableAlter
+ *		Complain if an ALTER TABLE subcommand isn't possible for a table with
+ *		system versioning, or for a history table.
+ *
+ * The columns of both tables must match, so nothing that changes them is
+ * possible.  Neither is anything that changes the primary key, because the
+ * index of the history table depends on it.  This lists what is harmless,
+ * rather than what isn't, so that new subcommands are rejected until somebody
+ * has thought about them.
+ */
+static void
+CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
+{
+	bool		history = (rel->rd_rel->relversioning == RELVERSIONING_HISTORY);
+	const char *action;
+
+	switch (cmd->subtype)
+	{
+		case AT_SetStatistics:
+		case AT_SetOptions:
+		case AT_ResetOptions:
+		case AT_SetStorage:
+		case AT_SetCompression:
+		case AT_SetVisible:
+		case AT_SetInvisible:
+		case AT_ClusterOn:
+		case AT_DropCluster:
+		case AT_SetTableSpace:
+		case AT_SetRelOptions:
+		case AT_ResetRelOptions:
+		case AT_ReplaceRelOptions:
+		case AT_ReplicaIdentity:
+		case AT_ReAddStatistics:
+		case AT_ReAddComment:
+		case AT_DropOids:
+		case AT_ChangeOwner:	/* has checks of its own */
+			return;
+
+		case AT_ColumnDefault:
+		case AT_CookedColumnDefault:
+		case AT_DropNotNull:
+		case AT_SetNotNull:
+		case AT_AddConstraint:
+		case AT_AlterConstraint:
+		case AT_ValidateConstraint:
+		case AT_EnableTrig:
+		case AT_EnableAlwaysTrig:
+		case AT_EnableReplicaTrig:
+		case AT_DisableTrig:
+		case AT_EnableTrigAll:
+		case AT_DisableTrigAll:
+		case AT_EnableTrigUser:
+		case AT_DisableTrigUser:
+		case AT_EnableRule:
+		case AT_EnableAlwaysRule:
+		case AT_EnableReplicaRule:
+		case AT_DisableRule:
+		case AT_EnableRowSecurity:
+		case AT_DisableRowSecurity:
+		case AT_ForceRowSecurity:
+		case AT_NoForceRowSecurity:
+		case AT_AddIdentity:
+		case AT_SetIdentity:
+		case AT_DropIdentity:
+		case AT_SetSystemVersioning:
+		case AT_DropSystemVersioning:
+			if (!history)
+				return;
+			break;
+
+		case AT_AddIndex:
+		case AT_AddIndexConstraint:
+			if (!history && !castNode(IndexStmt, cmd->def)->primary)
+				return;
+			break;
+
+		case AT_DropConstraint:
+			if (!history)
+			{
+				Oid			pkeyoid = RelationGetPrimaryKeyIndex(rel, true);
+
+				if (!OidIsValid(pkeyoid) ||
+					strcmp(get_rel_name(pkeyoid), cmd->name) != 0)
+					return;
+			}
+			break;
+
+		default:
+			break;
+	}
+
+	if (cmd->subtype == AT_AddIndex)
+		action = "ADD CONSTRAINT";
+	else
+		action = alter_table_type_to_string(cmd->subtype);
+	if (action == NULL)
+		elog(ERROR, "unexpected ALTER TABLE subcommand type: %d",
+			 (int) cmd->subtype);
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+	/* translator: %s is a group of some SQL keywords */
+			 history ?
+			 errmsg("ALTER action %s cannot be performed on history table \"%s\"",
+					action, RelationGetRelationName(rel)) :
+			 errmsg("ALTER action %s cannot be performed on system-versioned table \"%s\"",
+					action, RelationGetRelationName(rel)),
+			 cmd->subtype == AT_AddIndex || cmd->subtype == AT_AddIndexConstraint ||
+			 cmd->subtype == AT_DropConstraint ?
+			 errdetail("The history table depends on the primary key.") : 0));
 }
 
 /*
@@ -18129,6 +18806,15 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 					 errdetail_relkind_not_supported(tuple_class->relkind)));
 	}
 
+	if (tuple_class->relversioning == RELVERSIONING_HISTORY && !recursing &&
+		tuple_class->relowner != newOwnerId)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot change owner of history table \"%s\"",
+						NameStr(tuple_class->relname)),
+				 errhint("Change the ownership of the system-versioned table \"%s\" instead.",
+						 get_rel_name(GetSystemVersionedTable(relationOid)))));
+
 	/*
 	 * If the new owner is the same as the existing owner, consider the
 	 * command to have succeeded.  This is for dump restoration purposes.
@@ -18249,6 +18935,18 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 		if (tuple_class->reltoastrelid != InvalidOid)
 			ATExecChangeOwner(tuple_class->reltoastrelid, newOwnerId,
 							  true, lockmode);
+
+		/* If it has a history table, recurse to change its ownership */
+		if (tuple_class->relversioning == RELVERSIONING_CURRENT)
+		{
+			FormData_pg_system_versioning versioning;
+
+			if (!GetSystemVersioning(relationOid, &versioning))
+				elog(ERROR, "cache lookup failed for system versioning of relation %u",
+					 relationOid);
+			ATExecChangeOwner(versioning.svhistrelid, newOwnerId,
+							  true, lockmode);
+		}
 
 		/* If it has dependent sequences, recurse to change them too */
 		change_owner_recurse_to_sequences(relationOid, newOwnerId, lockmode);

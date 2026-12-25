@@ -2331,6 +2331,28 @@ get_rel_relkind(Oid relid)
 }
 
 /*
+ * get_rel_versioning
+ *
+ *		Returns the relversioning field associated with a given relation, or
+ *		RELVERSIONING_NONE if there is no such relation.
+ */
+char
+get_rel_versioning(Oid relid)
+{
+	HeapTuple	tp;
+	char		result = RELVERSIONING_NONE;
+
+	tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	if (HeapTupleIsValid(tp))
+	{
+		result = ((Form_pg_class) GETSTRUCT(tp))->relversioning;
+		ReleaseSysCache(tp);
+	}
+
+	return result;
+}
+
+/*
  * get_rel_relispartition
  *
  *		Returns the relispartition flag associated with a given relation.

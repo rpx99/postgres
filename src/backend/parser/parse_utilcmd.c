@@ -85,6 +85,7 @@ typedef struct
 	List	   *periods;		/* PeriodDef items */
 	List	   *periodpositions;	/* for each of them, the number of columns
 									 * before it (an integer list) */
+	PeriodDef  *sysperiod;		/* PERIOD FOR SYSTEM_TIME, if any */
 	List	   *ckconstraints;	/* CHECK constraints */
 	List	   *nnconstraints;	/* NOT NULL constraints */
 	List	   *fkconstraints;	/* FOREIGN KEY constraints */
@@ -119,6 +120,7 @@ static void transformColumnDefinition(CreateStmtContext *cxt,
 									  ColumnDef *column);
 static void transformTableConstraint(CreateStmtContext *cxt,
 									 Constraint *constraint);
+static void transformSystemPeriod(CreateStmtContext *cxt, bool versioning);
 static void transformPeriods(CreateStmtContext *cxt);
 static Node *makePeriodStartEndTest(PeriodDef *period);
 static ColumnRef *makePeriodColumnRef(char *colname);
@@ -259,6 +261,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.columns = NIL;
 	cxt.periods = NIL;
 	cxt.periodpositions = NIL;
+	cxt.sysperiod = NULL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;
@@ -329,6 +332,12 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	cxt.alist = NIL;
 
 	Assert(stmt->constraints == NIL);
+
+	/*
+	 * Deal with system time.  This comes first because it takes the
+	 * system-time period off the list of periods.
+	 */
+	transformSystemPeriod(&cxt, stmt->versioning != NULL);
 
 	/*
 	 * Add the hidden range columns of the periods, and the constraints that
@@ -402,10 +411,33 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 	stmt->constraints = cxt.ckconstraints;
 	stmt->nnconstraints = cxt.nnconstraints;
 	stmt->periods = cxt.periods;
+	if (cxt.sysperiod)
+		stmt->periods = lappend(stmt->periods, cxt.sysperiod);
 
 	result = lappend(cxt.blist, stmt);
 	result = list_concat(result, cxt.alist);
 	result = list_concat(result, save_alist);
+
+	/*
+	 * System versioning comes last.  The history table is modeled after the
+	 * finished table; in particular, its index depends on the primary key.
+	 */
+	if (stmt->versioning)
+	{
+		AlterTableStmt *altstmt = makeNode(AlterTableStmt);
+		AlterTableCmd *altcmd = makeNode(AlterTableCmd);
+
+		altcmd->subtype = AT_SetSystemVersioning;
+		altcmd->def = (Node *) stmt->versioning;
+		stmt->versioning = NULL;
+
+		altstmt->relation = cxt.relation;
+		altstmt->cmds = list_make1(altcmd);
+		altstmt->objtype = OBJECT_TABLE;
+		altstmt->missing_ok = false;
+
+		result = lappend(result, altstmt);
+	}
 
 	return result;
 }
@@ -1154,6 +1186,214 @@ transformTableConstraint(CreateStmtContext *cxt, Constraint *constraint)
 }
 
 /*
+ * makeRowEndExpression
+ *		Build the raw generation expression of a GENERATED ALWAYS AS ROW END
+ *		column.
+ *
+ * All rows of the table itself are current.  Rows with an end are in the
+ * history table.
+ */
+static Node *
+makeRowEndExpression(void)
+{
+	A_Const    *infinity = makeNode(A_Const);
+	TypeCast   *cast = makeNode(TypeCast);
+
+	infinity->val.sval.type = T_String;
+	infinity->val.sval.sval = pstrdup("infinity");
+	infinity->location = -1;
+	cast->arg = (Node *) infinity;
+	cast->typeName = SystemTypeName("timestamptz");
+	cast->location = -1;
+
+	return (Node *) cast;
+}
+
+/*
+ * makeSystemPeriodColumns
+ *		Build the definitions of the hidden columns for system versioning of
+ *		a table that doesn't have a system-time period.
+ *
+ * The caller must add a not-null constraint for the start column.
+ */
+PeriodDef *
+makeSystemPeriodColumns(ColumnDef **startcol, ColumnDef **endcol)
+{
+	PeriodDef  *period = makeNode(PeriodDef);
+
+	period->periodname = pstrdup(SYSTEM_PERIOD_NAME);
+	period->startcolname = pstrdup("sys_start");
+	period->endcolname = pstrdup("sys_end");
+	period->location = -1;
+
+	*startcol = makeColumnDef(period->startcolname, TIMESTAMPTZOID, -1,
+							  InvalidOid);
+	(*startcol)->generated = ATTRIBUTE_GENERATED_ROW_START;
+	(*startcol)->is_invisible = true;
+
+	*endcol = makeColumnDef(period->endcolname, TIMESTAMPTZOID, -1,
+							InvalidOid);
+	(*endcol)->generated = ATTRIBUTE_GENERATED_VIRTUAL;
+	(*endcol)->raw_default = makeRowEndExpression();
+	(*endcol)->is_invisible = true;
+
+	return period;
+}
+
+/*
+ * transformSystemPeriod
+ *		Process PERIOD FOR SYSTEM_TIME and the GENERATED ALWAYS AS ROW START
+ *		and ROW END columns that belong to it.
+ *
+ * If "versioning" is true, the table is going to have system versioning.  In
+ * that case, add hidden columns if there is no such period.
+ */
+static void
+transformSystemPeriod(CreateStmtContext *cxt, bool versioning)
+{
+	ColumnDef  *startcol = NULL;
+	ColumnDef  *endcol = NULL;
+	int			i = 0;
+
+	/* Take the period off the list */
+	while (i < list_length(cxt->periods))
+	{
+		PeriodDef  *period = list_nth_node(PeriodDef, cxt->periods, i);
+
+		if (strcmp(period->periodname, SYSTEM_PERIOD_NAME) != 0)
+		{
+			i++;
+			continue;
+		}
+		if (cxt->sysperiod)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("multiple system-time periods specified for table \"%s\"",
+							cxt->relation->relname),
+					 parser_errposition(cxt->pstate, period->location)));
+		cxt->sysperiod = period;
+		cxt->periods = list_delete_nth_cell(cxt->periods, i);
+		cxt->periodpositions = list_delete_nth_cell(cxt->periodpositions, i);
+	}
+
+	if (cxt->sysperiod)
+	{
+		PeriodDef  *period = cxt->sysperiod;
+
+		if (cxt->isforeign)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("periods are not supported on foreign tables"),
+					 parser_errposition(cxt->pstate, period->location)));
+		if (cxt->ispartitioned || cxt->partbound)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("PERIOD FOR SYSTEM_TIME is not supported on partitioned tables and partitions"),
+					 parser_errposition(cxt->pstate, period->location)));
+		if (cxt->inhRelations != NIL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("PERIOD FOR SYSTEM_TIME is not supported on inheritance children"),
+					 parser_errposition(cxt->pstate, period->location)));
+
+		foreach_node(ColumnDef, column, cxt->columns)
+		{
+			/* The name of a period must not be the name of a column */
+			if (strcmp(column->colname, period->periodname) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_COLUMN),
+						 errmsg("period name \"%s\" conflicts with a column name",
+								period->periodname),
+						 parser_errposition(cxt->pstate, period->location)));
+
+			if (strcmp(column->colname, period->startcolname) == 0)
+				startcol = column;
+			if (strcmp(column->colname, period->endcolname) == 0)
+				endcol = column;
+		}
+
+		if (startcol == NULL || endcol == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_COLUMN),
+					 errmsg("column \"%s\" named in period \"%s\" does not exist",
+							startcol == NULL ? period->startcolname :
+							period->endcolname, period->periodname),
+					 parser_errposition(cxt->pstate, period->location)));
+		if (startcol->generated != ATTRIBUTE_GENERATED_ROW_START)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("start column \"%s\" of the system-time period must be %s",
+							startcol->colname, "GENERATED ALWAYS AS ROW START"),
+					 parser_errposition(cxt->pstate, period->location)));
+		if (endcol->generated != ATTRIBUTE_GENERATED_ROW_END)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("end column \"%s\" of the system-time period must be %s",
+							endcol->colname, "GENERATED ALWAYS AS ROW END"),
+					 parser_errposition(cxt->pstate, period->location)));
+	}
+
+	/* Columns of this kind are good for the period only */
+	foreach_node(ColumnDef, column, cxt->columns)
+	{
+		Oid			typid;
+		int32		typmod;
+
+		if (column->generated != ATTRIBUTE_GENERATED_ROW_START &&
+			column->generated != ATTRIBUTE_GENERATED_ROW_END)
+			continue;
+
+		if (column != startcol && column != endcol)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("column \"%s\" is %s but does not belong to PERIOD FOR SYSTEM_TIME",
+							column->colname,
+							column->generated == ATTRIBUTE_GENERATED_ROW_START ?
+							"GENERATED ALWAYS AS ROW START" :
+							"GENERATED ALWAYS AS ROW END"),
+					 parser_errposition(cxt->pstate, column->location)));
+
+		typenameTypeIdAndMod(cxt->pstate, column->typeName, &typid, &typmod);
+		if (typid != TIMESTAMPTZOID || typmod >= 0)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATATYPE_MISMATCH),
+					 errmsg("column \"%s\" of the system-time period must have type %s without a precision",
+							column->colname, "timestamp with time zone"),
+					 parser_errposition(cxt->pstate, column->location)));
+
+		if (column->generated == ATTRIBUTE_GENERATED_ROW_END)
+		{
+			column->generated = ATTRIBUTE_GENERATED_VIRTUAL;
+			column->raw_default = makeRowEndExpression();
+		}
+	}
+
+	if (versioning && !cxt->sysperiod)
+	{
+		cxt->sysperiod = makeSystemPeriodColumns(&startcol, &endcol);
+		foreach_node(ColumnDef, column, cxt->columns)
+		{
+			if (strcmp(column->colname, startcol->colname) == 0 ||
+				strcmp(column->colname, endcol->colname) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_DUPLICATE_COLUMN),
+						 errmsg("column name \"%s\" conflicts with a column that system versioning adds",
+								column->colname),
+						 errhint("Declare the columns explicitly with %s.",
+								 "PERIOD FOR SYSTEM_TIME"),
+						 parser_errposition(cxt->pstate, column->location)));
+		}
+		cxt->columns = lappend(cxt->columns, startcol);
+		cxt->columns = lappend(cxt->columns, endcol);
+	}
+
+	/* The start column is never null */
+	if (cxt->sysperiod)
+		cxt->nnconstraints = lappend(cxt->nnconstraints,
+									 makeNotNullConstraint(makeString(cxt->sysperiod->startcolname)));
+}
+
+/*
  * transformPeriods
  *		Process the PERIOD FOR clauses of CREATE TABLE.
  *
@@ -1302,13 +1542,6 @@ makePeriodRangeColumn(ParseState *pstate, PeriodDef *period,
 	CaseWhen   *when;
 	A_Const    *empty;
 	TypeCast   *cast;
-
-	/* This is reserved for system time */
-	if (strcmp(period->periodname, "system_time") == 0)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("PERIOD FOR SYSTEM_TIME is not supported"),
-				 parser_errposition(pstate, period->location)));
 
 	if (strcmp(period->startcolname, period->endcolname) == 0)
 		ereport(ERROR,
@@ -1474,6 +1707,8 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 	char	   *comment;
 	bool		has_period;
 	FormData_pg_period period;
+	bool		copy_sysperiod;
+	FormData_pg_period sysperiod;
 	ParseCallbackState pcbstate;
 
 	setup_parser_errposition_callback(&pcbstate, cxt->pstate,
@@ -1520,6 +1755,22 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 
 	/* If there is a period, copy that rather than its hidden range column */
 	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
+
+	/* The columns of a system-time period need it to be generated columns */
+	copy_sysperiod = (table_like_clause->options & CREATE_TABLE_LIKE_GENERATED) &&
+		GetSystemPeriod(RelationGetRelid(relation), &sysperiod);
+	if (copy_sysperiod)
+	{
+		PeriodDef  *perdef = makeNode(PeriodDef);
+
+		perdef->periodname = pstrdup(NameStr(sysperiod.pername));
+		perdef->startcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, sysperiod.perstart - 1)->attname));
+		perdef->endcolname = pstrdup(NameStr(TupleDescAttr(tupleDesc, sysperiod.perend - 1)->attname));
+		perdef->location = table_like_clause->relation->location;
+		cxt->periods = lappend(cxt->periods, perdef);
+		cxt->periodpositions = lappend_int(cxt->periodpositions,
+										   list_length(cxt->columns));
+	}
 
 	/*
 	 * Insert the copied attributes into the cxt for the new table definition.
@@ -1578,8 +1829,12 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 		 * Although we don't transfer the column's default/generation
 		 * expression now, we need to mark it GENERATED if appropriate.
 		 */
-		if (attribute->atthasdef && attribute->attgenerated &&
-			(table_like_clause->options & CREATE_TABLE_LIKE_GENERATED))
+		if (copy_sysperiod && parent_attno == sysperiod.perstart)
+			def->generated = ATTRIBUTE_GENERATED_ROW_START;
+		else if (copy_sysperiod && parent_attno == sysperiod.perend)
+			def->generated = ATTRIBUTE_GENERATED_ROW_END;
+		else if (attribute->atthasdef && attribute->attgenerated &&
+				 (table_like_clause->options & CREATE_TABLE_LIKE_GENERATED))
 			def->generated = attribute->attgenerated;
 
 		/*
@@ -1722,6 +1977,8 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 	char	   *comment;
 	bool		has_period;
 	FormData_pg_period period;
+	bool		has_sysperiod;
+	FormData_pg_period sysperiod;
 
 	/*
 	 * Open the relation referenced by the LIKE clause.  We should still have
@@ -1744,6 +2001,7 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 	childrel = relation_openrv(heapRel, NoLock);
 
 	has_period = GetApplicationPeriod(RelationGetRelid(relation), &period);
+	has_sysperiod = GetSystemPeriod(RelationGetRelid(relation), &sysperiod);
 
 	/*
 	 * Construct a map from the LIKE relation's attnos to the child rel's.
@@ -1776,8 +2034,11 @@ expandTableLikeClause(RangeVar *heapRel, TableLikeClause *table_like_clause)
 
 			/*
 			 * If there is a period, its hidden column is complete already.
+			 * The same goes for the end column of a system-time period.
 			 */
 			if (has_period && parent_attno == period.perrange)
+				continue;
+			if (has_sysperiod && parent_attno == sysperiod.perend)
 				continue;
 
 			/*
@@ -3983,6 +4244,7 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 	cxt.columns = NIL;
 	cxt.periods = NIL;
 	cxt.periodpositions = NIL;
+	cxt.sysperiod = NULL;
 	cxt.ckconstraints = NIL;
 	cxt.nnconstraints = NIL;
 	cxt.fkconstraints = NIL;
@@ -4010,6 +4272,16 @@ transformAlterTableStmt(Oid relid, AlterTableStmt *stmt,
 					ColumnDef  *def = castNode(ColumnDef, cmd->def);
 
 					transformColumnDefinition(&cxt, def);
+
+					if (def->generated == ATTRIBUTE_GENERATED_ROW_START ||
+						def->generated == ATTRIBUTE_GENERATED_ROW_END)
+						ereport(ERROR,
+								(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+								 errmsg("cannot add column \"%s\" to a system-time period",
+										def->colname),
+								 errhint("%s adds the system-time period with its columns.",
+										 "ALTER TABLE ... SET SYSTEM VERSIONING"),
+								 parser_errposition(pstate, def->location)));
 
 					/*
 					 * If the column has a non-null default, we can't skip

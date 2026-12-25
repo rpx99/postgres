@@ -793,6 +793,16 @@ typedef struct PeriodDef
 } PeriodDef;
 
 /*
+ * SystemVersioningDef - WITH SYSTEM VERSIONING, SET SYSTEM VERSIONING
+ */
+typedef struct SystemVersioningDef
+{
+	NodeTag		type;
+	List	   *options;		/* list of DefElem */
+	ParseLoc	location;		/* parse location, or -1 if none/unknown */
+} SystemVersioningDef;
+
+/*
  * TableLikeClause - CREATE TABLE ( ... LIKE ... ) clause
  */
 typedef struct TableLikeClause
@@ -2474,6 +2484,8 @@ typedef enum AlterTableType
 	AT_DropColumn,				/* drop column */
 	AT_AddPeriod,				/* add period */
 	AT_DropPeriod,				/* drop period */
+	AT_SetSystemVersioning,		/* set system versioning */
+	AT_DropSystemVersioning,	/* drop system versioning */
 	AT_AddIndex,				/* add index */
 	AT_ReAddIndex,				/* internal to commands/tablecmds.c */
 	AT_AddConstraint,			/* add constraint */
@@ -2804,6 +2816,7 @@ typedef struct CreateStmt
 	List	   *nnconstraints;	/* NOT NULL constraints (ditto) */
 	List	   *periods;		/* periods (list of PeriodDef nodes) */
 	List	   *options;		/* options from WITH clause */
+	SystemVersioningDef *versioning;	/* WITH SYSTEM VERSIONING, or NULL */
 	OnCommitAction oncommit;	/* what do we do at COMMIT? */
 	char	   *tablespacename; /* table space to use, or NULL */
 	char	   *accessMethod;	/* table access method */

@@ -2938,7 +2938,7 @@ match_previous_words(int pattern_id,
 
 	/* If we have ALTER TABLE <sth> DROP, provide COLUMN or CONSTRAINT */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP"))
-		COMPLETE_WITH("COLUMN", "CONSTRAINT", "PERIOD FOR");
+		COMPLETE_WITH("COLUMN", "CONSTRAINT", "PERIOD FOR", "SYSTEM VERSIONING");
 	/* ALTER TABLE <sth> DROP PERIOD FOR <period> */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "PERIOD"))
 		COMPLETE_WITH("FOR");
@@ -3032,7 +3032,17 @@ match_previous_words(int pattern_id,
 	/* If we have ALTER TABLE <sth> SET, provide list of attributes and '(' */
 	else if (Matches("ALTER", "TABLE", MatchAny, "SET"))
 		COMPLETE_WITH("(", "ACCESS METHOD", "LOGGED", "SCHEMA",
-					  "TABLESPACE", "UNLOGGED", "WITH", "WITHOUT");
+					  "SYSTEM VERSIONING", "TABLESPACE", "UNLOGGED", "WITH",
+					  "WITHOUT");
+	/* ALTER TABLE <sth> SET SYSTEM VERSIONING ( ... ) */
+	else if (Matches("ALTER", "TABLE", MatchAny, "SET", "SYSTEM", "VERSIONING"))
+		COMPLETE_WITH("(");
+	else if (Matches("ALTER", "TABLE", MatchAny, "SET", "SYSTEM", "VERSIONING", "("))
+		COMPLETE_WITH("HISTORY TABLE", "HISTORY TABLESPACE",
+					  "TIME CONFLICT ERROR", "TIME CONFLICT ADJUST");
+	/* ALTER TABLE <sth> DROP SYSTEM VERSIONING */
+	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "SYSTEM", "VERSIONING"))
+		COMPLETE_WITH("DROP HISTORY", "KEEP HISTORY");
 
 	/*
 	 * If we have ALTER TABLE <sth> SET ACCESS METHOD provide a list of table

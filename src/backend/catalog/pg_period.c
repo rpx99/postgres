@@ -9,6 +9,9 @@
  * in WITHOUT OVERLAPS and PERIOD constraints, in exclusion constraints, in
  * FOR PORTION OF and in expressions.
  *
+ * The system-time period (PERIOD FOR SYSTEM_TIME (start, end)) consists of
+ * two generated columns only.  See execVersioning.c for what they are for.
+ *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
@@ -39,13 +42,14 @@
 
 /*
  * StorePeriod
- *		Create the pg_period entry of an application-time period.
+ *		Create the pg_period entry of a period.
  *
- * The columns and the CHECK constraint must exist already.  Returns the OID
+ * The columns and the CHECK constraint must exist already.  A system-time
+ * period has neither a range column nor a CHECK constraint.  Returns the OID
  * of the new entry.
  */
 Oid
-StorePeriod(Relation rel, const char *pername,
+StorePeriod(Relation rel, const char *pername, char pertype,
 			AttrNumber startattnum, AttrNumber endattnum,
 			AttrNumber rangeattnum, Oid rngtypid, Oid checkoid)
 {
@@ -67,7 +71,7 @@ StorePeriod(Relation rel, const char *pername,
 	values[Anum_pg_period_oid - 1] = ObjectIdGetDatum(periodId);
 	values[Anum_pg_period_perrelid - 1] = ObjectIdGetDatum(RelationGetRelid(rel));
 	values[Anum_pg_period_pername - 1] = NameGetDatum(&pername_data);
-	values[Anum_pg_period_pertype - 1] = CharGetDatum(PERIOD_APPLICATION);
+	values[Anum_pg_period_pertype - 1] = CharGetDatum(pertype);
 	values[Anum_pg_period_perstart - 1] = Int16GetDatum(startattnum);
 	values[Anum_pg_period_perend - 1] = Int16GetDatum(endattnum);
 	values[Anum_pg_period_perrange - 1] = Int16GetDatum(rangeattnum);
@@ -78,19 +82,32 @@ StorePeriod(Relation rel, const char *pername,
 	CatalogTupleInsert(pg_period, tuple);
 	heap_freetuple(tuple);
 
-	/*
-	 * The period goes away together with its hidden column.  That column in
-	 * turn depends on the start and end columns through its generation
-	 * expression, so there is no need to depend on them here.
-	 */
 	ObjectAddressSet(myself, PeriodRelationId, periodId);
-	ObjectAddressSubSet(referenced, RelationRelationId,
-						RelationGetRelid(rel), rangeattnum);
-	recordDependencyOn(&myself, &referenced, DEPENDENCY_AUTO);
+	if (pertype == PERIOD_SYSTEM)
+	{
+		/* The period goes away together with any of its columns */
+		ObjectAddressSubSet(referenced, RelationRelationId,
+							RelationGetRelid(rel), startattnum);
+		recordDependencyOn(&myself, &referenced, DEPENDENCY_AUTO);
+		ObjectAddressSubSet(referenced, RelationRelationId,
+							RelationGetRelid(rel), endattnum);
+		recordDependencyOn(&myself, &referenced, DEPENDENCY_AUTO);
+	}
+	else
+	{
+		/*
+		 * The period goes away together with its hidden column.  That column
+		 * in turn depends on the start and end columns through its generation
+		 * expression, so there is no need to depend on them here.
+		 */
+		ObjectAddressSubSet(referenced, RelationRelationId,
+							RelationGetRelid(rel), rangeattnum);
+		recordDependencyOn(&myself, &referenced, DEPENDENCY_AUTO);
 
-	/* The CHECK constraint is part of the period */
-	ObjectAddressSet(referenced, ConstraintRelationId, checkoid);
-	recordDependencyOn(&referenced, &myself, DEPENDENCY_INTERNAL);
+		/* The CHECK constraint is part of the period */
+		ObjectAddressSet(referenced, ConstraintRelationId, checkoid);
+		recordDependencyOn(&referenced, &myself, DEPENDENCY_INTERNAL);
+	}
 
 	InvokeObjectPostCreateHook(PeriodRelationId, periodId, 0);
 
@@ -158,14 +175,11 @@ RenamePeriod(Oid relid, const char *oldname, const char *newname)
 }
 
 /*
- * GetApplicationPeriod
- *		Look up the application-time period of a table.
- *
- * Returns false if there is none.  There can be at most one.  "period" can be
- * NULL if the caller only wants to know whether there is a period.
+ * GetPeriodOfType
+ *		Common guts of GetApplicationPeriod and GetSystemPeriod.
  */
-bool
-GetApplicationPeriod(Oid relid, FormData_pg_period *period)
+static bool
+GetPeriodOfType(Oid relid, char pertype, FormData_pg_period *period)
 {
 	CatCList   *list;
 	bool		found = false;
@@ -175,7 +189,7 @@ GetApplicationPeriod(Oid relid, FormData_pg_period *period)
 	{
 		Form_pg_period perform = (Form_pg_period) GETSTRUCT(&list->members[i]->tuple);
 
-		if (perform->pertype == PERIOD_APPLICATION)
+		if (perform->pertype == pertype)
 		{
 			if (period)
 				memcpy(period, perform, sizeof(FormData_pg_period));
@@ -186,6 +200,29 @@ GetApplicationPeriod(Oid relid, FormData_pg_period *period)
 	ReleaseCatCacheList(list);
 
 	return found;
+}
+
+/*
+ * GetApplicationPeriod
+ *		Look up the application-time period of a table.
+ *
+ * Returns false if there is none.  There can be at most one.  "period" can be
+ * NULL if the caller only wants to know whether there is a period.
+ */
+bool
+GetApplicationPeriod(Oid relid, FormData_pg_period *period)
+{
+	return GetPeriodOfType(relid, PERIOD_APPLICATION, period);
+}
+
+/*
+ * GetSystemPeriod
+ *		Look up the system-time period of a table, like GetApplicationPeriod.
+ */
+bool
+GetSystemPeriod(Oid relid, FormData_pg_period *period)
+{
+	return GetPeriodOfType(relid, PERIOD_SYSTEM, period);
 }
 
 /*
@@ -200,15 +237,21 @@ GetPeriodUsingColumn(Oid relid, AttrNumber attnum, FormData_pg_period *period)
 {
 	FormData_pg_period perform;
 
-	if (!GetApplicationPeriod(relid, &perform))
-		return false;
-	if (perform.perstart != attnum &&
-		perform.perend != attnum &&
-		perform.perrange != attnum)
-		return false;
-	if (period)
-		*period = perform;
-	return true;
+	Assert(attnum > 0);
+
+	if ((GetApplicationPeriod(relid, &perform) &&
+		 (perform.perstart == attnum ||
+		  perform.perend == attnum ||
+		  perform.perrange == attnum)) ||
+		(GetSystemPeriod(relid, &perform) &&
+		 (perform.perstart == attnum ||
+		  perform.perend == attnum)))
+	{
+		if (period)
+			*period = perform;
+		return true;
+	}
+	return false;
 }
 
 /*
@@ -243,24 +286,21 @@ MakePeriodCheckName(const char *pername)
 }
 
 /*
- * GetPeriodColumnAddress
- *		Return the address of the hidden range column of a period.
+ * GetPeriodRelation
+ *		Return the table that a period belongs to.
  *
- * Returns InvalidObjectAddress if there is no such period.
+ * Returns InvalidOid if there is no such period.
  */
-ObjectAddress
-GetPeriodColumnAddress(Oid periodId)
+Oid
+GetPeriodRelation(Oid periodId)
 {
-	ObjectAddress result = InvalidObjectAddress;
+	Oid			result = InvalidOid;
 	HeapTuple	tuple;
 
 	tuple = SearchSysCache1(PERIODOID, ObjectIdGetDatum(periodId));
 	if (HeapTupleIsValid(tuple))
 	{
-		Form_pg_period perform = (Form_pg_period) GETSTRUCT(tuple);
-
-		ObjectAddressSubSet(result, RelationRelationId,
-							perform->perrelid, perform->perrange);
+		result = ((Form_pg_period) GETSTRUCT(tuple))->perrelid;
 		ReleaseSysCache(tuple);
 	}
 

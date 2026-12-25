@@ -240,6 +240,19 @@ MAKE_SYSCACHE(ATTNUM, pg_attribute_relid_attnum_index, 128);
 #define		  ATTRIBUTE_GENERATED_VIRTUAL	'v'
 
 /*
+ * GENERATED ALWAYS AS ROW START.  Such a column is stored, but it has no
+ * generation expression: it gets the system time of the change.
+ */
+#define		  ATTRIBUTE_GENERATED_ROW_START 'r'
+
+/*
+ * GENERATED ALWAYS AS ROW END.  This is used only while CREATE TABLE is being
+ * parsed.  Since the end is always infinity in the table itself, this becomes
+ * a virtual generated column.
+ */
+#define		  ATTRIBUTE_GENERATED_ROW_END	'e'
+
+/*
  * Reserved attoptions key used, in the back branches, to store the attribute
  * version.  See attoptions_get_version() and
  * src/backend/catalog/README.attver.md.

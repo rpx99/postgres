@@ -613,7 +613,8 @@ RelationBuildTupleDesc(Relation relation)
 		/* Update constraint/default info */
 		if (attp->attnotnull)
 			constr->has_not_null = true;
-		if (attp->attgenerated == ATTRIBUTE_GENERATED_STORED)
+		if (attp->attgenerated == ATTRIBUTE_GENERATED_STORED ||
+			attp->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
 			constr->has_generated_stored = true;
 		if (attp->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
 			constr->has_generated_virtual = true;
@@ -2002,6 +2003,7 @@ formrdesc(const char *relationName, Oid relationReltype,
 	relation->rd_rel->relispopulated = true;
 
 	relation->rd_rel->relreplident = REPLICA_IDENTITY_NOTHING;
+	relation->rd_rel->relversioning = RELVERSIONING_NONE;
 	relation->rd_rel->relpages = 0;
 	relation->rd_rel->reltuples = -1;
 	relation->rd_rel->relallvisible = 0;
@@ -3731,6 +3733,8 @@ RelationBuildLocalRelation(const char *relname,
 		rel->rd_rel->relreplident = REPLICA_IDENTITY_DEFAULT;
 	else
 		rel->rd_rel->relreplident = REPLICA_IDENTITY_NOTHING;
+
+	rel->rd_rel->relversioning = RELVERSIONING_NONE;
 
 	/*
 	 * Insert relation physical and logical identifiers (OIDs) into the right

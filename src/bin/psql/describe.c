@@ -23,10 +23,12 @@
 #include "catalog/pg_collation_d.h"
 #include "catalog/pg_constraint_d.h"
 #include "catalog/pg_default_acl_d.h"
+#include "catalog/pg_period_d.h"
 #include "catalog/pg_proc_d.h"
 #include "catalog/pg_publication_d.h"
 #include "catalog/pg_statistic_ext_d.h"
 #include "catalog/pg_subscription_d.h"
+#include "catalog/pg_system_versioning_d.h"
 #include "catalog/pg_type_d.h"
 #include "common.h"
 #include "common/logging.h"
@@ -1595,6 +1597,7 @@ describeOneTableDetails(const char *schemaname,
 	printTableContent cont;
 	bool		printTableInitialized = false;
 	bool		has_periods = false;
+	bool		has_versioning = false;
 	int			i;
 	char	   *view_def = NULL;
 	char	   *headers[12];
@@ -1930,23 +1933,31 @@ describeOneTableDetails(const char *schemaname,
 	}
 
 	/*
-	 * Servers of the same major version might lack INVISIBLE columns and
-	 * periods, so the version number isn't sufficient to know.
+	 * Servers of the same major version might lack INVISIBLE columns, periods
+	 * and system versioning, so the version number isn't sufficient to know.
 	 */
 	if (pset.sversion >= 190000 &&
 		(tableinfo.relkind == RELKIND_RELATION ||
 		 tableinfo.relkind == RELKIND_FOREIGN_TABLE ||
 		 tableinfo.relkind == RELKIND_PARTITIONED_TABLE))
 	{
-		addQueryComment(&buf, "Check if the server has invisible columns and periods");
+		addQueryComment(&buf, "Check if the server has invisible columns, periods and system versioning");
 		appendPQExpBufferStr(&buf,
-							 "SELECT 1 FROM pg_catalog.pg_attribute\n"
-							 "WHERE attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass"
-							 " AND attname = 'attinvisible';");
+							 "SELECT attname FROM pg_catalog.pg_attribute\n"
+							 "WHERE (attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass"
+							 " AND attname = 'attinvisible')\n"
+							 "  OR (attrelid = 'pg_catalog.pg_class'::pg_catalog.regclass"
+							 " AND attname = 'relversioning');");
 		res = PSQLexec(buf.data);
 		if (!res)
 			goto error_return;
-		has_periods = PQntuples(res) > 0;
+		for (i = 0; i < PQntuples(res); i++)
+		{
+			if (strcmp(PQgetvalue(res, i, 0), "attinvisible") == 0)
+				has_periods = true;
+			else
+				has_versioning = true;
+		}
 		PQclear(res);
 		res = NULL;
 	}
@@ -1993,7 +2004,12 @@ describeOneTableDetails(const char *schemaname,
 		else
 			appendPQExpBufferStr(&buf, ",\n  ''::pg_catalog.char AS attidentity");
 		attidentity_col = cols++;
-		if (pset.sversion >= 120000)
+		if (has_versioning)
+			appendPQExpBuffer(&buf, ",\n  CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_period p"
+							  " WHERE p.perrelid = a.attrelid AND p.pertype = '%c' AND p.perend = a.attnum)"
+							  " THEN '%c' ELSE a.attgenerated END AS attgenerated",
+							  PERIOD_SYSTEM, ATTRIBUTE_GENERATED_ROW_END);
+		else if (pset.sversion >= 120000)
 			appendPQExpBufferStr(&buf, ",\n  a.attgenerated");
 		else
 			appendPQExpBufferStr(&buf, ",\n  ''::pg_catalog.char AS attgenerated");
@@ -2216,6 +2232,10 @@ describeOneTableDetails(const char *schemaname,
 									   PQgetvalue(res, i, attrdef_col));
 				mustfree = true;
 			}
+			else if (generated[0] == ATTRIBUTE_GENERATED_ROW_START)
+				default_str = "generated always as row start";
+			else if (generated[0] == ATTRIBUTE_GENERATED_ROW_END)
+				default_str = "generated always as row end";
 			else
 				default_str = PQgetvalue(res, i, attrdef_col);
 
@@ -2644,6 +2664,36 @@ describeOneTableDetails(const char *schemaname,
 				else
 					printfPQExpBuffer(&buf, _("Invisible columns: %s"),
 									  PQgetvalue(result, i, 1));
+				printTableAddFooter(&cont, buf.data);
+			}
+			PQclear(result);
+		}
+
+		/* print the history table, or the table that this is the history of */
+		if (has_versioning)
+		{
+			addQueryComment(&buf, "Get system versioning of this table");
+			appendPQExpBuffer(&buf,
+							  "SELECT svrelid = '%s', svconflict,\n"
+							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass\n"
+							  "FROM pg_catalog.pg_system_versioning\n"
+							  "WHERE '%s' IN (svrelid, svhistrelid);",
+							  oid, oid);
+			result = PSQLexec(buf.data);
+			if (!result)
+				goto error_return;
+
+			if (PQntuples(result) > 0)
+			{
+				if (strcmp(PQgetvalue(result, 0, 0), "t") != 0)
+					printfPQExpBuffer(&buf, _("History of system-versioned table: %s"),
+									  PQgetvalue(result, 0, 3));
+				else if (PQgetvalue(result, 0, 1)[0] == TIME_CONFLICT_ADJUST)
+					printfPQExpBuffer(&buf, _("System versioning with history table: %s (TIME CONFLICT ADJUST)"),
+									  PQgetvalue(result, 0, 2));
+				else
+					printfPQExpBuffer(&buf, _("System versioning with history table: %s"),
+									  PQgetvalue(result, 0, 2));
 				printTableAddFooter(&cont, buf.data);
 			}
 			PQclear(result);

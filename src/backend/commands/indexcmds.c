@@ -826,6 +826,17 @@ DefineIndex(ParseState *pstate,
 				 errmsg("only shared relations can be placed in pg_global tablespace")));
 
 	/*
+	 * The rows of a history table must not be subject to any condition, or
+	 * else the table they come from could not be changed any more.
+	 */
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY &&
+		(stmt->unique || exclusion))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot create unique index or exclusion constraint on history table \"%s\"",
+						RelationGetRelationName(rel))));
+
+	/*
 	 * Choose the index column names.
 	 */
 	indexColNames = ChooseIndexColumnNames(allIndexParams);
