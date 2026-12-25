@@ -39,6 +39,7 @@ OBJS = \
 	extension.o \
 	foreigncmds.o \
 	functioncmds.o \
+	historycheck.o \
 	historycmds.o \
 	indexcmds.o \
 	lockcmds.o \

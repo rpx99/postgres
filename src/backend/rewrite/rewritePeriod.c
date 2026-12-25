@@ -91,6 +91,7 @@ typedef struct find_view_period_context
 {
 	PeriodSelection *ps;
 	bool		found;
+	bool		for_definition; /* see LookupPeriodSelection() */
 } find_view_period_context;
 
 typedef struct push_down_context
@@ -139,7 +140,8 @@ find_view_period_walker(Node *node, find_view_period_context *context)
 			PeriodSelection ps = *context->ps;
 
 			/* Of a table, only a period counts, not any range column */
-			if (LookupPeriodSelection(rel, &ps) && ps.attnum == 0)
+			if (LookupPeriodSelection(rel, &ps, context->for_definition) &&
+				ps.attnum == 0)
 			{
 				context->ps->system = ps.system;
 				context->ps->boundtype = ps.boundtype;
@@ -160,9 +162,15 @@ find_view_period_walker(Node *node, find_view_period_context *context)
  *		Find the period or range column that ps->name refers to.
  *
  * Fills in the fields of *ps about it.  Returns false if there is none.
+ *
+ * Without system versioning, a period for system time doesn't count.  But if
+ * "for_definition" is true, it does.  That's for parse analysis, since a view
+ * can be created before its tables have got system versioning.  That happens
+ * while restoring a dump.  If it's still missing when the rewriter sees the
+ * query, MakePeriodSubquery() or PushDownPeriodSelections() will complain.
  */
 bool
-LookupPeriodSelection(Relation rel, PeriodSelection *ps)
+LookupPeriodSelection(Relation rel, PeriodSelection *ps, bool for_definition)
 {
 	AttrNumber	attnum;
 	Form_pg_attribute att;
@@ -181,6 +189,7 @@ LookupPeriodSelection(Relation rel, PeriodSelection *ps)
 
 		context.ps = ps;
 		context.found = false;
+		context.for_definition = for_definition;
 		if (rel->rd_rules)		/* could be missing while restoring a dump */
 			(void) find_view_period_walker((Node *) get_view_query(rel),
 										   &context);
@@ -205,7 +214,7 @@ LookupPeriodSelection(Relation rel, PeriodSelection *ps)
 			ReleaseSysCache(tuple);
 
 			/* Without system versioning there are no old versions */
-			return !ps->system ||
+			return !ps->system || for_definition ||
 				rel->rd_rel->relversioning == RELVERSIONING_CURRENT;
 		}
 	}
@@ -1118,7 +1127,7 @@ default_period_selection(Relation rel, const char *name, Node *time)
 	ps->name = pstrdup(name);
 	ps->start = time;
 	ps->location = -1;
-	if (!LookupPeriodSelection(rel, ps))
+	if (!LookupPeriodSelection(rel, ps, false))
 		elog(ERROR, "table \"%s\" has no period \"%s\"",
 			 RelationGetRelationName(rel), name);
 
@@ -1227,7 +1236,7 @@ PeriodSelectionsNeedHistory(RangeTblEntry *rte, Relation view)
 		PeriodSelection ps = {.type = T_PeriodSelection};
 
 		ps.name = SYSTEM_PERIOD_NAME;
-		return LookupPeriodSelection(view, &ps) && ps.system;
+		return LookupPeriodSelection(view, &ps, false) && ps.system;
 	}
 
 	return false;
@@ -1323,7 +1332,7 @@ push_down_walker(Node *node, push_down_context *context)
 			PeriodSelection *ps = copyObject(outer);
 			bool		own = false;
 
-			if (!LookupPeriodSelection(rel, ps) || ps->attnum != 0)
+			if (!LookupPeriodSelection(rel, ps, false) || ps->attnum != 0)
 				continue;
 			context->found[foreach_current_index(outer)] = true;
 

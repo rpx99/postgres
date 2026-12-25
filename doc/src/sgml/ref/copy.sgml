@@ -124,6 +124,11 @@ COPY { <replaceable class="parameter">table_name</replaceable> [ ( <replaceable 
       linkend="ddl-invisible-columns">invisible</link> columns will be
       copied.
      </para>
+     <para>
+      The columns of a system-time period can be named, although they are
+      generated.  <command>COPY FROM</command> then takes the system times from
+      the input, see <xref linkend="ddl-system-versioning-import"/>.
+     </para>
     </listitem>
    </varlistentry>
 

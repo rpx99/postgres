@@ -1,0 +1,643 @@
+Parsed test spec with 3 sessions
+
+starting permutation: rc1 rc2 old1 upd2 c1 c2 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC');
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: rr1 rr2 old1 upd2 c1 c2 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC');
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: sr1 sr2 old1 upd2 c1 c2 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC');
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: rc1 rc2 upd2 old1 c2 c1 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1;
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step old1: <... completed>
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: rr1 rr2 upd2 old1 c2 c1 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1;
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step old1: <... completed>
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: sr1 sr2 upd2 old1 c2 c1 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step upd2: UPDATE imp SET v = 'b' WHERE id = 1;
+step old1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (1, 'o', '2010-01-01 UTC', '2015-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step old1: <... completed>
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|o|t  |t    
+ 1|a|f  |t    
+ 1|b|f  |f    
+ 2|a|f  |f    
+(4 rows)
+
+
+starting permutation: rc1 rc2 over1 old2 c1 c2 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step old2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: rr1 rr2 over1 old2 c1 c2 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step old2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: sr1 sr2 over1 old2 c1 c2 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step old2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: rc1 rc2 old2 over1 c2 c1 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |t    
+(3 rows)
+
+
+starting permutation: rr1 rr2 old2 over1 c2 c1 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |t    
+(3 rows)
+
+
+starting permutation: sr1 sr2 old2 over1 c2 c1 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step old2: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC', '2013-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |t    
+(3 rows)
+
+
+starting permutation: rc1 rc2 over1 new2 c1 c2 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step new2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: rr1 rr2 over1 new2 c1 c2 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step new2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: sr1 sr2 over1 new2 c1 c2 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC');
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC'); <waiting ...>
+step c1: COMMIT;
+step new2: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c2: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|o|t  |t    
+(3 rows)
+
+
+starting permutation: rc1 rc2 new2 over1 c2 c1 check show
+step rc1: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step rc2: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |f    
+(3 rows)
+
+
+starting permutation: rr1 rr2 new2 over1 c2 c1 check show
+step rr1: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |f    
+(3 rows)
+
+
+starting permutation: sr1 sr2 new2 over1 c2 c1 check show
+step sr1: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step sr2: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT count(*) FROM imp;
+count
+-----
+    2
+(1 row)
+
+step new2: INSERT INTO imp (id, v, sys_start) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'p', '2012-01-01 UTC');
+step over1: INSERT INTO imp (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+			  VALUES (3, 'o', '2010-01-01 UTC', '2021-01-01 UTC'); <waiting ...>
+step c2: COMMIT;
+step over1: <... completed>
+ERROR:  system time of a row for table "imp" overlaps that of another version with the same key
+step c1: COMMIT;
+step check: SELECT * FROM pg_check_versioning('imp');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+step show: SELECT id, v, sys_start < '2020-01-01 UTC' AS old, sys_end < 'infinity' AS ended
+			  FROM imp FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|v|old|ended
+--+-+---+-----
+ 1|a|f  |f    
+ 2|a|f  |f    
+ 3|p|t  |f    
+(3 rows)
+

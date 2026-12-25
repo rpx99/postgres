@@ -111,6 +111,8 @@ class="parameter">referential_action</replaceable> ] [ ON UPDATE <replaceable cl
 
 { HISTORY TABLE <replaceable class="parameter">history_table_name</replaceable> |
   HISTORY TABLESPACE <replaceable class="parameter">tablespace_name</replaceable> |
+  HISTORY FROM '<replaceable class="parameter">timestamp</replaceable>' |
+  HISTORY NOT VALID |
   TIME CONFLICT { ERROR | ADJUST } }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
@@ -1687,6 +1689,9 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          <para>
           The name of the history table, which must not exist yet.  The default
           is the name of the table with <literal>_history</literal> appended.
+          An existing history table can be used with <link
+          linkend="sql-altertable-desc-set-system-versioning"><command>ALTER
+          TABLE</command></link>.
          </para>
         </listitem>
        </varlistentry>
@@ -1696,6 +1701,31 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
         <listitem>
          <para>
           The tablespace of the history table and its indexes.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>HISTORY FROM '<replaceable class="parameter">timestamp</replaceable>'</literal></term>
+        <listitem>
+         <para>
+          The system time from which on the history is complete.  The default is
+          that of the current transaction.  An earlier time is useful if old
+          versions of the rows are taken over from elsewhere.  The system has to
+          believe this; <link
+          linkend="functions-pg-system-time"><function>pg_history_complete</function></link>
+          uses it.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>HISTORY NOT VALID</literal></term>
+        <listitem>
+         <para>
+          Only useful with an existing history table, see <link
+          linkend="sql-altertable-desc-set-system-versioning"><command>ALTER
+          TABLE</command></link>.
          </para>
         </listitem>
        </varlistentry>

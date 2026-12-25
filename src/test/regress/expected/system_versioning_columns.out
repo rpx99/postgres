@@ -47,7 +47,7 @@ System versioning with history table: svc_history
  sys_start | timestamp with time zone |           | not null | 
  sys_end   | timestamp with time zone |           | not null | 
 Indexes:
-    "svc_history_id_sys_end_idx" btree (id, sys_end)
+    "svc_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
     "svc_history_sys_end_idx" brin (sys_end)
 History of system-versioned table: svc
 
@@ -201,11 +201,11 @@ UPDATE svc SET lastp = 3;
 ERROR:  insert or update on table "svc" violates foreign key constraint "svc_lastp_fkey"
 DETAIL:  Key (lastp)=(3) is not present in table "svc_p".
 SELECT indexdef FROM pg_indexes WHERE tablename = 'svc_history' ORDER BY indexdef COLLATE "C";
-                                         indexdef                                          
--------------------------------------------------------------------------------------------
- CREATE INDEX svc_history_id_sys_end_idx ON public.svc_history USING btree (id, sys_end)
+                                            indexdef                                            
+------------------------------------------------------------------------------------------------
  CREATE INDEX svc_history_pid_sys_end_idx ON public.svc_history USING btree (pid, sys_end)
  CREATE INDEX svc_history_sys_end_idx ON public.svc_history USING brin (sys_end)
+ CREATE UNIQUE INDEX svc_history_id_sys_end_idx ON public.svc_history USING btree (id, sys_end)
 (3 rows)
 
 DROP TABLE svc, svc_p;

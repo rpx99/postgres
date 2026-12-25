@@ -32,7 +32,8 @@ typedef struct PeriodDefaults
 extern PGDLLIMPORT char *default_system_time;
 extern PGDLLIMPORT char *default_valid_time;
 
-extern bool LookupPeriodSelection(Relation rel, PeriodSelection *ps);
+extern bool LookupPeriodSelection(Relation rel, PeriodSelection *ps,
+								  bool for_definition);
 extern bool PeriodSelectionsKeepKeys(List *selections);
 extern void AddDefaultPeriodSelections(RangeTblEntry *rte, Relation rel);
 extern bool PeriodSelectionsNeedSubquery(RangeTblEntry *rte);

@@ -23,6 +23,7 @@
 #include "access/tupconvert.h"
 #include "access/xlog.h"
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_period.h"
 #include "commands/copyapi.h"
 #include "commands/progress.h"
 #include "executor/execdesc.h"
@@ -1080,6 +1081,20 @@ BeginCopyTo(ParseState *pstate,
 
 	/* Generate or convert list of attributes to process */
 	cstate->attnumlist = CopyGetAttnums(tupDesc, cstate->rel, attnamelist);
+
+	/* The end of system time isn't stored, so it can't be copied */
+	foreach_int(attnum, cstate->attnumlist)
+	{
+		Form_pg_attribute attr = TupleDescAttr(tupDesc, attnum - 1);
+
+		if (attr->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+					 errmsg("column \"%s\" is a generated column",
+							NameStr(attr->attname)),
+					 errdetail("The end of system time cannot be used in COPY TO, because it is always infinity."),
+					 errhint("Try the COPY (SELECT ...) TO variant.")));
+	}
 
 	/* Set up JSON-specific state */
 	if (cstate->opts.format == COPY_FORMAT_JSON)

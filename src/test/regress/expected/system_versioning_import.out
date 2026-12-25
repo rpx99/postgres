@@ -1,0 +1,781 @@
+--
+-- Rows with given system times, and existing tables as history tables
+--
+SET timezone = 'UTC';
+SET datestyle = 'ISO, YMD';
+--
+-- INSERT ... OVERRIDING SYSTEM VALUE
+--
+CREATE TABLE svi (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+CREATE FUNCTION svi_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % %', TG_WHEN, TG_OP, NEW;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER svi_before BEFORE INSERT ON svi
+  FOR EACH ROW EXECUTE FUNCTION svi_trigger();
+-- not by accident
+INSERT INTO svi (id, x, sys_start) VALUES (1, 'a', '2020-01-01');
+ERROR:  cannot insert a non-DEFAULT value into column "sys_start"
+DETAIL:  Column "sys_start" is a generated column.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+INSERT INTO svi (id, x, sys_start) OVERRIDING USER VALUE VALUES (1, 'a', '2020-01-01');
+ERROR:  cannot insert a non-DEFAULT value into column "sys_start"
+DETAIL:  Column "sys_start" is a generated column.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+-- a current row, and an old one, which doesn't fire triggers
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (1, 'b', '2021-01-01');
+NOTICE:  BEFORE INSERT (1,b,"2021-01-01 00:00:00+00",)
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'a', '2020-01-01', '2021-01-01');
+-- both, where the end tells which is which
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (2, 'a', '2020-01-01', '2021-01-01'),
+         (2, 'b', '2021-01-01', 'infinity'),
+         (3, 'a', '-infinity', '2021-01-01'),
+         (3, 'b', '2022-01-01', NULL);
+NOTICE:  BEFORE INSERT (2,b,"2021-01-01 00:00:00+00",infinity)
+NOTICE:  BEFORE INSERT (3,b,"2022-01-01 00:00:00+00",)
+SELECT *, sys_start FROM svi ORDER BY id;
+ id | x |       sys_start        
+----+---+------------------------
+  1 | b | 2021-01-01 00:00:00+00
+  2 | b | 2021-01-01 00:00:00+00
+  3 | b | 2022-01-01 00:00:00+00
+(3 rows)
+
+SELECT * FROM svi_history ORDER BY id;
+ id | x |       sys_start        |        sys_end         
+----+---+------------------------+------------------------
+  1 | a | 2020-01-01 00:00:00+00 | 2021-01-01 00:00:00+00
+  2 | a | 2020-01-01 00:00:00+00 | 2021-01-01 00:00:00+00
+  3 | a | -infinity              | 2021-01-01 00:00:00+00
+(3 rows)
+
+SELECT id, x FROM svi FOR SYSTEM_TIME AS OF '2020-06-01' ORDER BY id;
+ id | x 
+----+---
+  1 | a
+  2 | a
+  3 | a
+(3 rows)
+
+-- INSERT ... SELECT, and DEFAULT for the current time
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE
+  SELECT id + 10, x, sys_start FROM svi WHERE id = 1;
+NOTICE:  BEFORE INSERT (11,b,"2021-01-01 00:00:00+00",)
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (12, 'x', DEFAULT);
+NOTICE:  BEFORE INSERT (12,x,,)
+SELECT id, x, sys_start < now() - interval '1 year' AS old FROM svi WHERE id > 10 ORDER BY id;
+ id | x | old 
+----+---+-----
+ 11 | b | t
+ 12 | x | f
+(2 rows)
+
+-- normal life goes on
+UPDATE svi SET x = 'c' WHERE id = 1;
+SELECT x, sys_start FROM svi_history WHERE id = 1 ORDER BY sys_start;
+ x |       sys_start        
+---+------------------------
+ a | 2020-01-01 00:00:00+00
+ b | 2021-01-01 00:00:00+00
+(2 rows)
+
+-- errors
+INSERT INTO svi (id, x, sys_end) OVERRIDING SYSTEM VALUE VALUES (4, 'a', '2021-01-01');
+ERROR:  column "sys_end" cannot be given without column "sys_start"
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'a', '2021-01-01', '2021-01-01');
+ERROR:  start of system time must be less than its end
+DETAIL:  The row has a system time from 2021-01-01 00:00:00+00 to 2021-01-01 00:00:00+00.
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'a', NULL, '2021-01-01');
+ERROR:  null value for the start of system time in table "svi"
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (4, 'a', NULL);
+NOTICE:  BEFORE INSERT (4,a,,)
+ERROR:  null value for the start of system time in table "svi"
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (4, 'a', 'infinity');
+NOTICE:  BEFORE INSERT (4,a,infinity,)
+ERROR:  system time infinity is in the future
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'a', '2021-01-01', '2999-01-01');
+ERROR:  system time 2999-01-01 00:00:00+00 is in the future
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'a', '2020-01-01', '2021-01-01') RETURNING id;
+ERROR:  column "sys_end" cannot be given in INSERT with RETURNING
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'a', '2020-01-01', '2021-01-01') ON CONFLICT DO NOTHING;
+ERROR:  column "sys_end" cannot be given in INSERT with ON CONFLICT
+MERGE INTO svi USING (VALUES (4)) v(id) ON svi.id = v.id
+  WHEN NOT MATCHED THEN INSERT (id, x, sys_start) OVERRIDING SYSTEM VALUE
+    VALUES (4, 'a', '2021-01-01');
+ERROR:  cannot insert a non-DEFAULT value into column "sys_start"
+DETAIL:  Column "sys_start" is a generated column.
+-- overlaps with an old version, with the current one, and with a new one
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (2, 'x', '2020-02-01', '2020-03-01');
+ERROR:  system time of a row for table "svi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-02-01 00:00:00+00 to 2020-03-01 00:00:00+00, and the other version one from 2020-01-01 00:00:00+00 to 2021-01-01 00:00:00+00.
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (2, 'x', '2021-02-01', '2021-03-01');
+ERROR:  system time of a row for table "svi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2021-02-01 00:00:00+00 to 2021-03-01 00:00:00+00, and the other version one from 2021-01-01 00:00:00+00 to infinity.
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (3, 'x', '2023-01-01');
+NOTICE:  BEFORE INSERT (3,x,"2023-01-01 00:00:00+00",)
+ERROR:  duplicate key value violates unique constraint "svi_pkey"
+DETAIL:  Key (id)=(3) already exists.
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'x', '2020-01-01', '2021-01-01'), (5, 'x', '2020-02-01', '2020-03-01');
+ERROR:  system time of a row for table "svi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-01-01 00:00:00+00 to 2021-01-01 00:00:00+00, and the other version one from 2020-02-01 00:00:00+00 to 2020-03-01 00:00:00+00.
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'x', '2020-01-01', '2021-01-01'), (5, 'x', '2020-02-01', NULL);
+NOTICE:  BEFORE INSERT (5,x,"2020-02-01 00:00:00+00",)
+ERROR:  system time of a row for table "svi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-01-01 00:00:00+00 to 2021-01-01 00:00:00+00, and the other version one from 2020-02-01 00:00:00+00 to infinity.
+SELECT count(*) FROM svi_history WHERE id > 3;
+ count 
+-------
+     0
+(1 row)
+
+-- with an application-time period
+CREATE TABLE svi_bi (
+  id int4range, x text, f date, t date,
+  PERIOD FOR valid (f, t),
+  PRIMARY KEY (id, valid WITHOUT OVERLAPS)
+) WITH SYSTEM VERSIONING;
+INSERT INTO svi_bi (id, x, f, t, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  ('[1,2)', 'a', '2020-01-01', '2021-01-01', '2020-01-01', '2020-02-01'),
+  ('[1,2)', 'b', '2021-01-01', '2022-01-01', '2020-01-01', '2020-02-01'),
+  ('[1,2)', 'c', '2020-01-01', '2022-01-01', '2020-02-01', NULL);
+SELECT * FROM svi_bi FOR SYSTEM_TIME AS OF '2020-01-15' ORDER BY f;
+  id   | x |     f      |     t      
+-------+---+------------+------------
+ [1,2) | a | 2020-01-01 | 2021-01-01
+ [1,2) | b | 2021-01-01 | 2022-01-01
+(2 rows)
+
+\d svi_bi_history
+                     Table "public.svi_bi_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ id        | int4range                |           |          | 
+ x         | text                     |           |          | 
+ f         | date                     |           |          | 
+ t         | date                     |           |          | 
+ valid     | daterange                |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_bi_history_id_sys_end_f_idx" UNIQUE, btree (id, sys_end, f) REPLICA IDENTITY
+    "svi_bi_history_sys_end_idx" brin (sys_end)
+Invisible columns: valid
+History of system-versioned table: svi_bi
+
+INSERT INTO svi_bi (id, x, f, t, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  ('[1,2)', 'x', '2020-06-01', '2020-07-01', '2019-01-01', '2020-01-02');
+ERROR:  system time of a row for table "svi_bi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2019-01-01 00:00:00+00 to 2020-01-02 00:00:00+00, and the other version one from 2020-01-01 00:00:00+00 to 2020-02-01 00:00:00+00.
+INSERT INTO svi_bi (id, x, f, t, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  ('[1,2)', 'x', '2021-01-01', '2020-01-01', '2019-01-01', '2019-01-02');
+ERROR:  old version of a row for table "svi_bi" has an empty or incomplete period "valid"
+SELECT * FROM pg_check_versioning('svi_bi');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- partitions
+CREATE TABLE svi_part (id int PRIMARY KEY, x text) PARTITION BY RANGE (id) WITH SYSTEM VERSIONING;
+CREATE TABLE svi_part1 PARTITION OF svi_part FOR VALUES FROM (0) TO (10);
+INSERT INTO svi_part (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'a', '2020-01-01', '2021-01-01'), (1, 'b', '2021-01-01', NULL);
+INSERT INTO svi_part1 (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (2, 'a', '2020-01-01', '2021-01-01'), (2, 'b', '2021-01-01', NULL);
+INSERT INTO svi_part1 (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (11, 'a', '2020-01-01', '2021-01-01');
+ERROR:  new row for relation "svi_part1" violates partition constraint
+DETAIL:  Failing row contains (11, a, 2020-01-01 00:00:00+00, virtual).
+SELECT tableoid::regclass, * FROM svi_part FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+     tableoid     | id | x 
+------------------+----+---
+ svi_part_history |  1 | a
+ svi_part1        |  1 | b
+ svi_part_history |  2 | a
+ svi_part1        |  2 | b
+(4 rows)
+
+SELECT * FROM pg_check_versioning('svi_part');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+SELECT * FROM pg_check_versioning('svi_part1');
+ERROR:  cannot check the history of partition "svi_part1" alone
+HINT:  Check the partitioned table "svi_part" instead.
+-- a view doesn't pass system times on
+CREATE VIEW svi_view AS SELECT id, x, sys_start FROM svi;
+INSERT INTO svi_view (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (20, 'a', '2020-01-01');
+ERROR:  cannot give the system time of rows of table "svi" through a view or a rule
+DROP VIEW svi_view;
+--
+-- COPY
+--
+COPY svi (id, x, sys_start) FROM stdin;
+NOTICE:  BEFORE INSERT (30,a,"2021-01-01 00:00:00+00",)
+NOTICE:  BEFORE INSERT (31,a,"2021-01-01 00:00:00+00",)
+COPY svi (id, x, sys_start, sys_end) FROM stdin;
+NOTICE:  BEFORE INSERT (32,z,"2020-01-01 00:00:00+00",infinity)
+COPY svi (id, x, sys_start, sys_end) FROM stdin;
+ERROR:  system time of a row for table "svi" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-02-01 00:00:00+00 to 2020-03-01 00:00:00+00, and the other version one from 2020-01-01 00:00:00+00 to 2021-01-01 00:00:00+00.
+CONTEXT:  COPY svi, line 2: ""
+COPY svi_history (id, x, sys_start, sys_end) FROM stdin;
+COPY svi_history (id, x, sys_start, sys_end) FROM stdin;
+ERROR:  history table "svi_history" cannot be the history of table "svi"
+DETAIL:  Row (0,10) of table "svi" and row (0,13) of table "svi_history": same key at the same system time.
+COPY (SELECT id, x, sys_start FROM svi WHERE id >= 30) TO stdout;
+30	a	2021-01-01 00:00:00+00
+31	a	2021-01-01 00:00:00+00
+32	z	2020-01-01 00:00:00+00
+COPY (SELECT * FROM svi_history WHERE id > 30) TO stdout;
+31	z	2020-01-01 00:00:00+00	2020-02-01 00:00:00+00
+--
+-- Privileges
+--
+CREATE ROLE regress_svi_user;
+CREATE ROLE regress_svi_owner;
+GRANT SELECT, INSERT ON svi TO regress_svi_user;
+SET ROLE regress_svi_user;
+INSERT INTO svi (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (40, 'a', '2020-01-01');
+ERROR:  permission denied for table svi
+COPY svi (id, x, sys_start) FROM stdin;
+ERROR:  permission denied for table svi
+COPY svi_history (id, x, sys_start, sys_end) FROM stdin;
+ERROR:  permission denied for table svi
+SELECT * FROM pg_check_versioning('svi');
+ERROR:  permission denied for table svi
+RESET ROLE;
+GRANT SYSTEM VERSIONING, MAINTAIN ON svi TO regress_svi_user;
+SET ROLE regress_svi_user;
+INSERT INTO svi (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (40, 'a', '2020-01-01', '2020-01-02');
+COPY svi_history (id, x, sys_start, sys_end) FROM stdin;
+SELECT * FROM pg_check_versioning('svi');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+RESET ROLE;
+REVOKE INSERT ON svi FROM regress_svi_user;
+SET ROLE regress_svi_user;
+COPY svi_history (id, x, sys_start, sys_end) FROM stdin;
+ERROR:  permission denied for table svi_history
+RESET ROLE;
+SELECT * FROM svi_history WHERE id = 40 ORDER BY sys_start;
+ id | x |       sys_start        |        sys_end         
+----+---+------------------------+------------------------
+ 40 | a | 2020-01-01 00:00:00+00 | 2020-01-02 00:00:00+00
+ 40 | a | 2020-01-02 00:00:00+00 | 2020-01-03 00:00:00+00
+(2 rows)
+
+--
+-- Existing history tables
+--
+CREATE TABLE svi_old (id int PRIMARY KEY, x text);
+INSERT INTO svi_old VALUES (1, 'now');
+CREATE TABLE svi_old_history (sys_end timestamptz NOT NULL, x text, gone int, id int,
+                              sys_start timestamptz NOT NULL);
+INSERT INTO svi_old_history VALUES
+  ('2020-02-01', 'first', 1, 1, '2020-01-01'),
+  ('2020-03-01', 'second', 2, 1, '2020-02-01'),
+  ('2020-02-15', 'conflict', 3, 1, '2020-01-15'),
+  ('2020-02-01', 'backward', 4, 2, '2020-03-01'),
+  ('2999-01-01', 'future', 5, 3, '2020-03-01');
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" cannot be the history of table "svi_old"
+DETAIL:  Row (0,4) of table "svi_old_history": start of system time is not less than its end.
+DELETE FROM svi_old_history WHERE x = 'backward';
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" cannot be the history of table "svi_old"
+DETAIL:  Row (0,5) of table "svi_old_history": system time is in the future.
+DELETE FROM svi_old_history WHERE x = 'future';
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" cannot be the history of table "svi_old"
+DETAIL:  Row (0,3) of table "svi_old_history" and row (0,1) of table "svi_old_history": same key at the same system time.
+-- without checking the keys; the problems remain visible
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history, HISTORY NOT VALID);
+SELECT * FROM pg_check_versioning('svi_old');
+             problem              |    relation     | row_id | other_relation  | other_row_id 
+----------------------------------+-----------------+--------+-----------------+--------------
+ same key at the same system time | svi_old_history | (0,3)  | svi_old_history | (0,1)
+ same key at the same system time | svi_old_history | (0,2)  | svi_old_history | (0,3)
+(2 rows)
+
+\d svi_old_history
+                    Table "public.svi_old_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ sys_end   | timestamp with time zone |           | not null | 
+ x         | text                     |           |          | 
+ gone      | integer                  |           |          | 
+ id        | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_old_history_id_sys_end_idx" btree (id, sys_end)
+    "svi_old_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: svi_old
+
+ALTER TABLE svi_old DROP SYSTEM VERSIONING KEEP HISTORY;
+DELETE FROM svi_old_history WHERE x = 'conflict';
+DROP INDEX svi_old_history_id_sys_end_idx;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history, HISTORY FROM '2020-01-15');
+\d svi_old_history
+                    Table "public.svi_old_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ sys_end   | timestamp with time zone |           | not null | 
+ x         | text                     |           |          | 
+ gone      | integer                  |           |          | 
+ id        | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_old_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
+    "svi_old_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: svi_old
+
+SELECT * FROM svi_old FOR SYSTEM_TIME AS OF '2020-02-15';
+ id |   x    
+----+--------
+  1 | second
+(1 row)
+
+SELECT t, pg_history_complete('svi_old', t)
+  FROM unnest(ARRAY['2020-01-10', '2020-01-20']::timestamptz[]) t;
+           t            | pg_history_complete 
+------------------------+---------------------
+ 2020-01-10 00:00:00+00 | f
+ 2020-01-20 00:00:00+00 | t
+(2 rows)
+
+UPDATE svi_old SET x = 'later';
+SELECT id, x FROM svi_old_history ORDER BY sys_start;
+ id |   x    
+----+--------
+  1 | first
+  1 | second
+  1 | now
+(3 rows)
+
+-- the start can be corrected
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY FROM '-infinity');
+SELECT pg_history_complete('svi_old', '2020-01-10');
+ pg_history_complete 
+---------------------
+ t
+(1 row)
+
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY FROM '2999-01-01');
+ERROR:  start of the history must not be in the future
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY NOT VALID);
+ERROR:  table "svi_old" already has system versioning
+DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
+ALTER TABLE svi_old DROP SYSTEM VERSIONING KEEP HISTORY;
+-- what is there is used again
+\d svi_old_history
+                    Table "public.svi_old_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ sys_end   | timestamp with time zone |           | not null | 
+ x         | text                     |           |          | 
+ gone      | integer                  |           |          | 
+ id        | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_old_history_id_sys_end_idx" UNIQUE, btree (id, sys_end)
+    "svi_old_history_sys_end_idx" brin (sys_end)
+
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+\d svi_old_history
+                    Table "public.svi_old_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ sys_end   | timestamp with time zone |           | not null | 
+ x         | text                     |           |          | 
+ gone      | integer                  |           |          | 
+ id        | integer                  |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_old_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
+    "svi_old_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: svi_old
+
+ALTER TABLE svi_old DROP SYSTEM VERSIONING KEEP HISTORY;
+-- tables that don't fit
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old);
+ERROR:  cannot use "svi_old" as the history table of "svi_old"
+DETAIL:  It is the table itself.
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi);
+ERROR:  cannot use "svi" as the history table of "svi_old"
+DETAIL:  It has system versioning or a period, or is the history of another table.
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_part1);
+ERROR:  cannot use "svi_part1" as the history table of "svi_old"
+DETAIL:  It has system versioning or a period, or is the history of another table.
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history, HISTORY TABLESPACE pg_default);
+ERROR:  cannot specify a tablespace for the existing history table "svi_old_history"
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_no_history, HISTORY NOT VALID);
+ERROR:  HISTORY NOT VALID can only be used with an existing history table
+ALTER TABLE svi_old ADD y int DEFAULT random(1, 2),
+  SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" lacks column "y"
+CREATE TABLE svi_new (id int, x text) WITH SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  relation "svi_old_history" already exists
+BEGIN;
+ALTER TABLE svi_old_history OWNER TO regress_svi_owner;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  cannot use "svi_old_history" as the history table of "svi_old"
+DETAIL:  The tables have different owners.
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history SET UNLOGGED;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  cannot use "svi_old_history" as the history table of "svi_old"
+DETAIL:  One of the tables is temporary or unlogged, but not the other one.
+ROLLBACK;
+BEGIN;
+CREATE TRIGGER t BEFORE INSERT ON svi_old_history FOR EACH ROW EXECUTE FUNCTION svi_trigger();
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  cannot use "svi_old_history" as the history table of "svi_old"
+DETAIL:  It has triggers, rules, or row-level security policies.
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history ADD CHECK (id > 0);
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" must not have constraint "svi_old_history_id_check"
+DETAIL:  The constraints of a table can change, but its old versions remain.
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history ALTER x SET NOT NULL;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  column "x" of history table "svi_old_history" must not be marked NOT NULL
+DETAIL:  The constraints of a table can change, but its old versions remain.
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history ALTER sys_start DROP NOT NULL;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  column "sys_start" of history table "svi_old_history" must be marked NOT NULL
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history ALTER x TYPE varchar(10);
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  column "x" of history table "svi_old_history" has a different definition than that of table "svi_old"
+ROLLBACK;
+BEGIN;
+ALTER TABLE svi_old_history DROP x;
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" lacks column "x"
+ROLLBACK;
+BEGIN;
+CREATE UNIQUE INDEX svi_old_x ON svi_old_history (x, id);
+ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY TABLE svi_old_history);
+ERROR:  history table "svi_old_history" must not have unique index "svi_old_x"
+DETAIL:  The constraints of a table can change, but its old versions remain.
+ROLLBACK;
+-- a period, a virtual column, and foreign keys
+CREATE TABLE svi_ref (id int PRIMARY KEY) WITH SYSTEM VERSIONING;
+CREATE TABLE svi_more (
+  id int UNIQUE, r int REFERENCES svi_ref, twice int GENERATED ALWAYS AS (id * 2) VIRTUAL,
+  f date, t date, PERIOD FOR p (f, t)
+) WITH SYSTEM VERSIONING;
+INSERT INTO svi_ref VALUES (1);
+INSERT INTO svi_more VALUES (1, 1, DEFAULT, '2020-01-01', '2021-01-01');
+UPDATE svi_more SET t = '2022-01-01';
+ALTER TABLE svi_more DROP SYSTEM VERSIONING KEEP HISTORY;
+UPDATE svi_more_history SET p = '[2020-01-01,2020-01-02)';
+ALTER TABLE svi_more SET SYSTEM VERSIONING (HISTORY TABLE svi_more_history);
+ERROR:  history table "svi_more_history" cannot be the history of table "svi_more"
+DETAIL:  Row (0,2) of table "svi_more_history": period is empty or does not match its range column.
+UPDATE svi_more_history SET p = daterange(f, t);
+ALTER TABLE svi_more SET SYSTEM VERSIONING (HISTORY TABLE svi_more_history);
+\d svi_more_history
+                              Table "public.svi_more_history"
+  Column   |           Type           | Collation | Nullable |           Default            
+-----------+--------------------------+-----------+----------+------------------------------
+ id        | integer                  |           |          | 
+ r         | integer                  |           |          | 
+ twice     | integer                  |           |          | generated always as (id * 2)
+ f         | date                     |           |          | 
+ t         | date                     |           |          | 
+ p         | daterange                |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_more_history_id_sys_end_idx" btree (id, sys_end)
+    "svi_more_history_r_sys_end_idx" btree (r, sys_end)
+    "svi_more_history_sys_end_idx" brin (sys_end)
+Invisible columns: p
+History of system-versioned table: svi_more
+
+SELECT * FROM svi_more FOR SYSTEM_TIME ALL ORDER BY sys_start;
+ id | r | twice |     f      |     t      
+----+---+-------+------------+------------
+  1 | 1 |     2 | 2020-01-01 | 2021-01-01
+  1 | 1 |     2 | 2020-01-01 | 2022-01-01
+(2 rows)
+
+ALTER TABLE svi_more DROP SYSTEM VERSIONING KEEP HISTORY;
+ALTER TABLE svi_more_history DROP twice, ADD twice int GENERATED ALWAYS AS (id * 3) VIRTUAL;
+ALTER TABLE svi_more SET SYSTEM VERSIONING (HISTORY TABLE svi_more_history);
+ERROR:  column "twice" of history table "svi_more_history" has a different definition than that of table "svi_more"
+DROP TABLE svi_more_history;
+ALTER TABLE svi_more SET SYSTEM VERSIONING;
+UPDATE svi_more SET r = NULL;
+-- partitioned tables, with a unique index that only one partition has
+CREATE UNIQUE INDEX svi_part1_x ON svi_part1 (x, id);
+ALTER TABLE svi_part DROP SYSTEM VERSIONING KEEP HISTORY;
+ALTER TABLE svi_part1 SET SYSTEM VERSIONING (HISTORY TABLE svi_part_history);
+ERROR:  cannot change system versioning of partition "svi_part1"
+HINT:  Change the partitioned table "svi_part" instead.
+ALTER TABLE svi_part SET SYSTEM VERSIONING (HISTORY TABLE svi_part_history);
+\d svi_part_history
+                    Table "public.svi_part_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ id        | integer                  |           |          | 
+ x         | text                     |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "svi_part_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
+    "svi_part_history_sys_end_idx" brin (sys_end)
+    "svi_part_history_x_id_sys_end_idx" btree (x, id, sys_end)
+History of system-versioned table: svi_part
+
+--
+-- Which keys does the history satisfy, and how are old versions identified?
+--
+CREATE VIEW svi_state AS
+  SELECT svrelid::regclass AS "table", svvalid AS valid, h.relreplident AS identity,
+         (SELECT pg_get_indexdef(indexrelid) FROM pg_index
+          WHERE indrelid = h.oid AND indisreplident) AS index
+  FROM pg_system_versioning JOIN pg_class h ON h.oid = svhistrelid;
+CREATE TABLE svi_key (a int NOT NULL, b int NOT NULL, x text) WITH SYSTEM VERSIONING;
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity | index 
+---------+-------+----------+-------
+ svi_key | t     | f        | 
+(1 row)
+
+ALTER TABLE svi_key ADD PRIMARY KEY (a);
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity |                                                index                                                 
+---------+-------+----------+------------------------------------------------------------------------------------------------------
+ svi_key | t     | i        | CREATE UNIQUE INDEX svi_key_history_a_sys_end_idx ON public.svi_key_history USING btree (a, sys_end)
+(1 row)
+
+INSERT INTO svi_key VALUES (1, 1), (2, 1);
+UPDATE svi_key SET x = 'x';
+-- with the new key, the old versions contradict each other
+UPDATE svi_key SET b = a;
+ALTER TABLE svi_key DROP CONSTRAINT svi_key_pkey;
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity | index 
+---------+-------+----------+-------
+ svi_key | t     | f        | 
+(1 row)
+
+BEGIN;
+ALTER TABLE svi_key ADD PRIMARY KEY (b);
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity | index 
+---------+-------+----------+-------
+ svi_key | f     | f        | 
+(1 row)
+
+SELECT problem FROM pg_check_versioning('svi_key');
+             problem              
+----------------------------------
+ same key at the same system time
+ same key at the same system time
+(2 rows)
+
+UPDATE svi_key SET x = 'y';
+ROLLBACK;
+BEGIN;
+CREATE UNIQUE INDEX ON svi_key (b);
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity | index 
+---------+-------+----------+-------
+ svi_key | f     | f        | 
+(1 row)
+
+ROLLBACK;
+-- with the old one, they don't
+CREATE UNIQUE INDEX svi_key_a ON svi_key (a);
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity | index 
+---------+-------+----------+-------
+ svi_key | t     | f        | 
+(1 row)
+
+ALTER TABLE svi_key ADD PRIMARY KEY USING INDEX svi_key_a;
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity |                                                index                                                 
+---------+-------+----------+------------------------------------------------------------------------------------------------------
+ svi_key | t     | i        | CREATE UNIQUE INDEX svi_key_history_a_sys_end_idx ON public.svi_key_history USING btree (a, sys_end)
+(1 row)
+
+-- rewriting the tables
+ALTER TABLE svi_key ALTER a TYPE bigint;
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity |                                                index                                                 
+---------+-------+----------+------------------------------------------------------------------------------------------------------
+ svi_key | t     | i        | CREATE UNIQUE INDEX svi_key_history_a_sys_end_idx ON public.svi_key_history USING btree (a, sys_end)
+(1 row)
+
+ALTER TABLE svi_key ADD UNIQUE (x), ALTER x TYPE varchar USING a::varchar;
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity |                                                index                                                 
+---------+-------+----------+------------------------------------------------------------------------------------------------------
+ svi_key | t     | i        | CREATE UNIQUE INDEX svi_key_history_a_sys_end_idx ON public.svi_key_history USING btree (a, sys_end)
+(1 row)
+
+UPDATE svi_key SET x = 'z' || a;
+ALTER TABLE svi_key DROP CONSTRAINT svi_key_x_key;
+ALTER TABLE svi_key ALTER a TYPE int, ADD UNIQUE (b);
+SELECT * FROM svi_state WHERE "table" = 'svi_key'::regclass;
+  table  | valid | identity |                                                index                                                 
+---------+-------+----------+------------------------------------------------------------------------------------------------------
+ svi_key | f     | i        | CREATE UNIQUE INDEX svi_key_history_a_sys_end_idx ON public.svi_key_history USING btree (a, sys_end)
+(1 row)
+
+UPDATE svi_key SET x = 'zz' || a;
+-- the same goes for partitions
+CREATE TABLE svi_attach (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO svi_attach (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (11, 'a', '2020-01-01', '2020-02-01');
+ALTER TABLE svi_part ATTACH PARTITION svi_attach FOR VALUES FROM (10) TO (20);
+SELECT * FROM svi_state WHERE "table" = 'svi_part'::regclass;
+  table   | valid | identity |                                                  index                                                   
+----------+-------+----------+----------------------------------------------------------------------------------------------------------
+ svi_part | t     | i        | CREATE UNIQUE INDEX svi_part_history_id_sys_end_idx ON public.svi_part_history USING btree (id, sys_end)
+(1 row)
+
+ALTER TABLE svi_part DETACH PARTITION svi_attach;
+SELECT * FROM svi_state WHERE "table" = 'svi_attach'::regclass;
+   table    | valid | identity |                                                    index                                                     
+------------+-------+----------+--------------------------------------------------------------------------------------------------------------
+ svi_attach | t     | i        | CREATE UNIQUE INDEX svi_attach_history_id_sys_end_idx ON public.svi_attach_history USING btree (id, sys_end)
+(1 row)
+
+INSERT INTO svi_attach (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'conflict', '2020-01-01', '2020-02-01');
+ALTER TABLE svi_part ATTACH PARTITION svi_attach FOR VALUES FROM (10) TO (20);
+SELECT * FROM svi_state WHERE "table" = 'svi_part'::regclass;
+  table   | valid | identity |                                                  index                                                   
+----------+-------+----------+----------------------------------------------------------------------------------------------------------
+ svi_part | f     | i        | CREATE UNIQUE INDEX svi_part_history_id_sys_end_idx ON public.svi_part_history USING btree (id, sys_end)
+(1 row)
+
+DROP VIEW svi_state;
+--
+-- What pg_dump uses to restore the state
+--
+CREATE TABLE svi_dump (id int PRIMARY KEY, sys_start timestamptz GENERATED ALWAYS AS ROW START,
+                       sys_end timestamptz GENERATED ALWAYS AS ROW END,
+                       PERIOD FOR SYSTEM_TIME (sys_start, sys_end));
+CREATE TABLE svi_plain (id int);
+ALTER TABLE svi_dump OWNER TO regress_svi_owner;
+GRANT CREATE ON SCHEMA public TO regress_svi_owner;
+SET ROLE regress_svi_user;
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+ERROR:  must be owner of table svi_dump
+SET ROLE regress_svi_owner;
+INSERT INTO svi_dump (id, sys_start) OVERRIDING SYSTEM VALUE VALUES (1, '2020-01-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+ pg_restore_versioning_gap 
+---------------------------
+ 
+(1 row)
+
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-05-01', '2020-04-01');
+ERROR:  start of the gap must not be after its end
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2021-01-01', 'infinity');
+ pg_restore_versioning_gap 
+---------------------------
+ 
+(1 row)
+
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2022-01-01', 'infinity');
+ERROR:  cannot add a gap without an end to the history of table "svi_dump"
+SELECT pg_restore_history_erasure('svi_dump', 'public', 'svi_dump', 'd', 'somebody', '2020-05-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+ pg_restore_history_erasure 
+----------------------------
+ 
+(1 row)
+
+SELECT pg_restore_history_erasure('svi_dump', 'public', 'svi_dump', 'x', 'somebody', '2020-05-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+ERROR:  invalid kind of history erasure: "x"
+SELECT pg_restore_history_erasure('svi_dump', 'public', NULL, 'd', 'somebody', '2020-05-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+ERROR:  argument 3 must not be null
+SELECT pg_restore_history_erasure(NULL, 'public', 'svi_gone', 'd', 'somebody', '2020-05-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+ERROR:  permission denied to restore information about the history of a dropped table
+DETAIL:  Only superusers can do that.
+ALTER TABLE svi_dump SET SYSTEM VERSIONING (HISTORY FROM '2020-01-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+ERROR:  permission denied to restore information about the history of table "svi_dump"
+DETAIL:  Only superusers can do that while the table has system versioning.
+ALTER TABLE svi_dump SET SYSTEM VERSIONING (HISTORY FROM '2019-01-01');
+ERROR:  permission denied for table svi_dump
+INSERT INTO svi_dump (id, sys_start) OVERRIDING SYSTEM VALUE VALUES (2, '2020-01-01');
+ERROR:  permission denied for table svi_dump
+RESET ROLE;
+SELECT pg_restore_versioning_gap('svi_plain', 'somebody', '2020-01-01', '2020-02-01');
+ERROR:  table "svi_plain" does not have a system-time period of its own
+SELECT pg_restore_history_erasure(NULL, 'public', 'svi_gone', 'd', 'somebody', '2020-05-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+ pg_restore_history_erasure 
+----------------------------
+ 
+(1 row)
+
+SELECT svsuspended, svsince FROM pg_system_versioning WHERE svrelid = 'svi_dump'::regclass;
+ svsuspended |        svsince         
+-------------+------------------------
+ t           | 2020-01-01 00:00:00+00
+(1 row)
+
+SELECT vgrole, vgstart, vgend FROM pg_versioning_gap
+  WHERE vgrelid = 'svi_dump'::regclass ORDER BY vgstart;
+  vgrole  |        vgstart         |         vgend          
+----------+------------------------+------------------------
+ somebody | 2020-01-01 00:00:00+00 | 2020-02-01 00:00:00+00
+ somebody | 2021-01-01 00:00:00+00 | infinity
+(2 rows)
+
+SELECT heschema, hetable, hekind, herole, hetime, hecurrent, hehistory, hestart, heend, hereason
+  FROM pg_history_erasure
+  WHERE herelid = 'svi_dump'::regclass OR hetable = 'svi_gone' ORDER BY hetable COLLATE "C";
+ heschema | hetable  | hekind |  herole  |         hetime         | hecurrent | hehistory |        hestart         |         heend          | hereason 
+----------+----------+--------+----------+------------------------+-----------+-----------+------------------------+------------------------+----------
+ public   | svi_dump | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not
+ public   | svi_gone | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not
+(2 rows)
+
+DROP TABLE svi_dump;
+SELECT count(*) FROM pg_versioning_gap WHERE vgrole = 'somebody';
+ count 
+-------
+     0
+(1 row)
+
+REVOKE CREATE ON SCHEMA public FROM regress_svi_owner;
+-- keep some tables, so that pg_dump and pg_upgrade are tested with them
+DROP TABLE svi, svi_old, svi_old_history, svi_key, svi_plain;
+DROP FUNCTION svi_trigger();
+DROP ROLE regress_svi_user, regress_svi_owner;

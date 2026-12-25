@@ -48,6 +48,7 @@
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_trigger.h"
 #include "catalog/pg_type.h"
@@ -2433,6 +2434,14 @@ index_drop(Oid indexId, bool concurrent, bool concurrent_lock_mode)
 
 	hasexprs = !heap_attisnull(tuple, Anum_pg_index_indexprs,
 							   RelationGetDescr(indexRelation));
+
+	/*
+	 * Without the index for the primary key, the old versions in a history
+	 * table can only be identified by all their columns.
+	 */
+	if (userHeapRelation->rd_rel->relversioning == RELVERSIONING_HISTORY &&
+		((Form_pg_index) GETSTRUCT(tuple))->indisreplident)
+		SetHistoryReplicaIdentityFull(heapId);
 
 	CatalogTupleDelete(indexRelation, &tuple->t_self);
 

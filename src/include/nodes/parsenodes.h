@@ -158,6 +158,9 @@ typedef struct Query
 	/* is this a DELETE HISTORY, REDACT HISTORY or ERASE? */
 	HistoryChange *historyChange;
 
+	/* does INSERT give the system time of the rows? (set by rewriter) */
+	bool		systemTimes pg_node_attr(query_jumble_ignore);
+
 	/* has aggregates in tlist or havingQual */
 	bool		hasAggs pg_node_attr(query_jumble_ignore);
 	/* has window functions in tlist */
@@ -864,6 +867,7 @@ typedef struct SystemVersioningDef
 {
 	NodeTag		type;
 	List	   *options;		/* list of DefElem */
+	bool		new_table;		/* part of CREATE TABLE? */
 	ParseLoc	location;		/* parse location, or -1 if none/unknown */
 } SystemVersioningDef;
 

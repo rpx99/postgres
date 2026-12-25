@@ -22,6 +22,8 @@
 #include "access/table.h"
 #include "access/xact.h"
 #include "catalog/pg_authid.h"
+#include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
 #include "commands/copy.h"
 #include "commands/defrem.h"
 #include "executor/executor.h"
@@ -225,6 +227,24 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 			bms = is_from ? &perminfo->insertedCols : &perminfo->selectedCols;
 
 			*bms = bms_add_member(*bms, attno);
+			if (is_from && IsSystemTimeColumn(rel, lfirst_int(cur)))
+				perminfo->requiredPerms |= ACL_SYSTEM_VERSIONING;
+		}
+
+		/*
+		 * Privileges for a history table are those of its table.  So it's the
+		 * same as for giving the system times in an INSERT there.
+		 */
+		if (is_from && rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		{
+			AclResult	aclresult;
+
+			aclresult = pg_class_aclcheck(GetSystemVersionedTable(relid),
+										  GetUserId(), ACL_INSERT);
+			if (aclresult != ACLCHECK_OK)
+				aclcheck_error(aclresult, OBJECT_TABLE,
+							   RelationGetRelationName(rel));
+			perminfo->requiredPerms = ACL_SYSTEM_VERSIONING;
 		}
 		ExecCheckPermissions(pstate->p_rtable, list_make1(perminfo), true);
 
@@ -1069,6 +1089,10 @@ ProcessCopyOptions(ParseState *pstate,
  * FROM, but we could possibly allow them for COPY TO.  But this way it's at
  * least ensured that whatever we copy out can be copied back in.
  *
+ * An exception are the columns for system time.  They aren't in the full list,
+ * but if they are given in COPY FROM, that's like INSERT ... OVERRIDING SYSTEM
+ * VALUE.
+ *
  * rel can be NULL ... it's only used for error reports.
  */
 List *
@@ -1113,7 +1137,8 @@ CopyGetAttnums(TupleDesc tupDesc, Relation rel, List *attnamelist)
 					continue;
 				if (namestrcmp(&(att->attname), name) == 0)
 				{
-					if (att->attgenerated)
+					if (att->attgenerated &&
+						(rel == NULL || !IsSystemTimeColumn(rel, i + 1)))
 						ereport(ERROR,
 								(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
 								 errmsg("column \"%s\" is a generated column",

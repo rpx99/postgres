@@ -7119,6 +7119,7 @@ make_modifytable(PlannerInfo *root, Plan *subplan,
 	node->canSetTag = canSetTag;
 	node->historyCommand = root->parse->historyChange ?
 		root->parse->historyChange->command : HISTORY_CMD_NONE;
+	node->systemTimes = root->parse->systemTimes;
 	node->nominalRelation = nominalRelation;
 	node->rootRelation = rootRelation;
 	node->resultRelations = resultRelations;

@@ -345,6 +345,8 @@ typedef struct ModifyTable
 	bool		canSetTag;
 	/* part of a DELETE HISTORY, REDACT HISTORY or ERASE? */
 	HistoryCommand historyCommand;
+	/* does INSERT give the system time of the rows? */
+	bool		systemTimes;
 	/* Parent RT index for use of EXPLAIN */
 	Index		nominalRelation;
 	/* Root RT index, if partitioned/inherited */

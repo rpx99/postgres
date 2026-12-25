@@ -318,7 +318,7 @@ InitChangedRowKey(ChangedRowKey *key, ResultRelInfo *resultRelInfo,
  * are done in ExecBuildUpdateProjection.
  */
 static void
-ExecCheckPlanOutput(Relation resultRel, List *targetList)
+ExecCheckPlanOutput(Relation resultRel, List *targetList, bool systemTimes)
 {
 	TupleDesc	resultDesc = RelationGetDescr(resultRel);
 	int			attno = 0;
@@ -357,7 +357,9 @@ ExecCheckPlanOutput(Relation resultRel, List *targetList)
 						 errdetail("Query provides a value for a dropped column at ordinal position %d.",
 								   attno)));
 		}
-		else if (attr->attgenerated)
+		else if (attr->attgenerated &&
+				 !(systemTimes &&
+				   IsSystemTimeColumn(resultRel, attr->attnum)))
 		{
 			/*
 			 * For a generated column, the planner will have inserted a null
@@ -691,6 +693,15 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	Datum	   *values;
 	bool	   *nulls;
 	int			rowstart = -1;
+	int			rowend = -1;
+	SystemTimeSource timesource = ExecSystemTimeSource(resultRelInfo);
+	NullableDatum givenstart = {0};
+
+	/* An UPDATE is never an import, but part of ON CONFLICT DO UPDATE */
+	if (timesource == SYSTEM_TIME_IMPORTED && cmdtype != CMD_INSERT)
+		timesource = SYSTEM_TIME_GENERATED;
+	if (timesource != SYSTEM_TIME_GENERATED)
+		rowend = ExecSystemEndColumn(resultRelInfo) - 1;
 
 	/* We should not be called unless this is true */
 	Assert(tupdesc->constr && tupdesc->constr->has_generated_stored);
@@ -751,7 +762,16 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 		}
 		else if (attr->attgenerated &&
 				 TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+		{
 			rowstart = i;
+			values[i] = slot->tts_values[i];
+		}
+		else if (i == rowend)
+		{
+			/* It's infinity, or we wouldn't be here, and that isn't stored */
+			values[i] = (Datum) 0;
+			nulls[i] = true;
+		}
 		else
 		{
 			if (!nulls[i])
@@ -764,6 +784,8 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	memcpy(slot->tts_isnull, nulls, sizeof(*nulls) * natts);
 	if (rowstart >= 0)
 	{
+		givenstart.value = values[rowstart];
+		givenstart.isnull = nulls[rowstart];
 		slot->tts_values[rowstart] = (Datum) 0;
 		slot->tts_isnull[rowstart] = true;
 	}
@@ -772,8 +794,13 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	/* This needs the rest of the row, so it has to come last */
 	if (rowstart >= 0)
 	{
-		TimestampTz start = ExecVersioningRowStart(resultRelInfo, estate,
-												   slot, cmdtype);
+		TimestampTz start;
+
+		if (timesource == SYSTEM_TIME_GENERATED)
+			start = ExecVersioningRowStart(resultRelInfo, estate, slot, cmdtype);
+		else
+			start = ExecVersioningGivenRowStart(resultRelInfo, estate,
+												&givenstart);
 
 		slot->tts_values[rowstart] = TimestampTzGetDatum(start);
 		slot->tts_isnull[rowstart] = false;
@@ -818,7 +845,8 @@ ExecInitInsertProjection(ModifyTableState *mtstate,
 	 * The junk-free list must produce a tuple suitable for the result
 	 * relation.
 	 */
-	ExecCheckPlanOutput(resultRelInfo->ri_RelationDesc, insertTargetList);
+	ExecCheckPlanOutput(resultRelInfo->ri_RelationDesc, insertTargetList,
+						((ModifyTable *) mtstate->ps.plan)->systemTimes);
 
 	/* We'll need a slot matching the table's format. */
 	resultRelInfo->ri_newTupleSlot =
@@ -1042,6 +1070,18 @@ ExecInsert(ModifyTableContext *context,
 	ExecMaterializeSlot(slot);
 
 	resultRelationDesc = resultRelInfo->ri_RelationDesc;
+
+	/*
+	 * If the system time of the row is given, it can be an old version, which
+	 * belongs into the history.  No triggers are fired for these.
+	 */
+	if (ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED &&
+		ExecVersioningImportOldVersion(resultRelInfo, estate, slot))
+	{
+		if (canSetTag)
+			(estate->es_processed)++;
+		return NULL;
+	}
 
 	/*
 	 * Open the table's indexes, if we have not done so already, so that we
@@ -5188,7 +5228,8 @@ ExecInitMerge(ModifyTableState *mtstate, EState *estate)
 				case CMD_INSERT:
 					/* INSERT actions always use rootRelInfo */
 					ExecCheckPlanOutput(rootRelInfo->ri_RelationDesc,
-										action->targetList);
+										action->targetList,
+										false);
 
 					/*
 					 * If the MERGE targets a partitioned table, any INSERT
@@ -6375,6 +6416,8 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 		resultRelInfo->ri_eraseHistory =
 			node->historyCommand == HISTORY_CMD_ERASE &&
 			RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc);
+		if (node->systemTimes)
+			resultRelInfo->ri_systemTimeSource = SYSTEM_TIME_IMPORTED;
 
 		/*
 		 * Verify result relation is a valid target for the current operation

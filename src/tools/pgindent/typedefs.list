@@ -1268,6 +1268,7 @@ HeapTupleHeader
 HeapTupleHeaderData
 HeapTupleTableSlot
 HistControl
+HistoryCheck
 HistoryKey
 HostCacheEntry
 HostsFileLoadResult
@@ -1904,6 +1905,7 @@ OpFamilyMember
 OpFamilyOpFuncGroup
 OpIndexInterpretation
 OpclassInfo
+OpenVersion
 Operator
 OperatorElement
 OpfamilyInfo
@@ -3080,6 +3082,7 @@ SysloggerStartupData
 SystemRowsSamplerData
 SystemSamplerData
 SystemTimeSamplerData
+SystemTimeSource
 SystemVersioningDef
 TAPtype
 TAR_MEMBER
@@ -3387,6 +3390,7 @@ Variables
 Vector32
 Vector8
 VersionedQuery
+VersioningInfo
 Vfd
 ViewCheckOption
 ViewOptCheckOption

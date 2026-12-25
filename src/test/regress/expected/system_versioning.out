@@ -34,7 +34,7 @@ Not-null constraints:
  sys_start | timestamp with time zone |           | not null |         | plain    |              | 
  sys_end   | timestamp with time zone |           | not null |         | plain    |              | 
 Indexes:
-    "sv_short_history_id_sys_end_idx" btree (id, sys_end)
+    "sv_short_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
     "sv_short_history_sys_end_idx" brin (sys_end)
 History of system-versioned table: sv_short
 Not-null constraints:
@@ -75,7 +75,7 @@ Not-null constraints:
  e      | timestamp with time zone |           | not null | 
 Indexes:
     "sv_full_old_e_idx" brin (e)
-    "sv_full_old_id_e_idx" btree (id, e)
+    "sv_full_old_id_e_idx" UNIQUE, btree (id, e) REPLICA IDENTITY
 History of system-versioned table: sv_full
 
 -- storage parameters can be combined with it
@@ -245,9 +245,11 @@ SELECT id, x, sys_end = lead(sys_start) OVER (PARTITION BY id ORDER BY sys_start
 INSERT INTO sv_short (id, sys_start) VALUES (9, now());
 ERROR:  cannot insert a non-DEFAULT value into column "sys_start"
 DETAIL:  Column "sys_start" is a generated column.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
 INSERT INTO sv_short (id, sys_end) VALUES (9, now());
 ERROR:  cannot insert a non-DEFAULT value into column "sys_end"
 DETAIL:  Column "sys_end" is a generated column.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
 INSERT INTO sv_short (id, sys_start, sys_end) VALUES (9, DEFAULT, DEFAULT);
 UPDATE sv_short SET sys_start = now();
 ERROR:  column "sys_start" can only be updated to DEFAULT
@@ -260,8 +262,6 @@ DELETE FROM sv_short WHERE id = 9;
 -- COPY
 COPY sv_short FROM stdin;
 COPY sv_short (id, sys_start) FROM stdin;
-ERROR:  column "sys_start" is a generated column
-DETAIL:  Generated columns cannot be used in COPY.
 COPY sv_short TO stdout;
 1	d
 10	x
@@ -585,7 +585,7 @@ CREATE TABLE sv_bi (id int4range, x text, a date, b date, PERIOD FOR p (a, b),
  sys_start | timestamp with time zone |           | not null |         | plain    |              | 
  sys_end   | timestamp with time zone |           | not null |         | plain    |              | 
 Indexes:
-    "sv_bi_history_id_sys_end_idx" btree (id, sys_end)
+    "sv_bi_history_id_sys_end_a_idx" UNIQUE, btree (id, sys_end, a) REPLICA IDENTITY
     "sv_bi_history_sys_end_idx" brin (sys_end)
 Invisible columns: p
 History of system-versioned table: sv_bi
@@ -701,8 +701,6 @@ MERGE INTO sv_short_history USING (VALUES (1)) v(i) ON true WHEN MATCHED THEN DE
 ERROR:  cannot change history table "sv_short_history"
 DETAIL:  The rows of a history table are written by system versioning only.
 COPY sv_short_history FROM stdin;
-ERROR:  cannot change history table "sv_short_history"
-DETAIL:  The rows of a history table are written by system versioning only.
 TRUNCATE sv_short_history;
 ERROR:  cannot truncate history table "sv_short_history"
 TRUNCATE sv_short CASCADE;
@@ -808,10 +806,10 @@ SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass
 
 ALTER TABLE sv_short SET SYSTEM VERSIONING (HISTORY TABLE foo);
 ERROR:  table "sv_short" already has system versioning
-DETAIL:  Only TIME CONFLICT can be changed.
+DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
 ALTER TABLE sv_short SET SYSTEM VERSIONING;
 ERROR:  table "sv_short" already has system versioning
-DETAIL:  Only TIME CONFLICT can be changed.
+DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
 -- existing tables
 CREATE TABLE sv_alter (id int PRIMARY KEY, x text);
 INSERT INTO sv_alter VALUES (1, 'a'), (2, 'b');
@@ -882,7 +880,7 @@ Invisible columns: sys_start, sys_end
 -- the history is a normal table now
 DELETE FROM sv_alter_h;
 ALTER TABLE sv_alter SET SYSTEM VERSIONING (HISTORY TABLE sv_alter_h);
-ERROR:  relation "sv_alter_h" already exists
+ALTER TABLE sv_alter DROP SYSTEM VERSIONING KEEP HISTORY;
 DROP TABLE sv_alter_h;
 ALTER TABLE sv_alter SET SYSTEM VERSIONING;
 ALTER TABLE sv_alter DROP SYSTEM VERSIONING DROP HISTORY;
@@ -1190,7 +1188,7 @@ System versioning with history table: sv_like3_history (TIME CONFLICT ADJUST)
  e      | timestamp with time zone |           | not null | 
 Indexes:
     "sv_like3_history_e_idx" brin (e)
-    "sv_like3_history_id_e_idx" btree (id, e)
+    "sv_like3_history_id_e_idx" UNIQUE, btree (id, e) REPLICA IDENTITY
 History of system-versioned table: sv_like3
 
 SELECT count(*) FROM sv_like3_history;

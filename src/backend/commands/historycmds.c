@@ -41,6 +41,7 @@
 #include "catalog/pg_class.h"
 #include "catalog/pg_history_erasure.h"
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
 #include "commands/defrem.h"
 #include "commands/historycmds.h"
@@ -50,6 +51,7 @@
 #include "pgstat.h"
 #include "statistics/statistics.h"
 #include "storage/bufmgr.h"
+#include "storage/lmgr.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
@@ -71,6 +73,7 @@ static List *tables_to_analyze = NIL;
 
 static bool PartitionWasChanged(Oid relid);
 static void RenewStatistics(Oid relid);
+static void CheckRestoreAllowed(Oid relid);
 
 /*
  * RecordHistoryChange
@@ -429,4 +432,152 @@ pg_history_complete(PG_FUNCTION_ARGS)
 	table_close(pg_history_erasure, AccessShareLock);
 
 	PG_RETURN_BOOL(result);
+}
+
+/*
+ * CheckRestoreAllowed
+ *		May the user add to what is known about the history of a table?
+ *
+ * The functions below exist for pg_dump.  Once the table has system
+ * versioning, only a superuser can use them, because reports trust what they
+ * find in the catalogs.  Before that, the owner can: they could as well make
+ * up the old versions.
+ */
+static void
+CheckRestoreAllowed(Oid relid)
+{
+	char		relkind = get_rel_relkind(relid);
+
+	if (relkind == '\0')
+		ereport(ERROR,
+				(errcode(ERRCODE_UNDEFINED_TABLE),
+				 errmsg("relation with OID %u does not exist", relid)));
+	if (!object_ownercheck(RelationRelationId, relid, GetUserId()))
+		aclcheck_error(ACLCHECK_NOT_OWNER, get_relkind_objtype(relkind),
+					   get_rel_name(relid));
+	LockRelationOid(relid, ShareUpdateExclusiveLock);
+	if (get_rel_relispartition(relid) || !GetSystemPeriod(relid, NULL))
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("table \"%s\" does not have a system-time period of its own",
+						get_rel_name(relid))));
+	if (get_rel_versioning(relid) != RELVERSIONING_NONE && !superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied to restore information about the history of table \"%s\"",
+						get_rel_name(relid)),
+				 errdetail("Only superusers can do that while the table has system versioning.")));
+}
+
+/*
+ * pg_restore_versioning_gap(table, role, start, end)
+ *		Add an entry to pg_versioning_gap.
+ *
+ * The end is infinity if system versioning is suspended.  It is then again as
+ * soon as the table gets it.
+ */
+Datum
+pg_restore_versioning_gap(PG_FUNCTION_ARGS)
+{
+	Oid			relid = PG_GETARG_OID(0);
+	Name		rolename = PG_GETARG_NAME(1);
+	TimestampTz start = PG_GETARG_TIMESTAMPTZ(2);
+	TimestampTz end = PG_GETARG_TIMESTAMPTZ(3);
+
+	CheckRestoreAllowed(relid);
+	if (start > end)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("start of the gap must not be after its end")));
+	if (TIMESTAMP_IS_NOEND(end) &&
+		(get_rel_versioning(relid) != RELVERSIONING_NONE ||
+		 HasOpenVersioningGap(relid)))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot add a gap without an end to the history of table \"%s\"",
+						get_rel_name(relid))));
+
+	StoreVersioningGap(relid, NameStr(*rolename), start, end);
+	CommandCounterIncrement();
+
+	if (log_history_changes)
+		ereport(LOG,
+				(errmsg("gap in the history of table \"%s.%s\" restored by role \"%s\"",
+						get_namespace_name(get_rel_namespace(relid)),
+						get_rel_name(relid),
+						GetUserNameFromId(GetUserId(), false)),
+				 errhidecontext(true)));
+
+	PG_RETURN_VOID();
+}
+
+/*
+ * pg_restore_history_erasure(table, schema name, table name, kind, role, time,
+ *							  current rows, old versions, start, end, reason)
+ *		Add an entry to pg_history_erasure.
+ *
+ * The table is null if it doesn't exist anymore.
+ */
+Datum
+pg_restore_history_erasure(PG_FUNCTION_ARGS)
+{
+	Relation	pg_history_erasure;
+	HeapTuple	tuple;
+	Datum		values[Natts_pg_history_erasure] = {0};
+	bool		nulls[Natts_pg_history_erasure] = {0};
+	char		kind;
+
+	for (int i = 1; i <= 7; i++)
+	{
+		if (PG_ARGISNULL(i))
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("argument %d must not be null", i + 1)));
+	}
+	kind = PG_GETARG_CHAR(3);
+	if (kind != HISTORY_ERASURE_DELETE && kind != HISTORY_ERASURE_REDACT &&
+		kind != HISTORY_ERASURE_ERASE)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("invalid kind of history erasure: \"%c\"", kind)));
+
+	if (!PG_ARGISNULL(0))
+		CheckRestoreAllowed(PG_GETARG_OID(0));
+	else if (!superuser())
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied to restore information about the history of a dropped table"),
+				 errdetail("Only superusers can do that.")));
+
+	pg_history_erasure = table_open(HistoryErasureRelationId, RowExclusiveLock);
+	values[Anum_pg_history_erasure_oid - 1] =
+		ObjectIdGetDatum(GetNewOidWithIndex(pg_history_erasure,
+											HistoryErasureOidIndexId,
+											Anum_pg_history_erasure_oid));
+	values[Anum_pg_history_erasure_herelid - 1] =
+		ObjectIdGetDatum(PG_ARGISNULL(0) ? InvalidOid : PG_GETARG_OID(0));
+
+	/* The other arguments are in the order of the columns */
+	StaticAssertStmt(Anum_pg_history_erasure_heschema == 3 &&
+					 Natts_pg_history_erasure == 12,
+					 "arguments must match pg_history_erasure");
+	for (int i = 1; i < PG_NARGS(); i++)
+	{
+		values[i + 1] = PG_GETARG_DATUM(i);
+		nulls[i + 1] = PG_ARGISNULL(i);
+	}
+
+	tuple = heap_form_tuple(RelationGetDescr(pg_history_erasure), values, nulls);
+	CatalogTupleInsert(pg_history_erasure, tuple);
+	heap_freetuple(tuple);
+	table_close(pg_history_erasure, RowExclusiveLock);
+
+	if (log_history_changes)
+		ereport(LOG,
+				(errmsg("record of a change of the history of table \"%s.%s\" restored by role \"%s\"",
+						NameStr(*PG_GETARG_NAME(1)), NameStr(*PG_GETARG_NAME(2)),
+						GetUserNameFromId(GetUserId(), false)),
+				 errhidecontext(true)));
+
+	PG_RETURN_VOID();
 }

@@ -3271,7 +3271,8 @@ object_aclmask_ext(Oid classid, Oid objectid, Oid roleid,
 static AclMode
 history_table_mask(AclMode mask)
 {
-	AclMode		result = mask & (ACL_DELETE_HISTORY | ACL_MAINTAIN);
+	AclMode		result = mask & (ACL_DELETE_HISTORY | ACL_SYSTEM_VERSIONING |
+								 ACL_MAINTAIN);
 
 	if (mask & (ACL_SELECT | ACL_SELECT_HISTORY))
 		result |= ACL_SELECT_HISTORY;
@@ -3446,6 +3447,7 @@ static AclMode
 pg_class_aclmask_ext(Oid table_oid, Oid roleid, AclMode mask,
 					 AclMaskHow how, bool *is_missing)
 {
+	bool		versioned;
 	AclMode		result;
 	HeapTuple	tuple;
 	Form_pg_class classForm;
@@ -3531,6 +3533,7 @@ pg_class_aclmask_ext(Oid table_oid, Oid roleid, AclMode mask,
 	 * Normal case: get the relation's ACL from pg_class
 	 */
 	ownerId = classForm->relowner;
+	versioned = (classForm->relversioning != RELVERSIONING_NONE);
 
 	aclDatum = SysCacheGetAttr(RELOID, tuple, Anum_pg_class_relacl,
 							   &isNull);
@@ -3604,6 +3607,14 @@ pg_class_aclmask_ext(Oid table_oid, Oid roleid, AclMode mask,
 		(has_privs_of_role(roleid, ownerId) ||
 		 has_privs_of_role(roleid, ROLE_PG_READ_ALL_HISTORY)))
 		result |= ACL_SELECT_HISTORY;
+
+	/*
+	 * As long as a table has no system versioning, there is no history that
+	 * would have to be protected from its owner.
+	 */
+	if (mask & ACL_SYSTEM_VERSIONING && !versioned &&
+		has_privs_of_role(roleid, ownerId))
+		result |= ACL_SYSTEM_VERSIONING;
 
 	return result;
 }

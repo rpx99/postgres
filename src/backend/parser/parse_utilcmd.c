@@ -432,6 +432,7 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 
 		altcmd->subtype = AT_SetSystemVersioning;
 		altcmd->def = (Node *) stmt->versioning;
+		stmt->versioning->new_table = true;
 		stmt->versioning = NULL;
 
 		altstmt->relation = cxt.relation;

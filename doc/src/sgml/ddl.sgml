@@ -2162,7 +2162,9 @@ CREATE TABLE prices (
      The history table is written only by the system.  It can be read, and you
      can create indexes on it, but <command>INSERT</command>,
      <command>UPDATE</command>, <command>DELETE</command> and
-     <command>TRUNCATE</command> on it fail, even for its owner.  But you
+     <command>TRUNCATE</command> on it fail, even for its owner.  Old versions
+     from elsewhere can be <link
+     linkend="ddl-system-versioning-import">imported</link>.  But you
      rarely have to deal with it, because queries can ask for the state at
      another time, see <xref linkend="ddl-time-travel"/>.
     </para>
@@ -2175,6 +2177,9 @@ CREATE TABLE prices (
      linkend="ddl-system-time-transactions">conflicting changes</link>, and
      creates and drops them together with the constraint or index that they
      belong to.  They cost time and disk space for every old version of a row.
+     The one for the primary key is unique, and serves as the <link
+     linkend="sql-altertable-replica-identity">replica identity</link> of the
+     history table.
     </para>
 
     <para>
@@ -2415,6 +2420,69 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-import">
+    <title>Importing Old Versions</title>
+
+    <para>
+     If you have old versions of the rows already, for example from triggers
+     that have recorded them, you can insert them into a table with system
+     versioning:
+
+<programlisting>
+INSERT INTO prices (product_no, price, sys_start, sys_end)
+  OVERRIDING SYSTEM VALUE
+  SELECT product_no, price, valid_from, valid_to FROM old_prices;
+</programlisting>
+
+     A row with an end goes to the history table.  If the end is
+     <literal>infinity</literal>, <literal>NULL</literal>, or missing, the row
+     is a current one.  <command>COPY FROM</command> does the same if its
+     column list includes the columns for system time.  The rows are checked:
+     each one has to end after its start, nothing may be in the future, and no
+     two versions of a row may exist at the same time.
+    </para>
+
+    <para>
+     This rewrites the past, so it needs the <literal>SYSTEM
+     VERSIONING</literal> privilege.  Only for a table that has the period, but
+     no system versioning yet, its owner needs no further privilege to give the
+     start of system time for current rows.  For large amounts of data it is
+     faster to load both tables separately and connect them afterwards:
+
+<programlisting>
+CREATE TABLE prices (
+    product_no integer PRIMARY KEY,
+    price numeric,
+    sys_start timestamptz GENERATED ALWAYS AS ROW START,
+    sys_end timestamptz GENERATED ALWAYS AS ROW END,
+    PERIOD FOR SYSTEM_TIME (sys_start, sys_end)
+);
+CREATE TABLE prices_history (
+    product_no integer,
+    price numeric,
+    sys_start timestamptz NOT NULL,
+    sys_end timestamptz NOT NULL
+);
+COPY prices (product_no, price, sys_start) FROM '/tmp/prices';
+COPY prices_history FROM '/tmp/prices_history';
+ALTER TABLE prices SET SYSTEM VERSIONING
+    (HISTORY TABLE prices_history, HISTORY FROM '2020-01-01');
+</programlisting>
+
+     The last command checks the rows of both tables in the same way.
+     <literal>HISTORY FROM</literal> tells since when the history is complete.
+    </para>
+
+    <para>
+     <function>pg_check_versioning</function> repeats the checks at any time, see
+     <xref linkend="functions-pg-system-time"/>:
+
+<programlisting>
+SELECT * FROM pg_check_versioning('prices');
+</programlisting>
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-privileges">
     <title>Privileges for Old Versions</title>
 
@@ -2586,26 +2654,8 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
 
      <listitem>
       <para>
-       If a publication <literal>FOR ALL TABLES</literal> publishes deletes or
-       updates, the commands that delete or redact old versions need a <link
-       linkend="sql-altertable-replica-identity"><literal>REPLICA
-       IDENTITY</literal></link> of the history table, such as
-       <literal>FULL</literal>.
-      </para>
-     </listitem>
-
-     <listitem>
-      <para>
        With system versioning, partitions can't be detached
        <literal>CONCURRENTLY</literal>.
-      </para>
-     </listitem>
-
-     <listitem>
-      <para>
-       When a partition is attached, the old versions in its history table are
-       not compared with those of the partitioned table.  If both contain the
-       same key for the same time, the history has it twice.
       </para>
      </listitem>
 
@@ -3339,8 +3389,12 @@ REVOKE ALL ON accounts FROM PUBLIC;
     <listitem>
      <para>
       Allows the owner of a table to suspend, resume, or drop its system
-      versioning.  It doesn't have any effect for other roles.  The owner doesn't
-      have this privilege unless it is granted explicitly.
+      versioning, and to change the time from which on the history is complete.
+      For other roles as well, it allows
+      <link linkend="ddl-system-versioning-import">giving the system times</link>
+      in <command>INSERT</command> and <command>COPY FROM</command>, in addition
+      to the <literal>INSERT</literal> privilege.  The owner doesn't have this privilege
+      unless it is granted explicitly.
      </para>
     </listitem>
    </varlistentry>

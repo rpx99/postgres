@@ -44,6 +44,12 @@ CATALOG(pg_system_versioning,8435,SystemVersioningRelationId)
 	/* is it suspended at the moment? */
 	bool		svsuspended;
 
+	/*
+	 * Do the old versions satisfy the unique constraints of the table?  They
+	 * need not if a constraint was added later on.
+	 */
+	bool		svvalid;
+
 	/* system time from which on the history is complete */
 	TimestampTz svsince BKI_FORCE_NOT_NULL;
 } FormData_pg_system_versioning;
@@ -72,13 +78,19 @@ MAKE_SYSCACHE(SYSVERHISTRELID, pg_system_versioning_svhistrelid_index, 8);
 
 
 extern void SetRelationVersioning(Oid relid, char versioning);
+extern void SetHistoryReplicaIdentityFull(Oid histrelid);
 extern void StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
-								  TimestampTz since);
+								  bool valid, TimestampTz since);
 extern void UpdateSystemVersioningConflict(Oid relid, char conflict);
 extern void UpdateSystemVersioningSince(Oid relid, TimestampTz since);
+extern void SetSystemVersioningNotValid(Oid relid);
 extern void TransferVersioningGaps(Oid fromrelid, Oid torelid, bool copy);
 extern void SetSystemVersioningSuspended(Oid relid, bool suspended);
+extern bool HasOpenVersioningGap(Oid relid);
 extern void SuspendSystemVersioning(Oid relid, TimestampTz start);
+extern void StoreVersioningGap(Oid relid, const char *rolename,
+							   TimestampTz start, TimestampTz end);
+extern void RemoveVersioningGaps(Oid relid);
 extern void ResumeSystemVersioning(Oid relid, TimestampTz end);
 extern void RemoveSystemVersioning(Oid relid);
 extern bool GetSystemVersioning(Oid relid,

@@ -3042,6 +3042,7 @@ match_previous_words(int pattern_id,
 		COMPLETE_WITH("(", "RESUME", "SUSPEND");
 	else if (Matches("ALTER", "TABLE", MatchAny, "SET", "SYSTEM", "VERSIONING", "("))
 		COMPLETE_WITH("HISTORY TABLE", "HISTORY TABLESPACE",
+					  "HISTORY FROM", "HISTORY NOT VALID",
 					  "TIME CONFLICT ERROR", "TIME CONFLICT ADJUST");
 	/* ALTER TABLE <sth> DROP SYSTEM VERSIONING */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "SYSTEM", "VERSIONING"))

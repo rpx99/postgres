@@ -1095,7 +1095,7 @@ transformRangeForPeriod(ParseState *pstate, RangeForPeriod *rfp,
 		ps->name = clause->name;
 		ps->location = clause->location;
 
-		if (!LookupPeriodSelection(rel, ps))
+		if (!LookupPeriodSelection(rel, ps, true))
 			ereport(ERROR,
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 rel->rd_rel->relkind == RELKIND_VIEW ?

@@ -236,6 +236,11 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
         VALUE</literal> is the normal behavior and specifying it does nothing,
         but <productname>PostgreSQL</productname> allows it as an extension.)
        </para>
+
+       <para>
+        The clause also allows values for the columns of a system-time period,
+        see <xref linkend="ddl-system-versioning-import"/>.
+       </para>
       </listitem>
      </varlistentry>
 

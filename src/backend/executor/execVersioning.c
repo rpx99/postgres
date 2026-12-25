@@ -80,10 +80,12 @@
 #include "catalog/pg_system_versioning.h"
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
+#include "executor/nodeModifyTable.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -119,6 +121,7 @@ typedef struct ResultRelVersioning
 	ResultRelInfo *resultRelInfo;
 	bool		adjust;			/* TIME CONFLICT ADJUST? */
 	bool		suspended;		/* SYSTEM VERSIONING SUSPEND? */
+	bool		import;			/* are we importing rows with system times? */
 	TimestampTz newsince;		/* start of system versioning if it was set up
 								 * by this transaction, else 0 */
 	AttrNumber	startattno;		/* start column in the table */
@@ -172,6 +175,18 @@ static bool OnlyUnversionedChanged(ResultRelVersioning *versioning,
 pg_noreturn static void ReportTimeConflict(Relation rel, TimestampTz rowtime,
 										   TimestampTz systemtime);
 static void WarnTimeAdjusted(Relation rel, TimestampTz systemtime);
+static void AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
+						  TupleTableSlot *rowslot, TimestampTz end);
+static void CheckImportedRow(ResultRelVersioning *versioning,
+							 TupleTableSlot *histslot);
+static bool FindOverlappingRow(ResultRelVersioning *versioning,
+							   HistoryKey *key, TupleTableSlot *histslot,
+							   TimestampTz start, TimestampTz end,
+							   TimestampTz *otherstart, TimestampTz *otherend);
+pg_noreturn static void ReportImportConflict(Relation rel, TimestampTz start,
+											 TimestampTz end,
+											 TimestampTz otherstart,
+											 TimestampTz otherend);
 static void FlushHistory(ResultRelVersioning *versioning, EState *estate);
 
 
@@ -212,8 +227,17 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 			 RelationGetRelid(rel));
 	versioning->startattno = period.perstart;
 
+	/*
+	 * Whoever changes the table has locked its history, too.  By locking out
+	 * all others, an import can compare versions without missing any that
+	 * others are about to write.
+	 */
+	versioning->import =
+		(ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED);
+
 	/* Match the columns by name */
-	versioning->histrel = table_open(form.svhistrelid, RowExclusiveLock);
+	versioning->histrel = table_open(form.svhistrelid, versioning->import ?
+									 ShareRowExclusiveLock : RowExclusiveLock);
 	tupdesc = RelationGetDescr(versioning->histrel);
 
 	/*
@@ -363,7 +387,8 @@ MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
 
 		match = index->rd_rel->relam == BTREE_AM_OID &&
 			form->indisvalid &&
-			form->indnkeyatts == key->nkeys + 1 &&
+			(form->indnkeyatts == key->nkeys + 1 || form->indisunique) &&
+			form->indnkeyatts > key->nkeys &&
 			form->indkey.values[key->nkeys] == histendattno &&
 			heap_attisnull(index->rd_indextuple, Anum_pg_index_indpred, NULL);
 		for (int i = 0; match && i < key->nkeys; i++)
@@ -655,9 +680,6 @@ void
 ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 {
 	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
-	TupleDesc	tupdesc = RelationGetDescr(versioning->histrel);
-	TupleTableSlot *slot;
-	MemoryContext oldcontext;
 
 	/* Nobody has ever seen it, or it goes on */
 	if (versioning->own || versioning->unchanged)
@@ -668,6 +690,25 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 		return;
 
 	Assert(versioning->oldstart < versioning->newstart);
+
+	AddHistoryRow(versioning, estate, versioning->oldslot,
+				  versioning->newstart);
+}
+
+/*
+ * AddHistoryRow
+ *		Put a row on the list of those that are to be written to the history.
+ *
+ * "rowslot" has the row as it was in the table, and "end" is the end of its
+ * system time.
+ */
+static void
+AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
+			  TupleTableSlot *rowslot, TimestampTz end)
+{
+	TupleDesc	tupdesc = RelationGetDescr(versioning->histrel);
+	TupleTableSlot *slot;
+	MemoryContext oldcontext;
 
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
 	if (versioning->slots == NULL)
@@ -680,7 +721,7 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 	}
 	MemoryContextSwitchTo(oldcontext);
 
-	slot_getallattrs(versioning->oldslot);
+	slot_getallattrs(rowslot);
 	ExecClearTuple(slot);
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
@@ -694,18 +735,17 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 		}
 		else
 		{
-			slot->tts_values[i] = versioning->oldslot->tts_values[attnum - 1];
-			slot->tts_isnull[i] = versioning->oldslot->tts_isnull[attnum - 1];
+			slot->tts_values[i] = rowslot->tts_values[attnum - 1];
+			slot->tts_isnull[i] = rowslot->tts_isnull[attnum - 1];
 		}
 	}
 	slot->tts_values[versioning->histendattno - 1] =
-		TimestampTzGetDatum(versioning->newstart);
+		TimestampTzGetDatum(end);
 	slot->tts_isnull[versioning->histendattno - 1] = false;
 	ExecStoreVirtualTuple(slot);
 	ExecMaterializeSlot(slot);
 	versioning->nslots++;
 
-	/* The size of the old row is good enough as an estimate */
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
 		CompactAttribute *att = TupleDescCompactAttr(tupdesc, i);
@@ -814,6 +854,360 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 }
 
 /*
+ * ExecSystemTimeSource
+ *		Tell where the system time of new rows comes from.
+ */
+SystemTimeSource
+ExecSystemTimeSource(ResultRelInfo *resultRelInfo)
+{
+	if (resultRelInfo->ri_RootResultRelInfo)
+		resultRelInfo = resultRelInfo->ri_RootResultRelInfo;
+	return resultRelInfo->ri_systemTimeSource;
+}
+
+/*
+ * ExecSystemEndColumn
+ *		Return the number of the column for the end of system time.
+ */
+AttrNumber
+ExecSystemEndColumn(ResultRelInfo *resultRelInfo)
+{
+	if (resultRelInfo->ri_systemEndAttno == InvalidAttrNumber)
+	{
+		Oid			relid = RelationGetRelid(resultRelInfo->ri_RelationDesc);
+		FormData_pg_period period;
+
+		if (!GetSystemPeriod(relid, &period))
+			elog(ERROR, "cache lookup failed for system-time period of relation %u",
+				 relid);
+		resultRelInfo->ri_systemEndAttno = period.perend;
+	}
+
+	return resultRelInfo->ri_systemEndAttno;
+}
+
+/*
+ * ExecVersioningGivenRowStart
+ *		Like ExecVersioningRowStart, for a row that comes with its start of
+ *		system time.
+ */
+TimestampTz
+ExecVersioningGivenRowStart(ResultRelInfo *resultRelInfo, EState *estate,
+							const NullableDatum *given)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	TimestampTz start;
+
+	if (given->isnull)
+		ereport(ERROR,
+				(errcode(ERRCODE_NOT_NULL_VIOLATION),
+				 errmsg("null value for the start of system time in table \"%s\"",
+						RelationGetRelationName(rel)),
+				 errtable(rel)));
+	start = DatumGetTimestampTz(given->value);
+
+	if (ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED &&
+		RelationIsSystemVersioned(rel))
+	{
+		/* Lock the history before looking at any other version */
+		(void) GetVersioning(resultRelInfo, estate);
+
+		if (start > GetSystemTime())
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("system time %s is in the future",
+							timestamptz_to_str(start))));
+	}
+
+	return start;
+}
+
+/*
+ * ExecVersioningImportOldVersion
+ *		If the row is an old version, write it to the history.
+ *
+ * "slot" has a row for the table, but the column for the end of system time is
+ * filled in.  Returns false if that is infinity or null, so that the row is a
+ * current one.
+ */
+bool
+ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo, EState *estate,
+							   TupleTableSlot *slot)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	ResultRelVersioning *versioning;
+	TimestampTz start;
+	TimestampTz end;
+	bool		isnull;
+
+	end = DatumGetTimestampTz(slot_getattr(slot,
+										   ExecSystemEndColumn(resultRelInfo),
+										   &isnull));
+	if (isnull || TIMESTAMP_IS_NOEND(end))
+		return false;
+
+	if (!RelationIsSystemVersioned(rel))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("cannot insert old versions of rows into table \"%s\"",
+						RelationGetRelationName(rel)),
+				 errdetail("The table does not have system versioning.")));
+
+	/* This checks and keeps the start of system time */
+	slot->tts_tableOid = RelationGetRelid(rel);
+	ExecComputeStoredGenerated(resultRelInfo, estate, slot, CMD_INSERT);
+	if (resultRelInfo->ri_WithCheckOptions != NIL)
+		ExecWithCheckOptions(WCO_RLS_INSERT_CHECK, resultRelInfo, slot, estate);
+	if (rel->rd_rel->relispartition)
+		ExecPartitionCheck(resultRelInfo, slot, estate, true);
+
+	versioning = GetVersioning(resultRelInfo, estate);
+	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
+											 &isnull));
+	Assert(!isnull);
+	if (start >= end)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("start of system time must be less than its end"),
+				 errdetail("The row has a system time from %s to %s.",
+						   pstrdup(timestamptz_to_str(start)),
+						   pstrdup(timestamptz_to_str(end)))));
+	if (end > GetSystemTime())
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 errmsg("system time %s is in the future",
+						timestamptz_to_str(end))));
+
+	/*
+	 * Old versions don't have to meet the constraints of today, but the rows
+	 * of a table with a period have always had to meet this one.
+	 */
+	if (resultRelInfo->ri_hasPeriod)
+	{
+		FormData_pg_period period;
+		bool		valid = true;
+
+		if (!GetApplicationPeriod(RelationGetRelid(rel), &period))
+			elog(ERROR, "cache lookup failed for period of relation %u",
+				 RelationGetRelid(rel));
+		if (slot_attisnull(slot, period.perstart) ||
+			slot_attisnull(slot, period.perend))
+			valid = false;
+		else
+		{
+			Datum		range = slot_getattr(slot, period.perrange, &isnull);
+
+			valid = !isnull && !RangeIsEmpty(DatumGetRangeTypeP(range));
+		}
+		if (!valid)
+			ereport(ERROR,
+					(errcode(ERRCODE_CHECK_VIOLATION),
+					 errmsg("old version of a row for table \"%s\" has an empty or incomplete period \"%s\"",
+							RelationGetRelationName(rel),
+							NameStr(period.pername)),
+					 errtable(rel)));
+	}
+
+	AddHistoryRow(versioning, estate, slot, end);
+
+	return true;
+}
+
+/*
+ * CheckImportedRow
+ *		Check that an old version that was just written to the history doesn't
+ *		overlap another version with the same key.
+ */
+static void
+CheckImportedRow(ResultRelVersioning *versioning, TupleTableSlot *histslot)
+{
+	TimestampTz start;
+	TimestampTz end;
+	bool		isnull;
+
+	start = DatumGetTimestampTz(slot_getattr(histslot,
+											 versioning->histstartattno,
+											 &isnull));
+	end = DatumGetTimestampTz(slot_getattr(histslot, versioning->histendattno,
+										   &isnull));
+
+	foreach_ptr(HistoryKey, key, versioning->keys)
+	{
+		TimestampTz otherstart;
+		TimestampTz otherend;
+
+		if (FindOverlappingRow(versioning, key, histslot, start, end,
+							   &otherstart, &otherend))
+			ReportImportConflict(versioning->resultRelInfo->ri_RelationDesc,
+								 start, end, otherstart, otherend);
+	}
+}
+
+/*
+ * FindOverlappingRow
+ *		Look for another version with the same key as the given old version,
+ *		both in the history and among the current rows.
+ */
+static bool
+FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
+				   TupleTableSlot *histslot, TimestampTz start,
+				   TimestampTz end, TimestampTz *otherstart,
+				   TimestampTz *otherend)
+{
+	Relation	rel = versioning->resultRelInfo->ri_RelationDesc;
+	Datum		values[INDEX_MAX_KEYS];
+	Datum		range = (Datum) 0;
+	Relation	index;
+	ScanKeyData skeys[INDEX_MAX_KEYS];
+	Oid		   *exclops = NULL;
+	Oid		   *exclprocs = NULL;
+	uint16	   *exclstrats = NULL;
+	IndexScanDesc scan;
+	bool		found = false;
+	bool		isnull;
+
+	/* First the history.  This is similar to LatestHistoryEnd(). */
+	for (int i = 0; i < key->nkeys; i++)
+	{
+		values[i] = slot_getattr(histslot,
+								 key->index->rd_index->indkey.values[i],
+								 &isnull);
+		if (isnull && !key->nullsnotdistinct)
+			return false;
+		key->skeys[i].sk_argument = values[i];
+		key->skeys[i].sk_flags = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
+	}
+	key->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
+	if (key->rangeattno != 0)
+	{
+		range = slot_getattr(histslot, key->histrangeattno, &isnull);
+		if (isnull)
+			return false;
+	}
+
+	scan = index_beginscan(versioning->histrel, key->index, SnapshotSelf, NULL,
+						   key->nkeys + 1, 0, SO_NONE);
+	index_rescan(scan, key->skeys, key->nkeys + 1, NULL, 0);
+	while (!found &&
+		   index_getnext_slot(scan, ForwardScanDirection, versioning->keyslot))
+	{
+		TupleTableSlot *slot = versioning->keyslot;
+
+		if (ItemPointerEquals(&slot->tts_tid, &histslot->tts_tid))
+			continue;
+		*otherstart = DatumGetTimestampTz(slot_getattr(slot,
+													   versioning->histstartattno,
+													   &isnull));
+		*otherend = DatumGetTimestampTz(slot_getattr(slot,
+													 versioning->histendattno,
+													 &isnull));
+		if (*otherstart >= end)
+			continue;
+		if (key->rangeattno != 0)
+		{
+			Datum		other = slot_getattr(slot, key->histrangeattno, &isnull);
+
+			if (isnull ||
+				!DatumGetBool(FunctionCall2(&key->overlaps, range, other)))
+				continue;
+		}
+		found = true;
+	}
+	index_endscan(scan);
+	ExecClearTuple(versioning->keyslot);
+	if (found)
+		return true;
+
+	/* Now the current rows, using the unique index */
+	index = index_open(key->uniqueindex, AccessShareLock);
+	if (index->rd_index->indisexclusion)
+		RelationGetExclusionInfo(index, &exclops, &exclprocs, &exclstrats);
+	for (int i = 0; i < index->rd_index->indnkeyatts; i++)
+	{
+		StrategyNumber strategy = BTEqualStrategyNumber;
+		RegProcedure proc;
+
+		if (exclops)
+		{
+			strategy = exclstrats[i];
+			proc = exclprocs[i];
+		}
+		else
+			proc = get_opcode(get_opfamily_member(index->rd_opfamily[i],
+												  index->rd_opcintype[i],
+												  index->rd_opcintype[i],
+												  BTEqualStrategyNumber));
+
+		ScanKeyEntryInitialize(&skeys[i],
+							   i < key->nkeys ? key->skeys[i].sk_flags : 0,
+							   i + 1, strategy, InvalidOid,
+							   index->rd_indcollation[i], proc,
+							   i < key->nkeys ? values[i] : range);
+	}
+
+	scan = index_beginscan(rel, index, SnapshotSelf, NULL,
+						   index->rd_index->indnkeyatts, 0, SO_NONE);
+	index_rescan(scan, skeys, index->rd_index->indnkeyatts, NULL, 0);
+	while (!found &&
+		   index_getnext_slot(scan, ForwardScanDirection, versioning->oldslot))
+	{
+		TupleTableSlot *slot = versioning->oldslot;
+		bool		match = true;
+
+		*otherstart = DatumGetTimestampTz(slot_getattr(slot,
+													   versioning->startattno,
+													   &isnull));
+		*otherend = DT_NOEND;
+		if (*otherstart >= end)
+			continue;
+		for (int i = 0; scan->xs_recheck && match &&
+			 i < index->rd_index->indnkeyatts; i++)
+		{
+			Datum		other = slot_getattr(slot, key->attnums[i], &isnull);
+
+			match = !isnull && !(skeys[i].sk_flags & SK_ISNULL) &&
+				DatumGetBool(FunctionCall2Coll(&skeys[i].sk_func,
+											   skeys[i].sk_collation,
+											   other, skeys[i].sk_argument));
+		}
+		found = match;
+	}
+	index_endscan(scan);
+	ExecClearTuple(versioning->oldslot);
+	index_close(index, NoLock);
+
+	return found;
+}
+
+/*
+ * ReportImportConflict
+ *		Complain about a given system time that overlaps that of another
+ *		version with the same key.
+ *
+ * "otherstart" is 0 if it isn't known.
+ */
+static void
+ReportImportConflict(Relation rel, TimestampTz start, TimestampTz end,
+					 TimestampTz otherstart, TimestampTz otherend)
+{
+	char	   *startstr = pstrdup(timestamptz_to_str(start));
+	char	   *endstr = pstrdup(timestamptz_to_str(end));
+	char	   *otherendstr = pstrdup(timestamptz_to_str(otherend));
+
+	ereport(ERROR,
+			(errcode(ERRCODE_EXCLUSION_VIOLATION),
+			 errmsg("system time of a row for table \"%s\" overlaps that of another version with the same key",
+					RelationGetRelationName(rel)),
+			 otherstart == 0 ?
+			 errdetail("The row has a system time from %s to %s, and the other version ends at %s.",
+					   startstr, endstr, otherendstr) :
+			 errdetail("The row has a system time from %s to %s, and the other version one from %s to %s.",
+					   startstr, endstr, timestamptz_to_str(otherstart),
+					   otherendstr),
+			 errtable(rel)));
+}
+
+/*
  * ExecVersioningCheckKey
  *		Check that a new row doesn't conflict with the history of its key.
  *
@@ -841,6 +1235,10 @@ ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
 	if (key == NULL)
 		return;
 
+	/* Old versions from the same command count, too */
+	if (versioning->import)
+		FlushHistory(versioning, estate);
+
 	/* If the old version was fine, the new one is, too */
 	if (update && KeyIsUnchanged(key, versioning->oldslot, slot))
 		return;
@@ -851,6 +1249,9 @@ ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
 	latest = LatestHistoryEnd(key, versioning->histrel,
 							  versioning->histendattno, slot, start,
 							  versioning->keyslot);
+	if (latest != 0 && versioning->import)
+		ReportImportConflict(resultRelInfo->ri_RelationDesc, start, DT_NOEND,
+							 0, latest);
 	if (latest != 0)
 		ReportTimeConflict(resultRelInfo->ri_RelationDesc, latest, start);
 }
@@ -1017,6 +1418,14 @@ FlushHistory(ResultRelVersioning *versioning, EState *estate)
 	{
 		(void) ExecInsertIndexTuples(versioning->histRelInfo, estate, 0,
 									 versioning->slots[i], NIL, NULL);
+		if (!versioning->import)
+			ExecClearTuple(versioning->slots[i]);
+	}
+
+	/* What the system writes is right, what others give us might not be */
+	for (int i = 0; versioning->import && i < versioning->nslots; i++)
+	{
+		CheckImportedRow(versioning, versioning->slots[i]);
 		ExecClearTuple(versioning->slots[i]);
 	}
 

@@ -828,10 +828,11 @@ DefineIndex(ParseState *pstate,
 
 	/*
 	 * The rows of a history table must not be subject to any condition, or
-	 * else the table they come from could not be changed any more.
+	 * else the table they come from could not be changed any more.  What
+	 * AddHistoryKeyIndex() creates is always satisfied.
 	 */
 	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY &&
-		(stmt->unique || exclusion))
+		(stmt->unique || exclusion) && check_rights)
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 				 errmsg("cannot create unique index or exclusion constraint on history table \"%s\"",
@@ -1368,8 +1369,7 @@ DefineIndex(ParseState *pstate,
 		stmt->unique && !is_alter_table && !OidIsValid(parentIndexId))
 	{
 		CommandCounterIncrement();
-		CreateHistoryKeyIndex(rel, GetHistoryTable(RelationGetRelid(rel)),
-							  indexRelationId, false);
+		(void) AddHistoryKeyIndex(rel, indexRelationId, false, false);
 	}
 
 	if (partitioned)

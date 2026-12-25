@@ -99,6 +99,8 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
 
 { HISTORY TABLE <replaceable class="parameter">history_table_name</replaceable> |
   HISTORY TABLESPACE <replaceable class="parameter">tablespace_name</replaceable> |
+  HISTORY FROM '<replaceable class="parameter">timestamp</replaceable>' |
+  HISTORY NOT VALID |
   TIME CONFLICT { ERROR | ADJUST } }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
@@ -588,13 +590,37 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       linkend="sql-createtable-parms-system-versioning"><command>CREATE
       TABLE</command></link>.  If the table has no system-time period yet, the
       table is rewritten, and all existing rows get the system time of the
-      current transaction as their start.  A new history table is always
-      created.
+      current transaction as their start.
      </para>
 
      <para>
-      If the table has system versioning already, only the option
-      <literal>TIME CONFLICT</literal> can be given, and is changed.
+      If the table named by <literal>HISTORY TABLE</literal> exists already, it
+      becomes the history table, together with the old versions of rows that it
+      contains.  It must have the same owner and all the columns of the table,
+      with the same types, and with ordinary columns of type <type>timestamp
+      with time zone</type> for the start and end of system time, which must be
+      marked <literal>NOT NULL</literal>.  It may have other
+      columns, but no constraints, unique indexes, triggers and the like.  All
+      its rows are checked in the same way as by <link
+      linkend="functions-pg-system-time"><function>pg_check_versioning</function></link>.
+      Indexes that match the ones that the system needs are used, others are
+      created.  This is how <literal>DROP SYSTEM VERSIONING KEEP
+      HISTORY</literal> can be undone.
+     </para>
+
+     <para>
+      <literal>HISTORY NOT VALID</literal> says that some of the old versions
+      may contradict primary keys or unique constraints.  That can happen if
+      they are older than the constraint.  Then only the periods are checked,
+      and the history has a full <link
+      linkend="sql-altertable-replica-identity">replica identity</link>.
+     </para>
+
+     <para>
+      If the table has system versioning already, only the options
+      <literal>TIME CONFLICT</literal> and <literal>HISTORY FROM</literal> can
+      be given, and are changed.  Changing <literal>HISTORY FROM</literal>
+      needs the <literal>SYSTEM VERSIONING</literal> privilege.
      </para>
 
      <para>

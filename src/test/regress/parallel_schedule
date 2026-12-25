@@ -136,7 +136,7 @@ test: partition_join partition_prune reloptions hash_part indexing partition_agg
 # period_portion and period_constraint can't be in the same group as period,
 # which lists all periods.
 # ----------
-test: compression compression_lz4 compression_pglz cluster period_portion period_constraint system_versioning_ddl system_versioning_columns system_versioning_suspend system_versioning_partition period_select period_time_travel period_fuzz history_erasure
+test: compression compression_lz4 compression_pglz cluster period_portion period_constraint system_versioning_ddl system_versioning_columns system_versioning_suspend system_versioning_partition system_versioning_import period_select period_time_travel period_fuzz history_erasure
 
 # system_versioning checks pg_system_time_horizon(), which depends on concurrent
 # changes of any table with system versioning.

@@ -3245,6 +3245,33 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
       <row>
        <entry role="func_table_entry"><para role="func_signature">
         <indexterm>
+         <primary>pg_check_versioning</primary>
+        </indexterm>
+        <function>pg_check_versioning</function> ( <parameter>table</parameter> <type>regclass</type> )
+        <returnvalue>setof record</returnvalue>
+        ( <parameter>problem</parameter> <type>text</type>,
+        <parameter>relation</parameter> <type>regclass</type>,
+        <parameter>row_id</parameter> <type>tid</type>,
+        <parameter>other_relation</parameter> <type>regclass</type>,
+        <parameter>other_row_id</parameter> <type>tid</type> )
+       </para>
+       <para>
+        Checks the rows of a table with system versioning and its history, and
+        returns a row for each problem: a row whose system time doesn't start
+        before it ends, or is in the future, and two versions with the same
+        primary key or unique key at the same time.  Rows are identified by
+        table and <structfield>ctid</structfield>.  No result means that
+        everything is fine.  Versions that are older than a constraint can
+        contradict it, and time conflicts that aren't detected can lead to that
+        as well, see <xref linkend="ddl-system-versioning-limitations"/>.  The
+        function sorts all versions once per key, so it can take a while.  It
+        needs the <literal>MAINTAIN</literal> privilege on the table.
+       </para></entry>
+      </row>
+
+      <row>
+       <entry role="func_table_entry"><para role="func_signature">
+        <indexterm>
          <primary>pg_history_complete</primary>
         </indexterm>
         <function>pg_history_complete</function> ( <parameter>table</parameter> <type>regclass</type>, <parameter>time</parameter> <type>timestamp with time zone</type> )
@@ -3304,6 +3331,13 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
      </tbody>
     </tgroup>
    </table>
+
+   <para>
+    The functions <function>pg_restore_versioning_gap</function> and
+    <function>pg_restore_history_erasure</function> are used by
+    <application>pg_dump</application> to restore the information on times for
+    which the history is incomplete.  They are not meant to be called directly.
+   </para>
   </sect2>
 
   <sect2 id="functions-info-commit-timestamp">

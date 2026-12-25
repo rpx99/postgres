@@ -5009,6 +5009,14 @@ system_versioning_option:
 				{
 					$$ = makeDefElem("history_tablespace", (Node *) makeString($3), @1);
 				}
+			| HISTORY FROM Sconst
+				{
+					$$ = makeDefElem("history_from", (Node *) makeString($3), @1);
+				}
+			| HISTORY NOT VALID
+				{
+					$$ = makeDefElem("history_not_valid", NULL, @1);
+				}
 			| TIME CONFLICT ColId
 				{
 					$$ = makeDefElem("time_conflict", (Node *) makeString($3), @1);

@@ -536,6 +536,15 @@ typedef struct OnOverlapState
 } OnOverlapState;
 
 /*
+ * Where the system time of new rows comes from
+ */
+typedef enum SystemTimeSource
+{
+	SYSTEM_TIME_GENERATED,		/* it's that of the transaction */
+	SYSTEM_TIME_IMPORTED,		/* INSERT or COPY gives it */
+} SystemTimeSource;
+
+/*
  * ResultRelInfo
  *
  * Whenever we update an existing relation, we have to update indexes on the
@@ -685,6 +694,11 @@ typedef struct ResultRelInfo
 
 	/* for DELETE HISTORY, REDACT HISTORY and ERASE; see execVersioning.c */
 	struct HistoryRowTimes *ri_HistoryRowTimes;
+
+	/* where system time comes from; see the root relation for a partition */
+	SystemTimeSource ri_systemTimeSource;
+	/* column for the end of system time, 0 if not known yet */
+	AttrNumber	ri_systemEndAttno;
 
 	/* partition check expression state (NULL if not set up yet) */
 	ExprState  *ri_PartitionCheckExpr;

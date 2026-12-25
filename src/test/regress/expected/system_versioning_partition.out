@@ -113,7 +113,7 @@ System versioning with history table: svp_history
  sys_start | timestamp with time zone |           | not null | 
  sys_end   | timestamp with time zone |           | not null | 
 Indexes:
-    "svp_history_id_k_sys_end_idx" btree (id, k, sys_end)
+    "svp_history_id_k_sys_end_idx" UNIQUE, btree (id, k, sys_end) REPLICA IDENTITY
     "svp_history_sys_end_idx" brin (sys_end)
 History of system-versioned table: svp
 
@@ -164,10 +164,10 @@ SELECT * FROM svp_versioned;
 (7 rows)
 
 SELECT * FROM svp_indexes('svp_history');
-                                            index                                             |   belongs_to   
-----------------------------------------------------------------------------------------------+----------------
- CREATE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
- CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)              | 
+                                                index                                                |   belongs_to   
+-----------------------------------------------------------------------------------------------------+----------------
+ CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)                     | 
+ CREATE UNIQUE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
 (2 rows)
 
 -- changes through the root and through a partition
@@ -278,12 +278,12 @@ DROP INDEX svp_key;
 ALTER TABLE svp1 ADD CONSTRAINT svp1_x_key UNIQUE (x);
 ALTER TABLE svp ADD CONSTRAINT svp_uq UNIQUE (k, x);
 SELECT * FROM svp_indexes('svp_history');
-                                            index                                             |    belongs_to    
-----------------------------------------------------------------------------------------------+------------------
- CREATE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
- CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)   | index svp_uq
- CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)              | 
- CREATE INDEX svp_history_x_sys_end_idx ON public.svp_history USING btree (x, sys_end)        | index svp1_x_key
+                                                index                                                |    belongs_to    
+-----------------------------------------------------------------------------------------------------+------------------
+ CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)          | index svp_uq
+ CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)                     | 
+ CREATE INDEX svp_history_x_sys_end_idx ON public.svp_history USING btree (x, sys_end)               | index svp1_x_key
+ CREATE UNIQUE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
 (4 rows)
 
 ALTER TABLE svp1 SET SYSTEM VERSIONING (TIME CONFLICT ADJUST);
@@ -362,20 +362,20 @@ SELECT vgrelid::regclass, vgend FROM pg_versioning_gap
 (2 rows)
 
 SELECT * FROM svp_indexes('svp_history');
-                                            index                                             |   belongs_to   
-----------------------------------------------------------------------------------------------+----------------
- CREATE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
- CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)   | index svp_uq
- CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)              | 
+                                                index                                                |   belongs_to   
+-----------------------------------------------------------------------------------------------------+----------------
+ CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)          | index svp_uq
+ CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)                     | 
+ CREATE UNIQUE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
 (3 rows)
 
 SELECT * FROM svp_indexes('svp1_history');
-                                             index                                              |     belongs_to     
-------------------------------------------------------------------------------------------------+--------------------
- CREATE INDEX svp1_history_id_k_sys_end_idx ON public.svp1_history USING btree (id, k, sys_end) | index svp1_pkey
- CREATE INDEX svp1_history_k_x_sys_end_idx ON public.svp1_history USING btree (k, x, sys_end)   | index svp1_k_x_key
- CREATE INDEX svp1_history_sys_end_idx ON public.svp1_history USING brin (sys_end)              | 
- CREATE INDEX svp1_history_x_sys_end_idx ON public.svp1_history USING btree (x, sys_end)        | index svp1_x_key
+                                                 index                                                 |     belongs_to     
+-------------------------------------------------------------------------------------------------------+--------------------
+ CREATE INDEX svp1_history_k_x_sys_end_idx ON public.svp1_history USING btree (k, x, sys_end)          | index svp1_k_x_key
+ CREATE INDEX svp1_history_sys_end_idx ON public.svp1_history USING brin (sys_end)                     | 
+ CREATE INDEX svp1_history_x_sys_end_idx ON public.svp1_history USING btree (x, sys_end)               | index svp1_x_key
+ CREATE UNIQUE INDEX svp1_history_id_k_sys_end_idx ON public.svp1_history USING btree (id, k, sys_end) | index svp1_pkey
 (4 rows)
 
 SELECT count(DISTINCT svsince) FROM pg_system_versioning WHERE svrelid IN ('svp'::regclass, 'svp1'::regclass);
@@ -410,12 +410,12 @@ SELECT to_regclass('svp1_history');
 (1 row)
 
 SELECT * FROM svp_indexes('svp_history');
-                                            index                                             |    belongs_to    
-----------------------------------------------------------------------------------------------+------------------
- CREATE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
- CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)   | index svp_uq
- CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)              | 
- CREATE INDEX svp_history_x_sys_end_idx ON public.svp_history USING btree (x, sys_end)        | index svp1_x_key
+                                                index                                                |    belongs_to    
+-----------------------------------------------------------------------------------------------------+------------------
+ CREATE INDEX svp_history_k_x_sys_end_idx ON public.svp_history USING btree (k, x, sys_end)          | index svp_uq
+ CREATE INDEX svp_history_sys_end_idx ON public.svp_history USING brin (sys_end)                     | 
+ CREATE INDEX svp_history_x_sys_end_idx ON public.svp_history USING btree (x, sys_end)               | index svp1_x_key
+ CREATE UNIQUE INDEX svp_history_id_k_sys_end_idx ON public.svp_history USING btree (id, k, sys_end) | index svp_pkey
 (4 rows)
 
 -- a partitioned partition; the name of the history is taken
@@ -598,12 +598,12 @@ Invisible columns: sys_start, sys_end
 System versioning with history table: svp_plain_history (TIME CONFLICT ADJUST)
 
 SELECT * FROM svp_indexes('svp_plain_history');
-                                                  index                                                   |       belongs_to        
-----------------------------------------------------------------------------------------------------------+-------------------------
- CREATE INDEX svp_plain_history_id_k_sys_end_idx ON public.svp_plain_history USING btree (id, k, sys_end) | index svp_plain_pkey
- CREATE INDEX svp_plain_history_k_x_sys_end_idx ON public.svp_plain_history USING btree (k, x, sys_end)   | index svp_plain_k_x_key
- CREATE INDEX svp_plain_history_sys_end_idx ON public.svp_plain_history USING brin (sys_end)              | 
- CREATE INDEX svp_plain_history_x_sys_end_idx ON public.svp_plain_history USING btree (x, sys_end)        | index svp7_x_key
+                                                      index                                                      |       belongs_to        
+-----------------------------------------------------------------------------------------------------------------+-------------------------
+ CREATE INDEX svp_plain_history_k_x_sys_end_idx ON public.svp_plain_history USING btree (k, x, sys_end)          | index svp_plain_k_x_key
+ CREATE INDEX svp_plain_history_sys_end_idx ON public.svp_plain_history USING brin (sys_end)                     | 
+ CREATE INDEX svp_plain_history_x_sys_end_idx ON public.svp_plain_history USING btree (x, sys_end)               | index svp7_x_key
+ CREATE UNIQUE INDEX svp_plain_history_id_k_sys_end_idx ON public.svp_plain_history USING btree (id, k, sys_end) | index svp_plain_pkey
 (4 rows)
 
 SELECT sys_start = svsince AS ok FROM svp_plain, pg_system_versioning WHERE svrelid = 'svp_plain'::regclass;
@@ -632,12 +632,12 @@ SELECT * FROM svp_versioned;
 (6 rows)
 
 SELECT * FROM svp_indexes('svp_plain_history');
-                                                  index                                                   | belongs_to 
-----------------------------------------------------------------------------------------------------------+------------
- CREATE INDEX svp_plain_history_id_k_sys_end_idx ON public.svp_plain_history USING btree (id, k, sys_end) | 
- CREATE INDEX svp_plain_history_k_x_sys_end_idx ON public.svp_plain_history USING btree (k, x, sys_end)   | 
- CREATE INDEX svp_plain_history_sys_end_idx ON public.svp_plain_history USING brin (sys_end)              | 
- CREATE INDEX svp_plain_history_x_sys_end_idx ON public.svp_plain_history USING btree (x, sys_end)        | 
+                                                      index                                                      | belongs_to 
+-----------------------------------------------------------------------------------------------------------------+------------
+ CREATE INDEX svp_plain_history_k_x_sys_end_idx ON public.svp_plain_history USING btree (k, x, sys_end)          | 
+ CREATE INDEX svp_plain_history_sys_end_idx ON public.svp_plain_history USING brin (sys_end)                     | 
+ CREATE INDEX svp_plain_history_x_sys_end_idx ON public.svp_plain_history USING btree (x, sys_end)               | 
+ CREATE UNIQUE INDEX svp_plain_history_id_k_sys_end_idx ON public.svp_plain_history USING btree (id, k, sys_end) | 
 (4 rows)
 
 DROP TABLE svp_plain, svp_plain_history;

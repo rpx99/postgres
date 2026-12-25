@@ -76,7 +76,7 @@ Check constraints:
  v         | text                     |           |          | generated always as (x || '?'::text)
  u         | integer                  |           |          | 
 Indexes:
-    "svd_history_id_sys_end_idx" btree (id, sys_end)
+    "svd_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
     "svd_history_sys_end_idx" brin (sys_end)
     "svd_history_u_sys_end_idx" btree (u, sys_end)
 History of system-versioned table: svd
@@ -237,7 +237,7 @@ ALTER TABLE svd DROP COLUMN c DROP HISTORY;
  sys_end   | timestamp with time zone |           | not null | 
  b         | integer                  |           |          | 
 Indexes:
-    "svd_history_id_sys_end_idx" btree (id, sys_end)
+    "svd_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
     "svd_history_sys_end_idx" brin (sys_end)
 History of system-versioned table: svd
 
@@ -419,7 +419,7 @@ System versioning with history table: svd_history
  sys_start | timestamp with time zone |           | not null | 
  sys_end   | timestamp with time zone |           | not null | 
 Indexes:
-    "svd_history_id_sys_end_idx" btree (id, sys_end)
+    "svd_history_id_sys_end_idx" UNIQUE, btree (id, sys_end) REPLICA IDENTITY
     "svd_history_sys_end_idx" brin (sys_end)
     "svd_history_u_sys_end_idx" btree (u, sys_end)
     "svd_own" btree (n, id)
@@ -688,7 +688,7 @@ SELECT id, x, a, b, p FROM svd_history ORDER BY sys_start, x DESC;
  sys_end   | timestamp with time zone |           | not null | 
  p         | daterange                |           |          | 
 Indexes:
-    "svd_history_id_sys_end_idx" btree (id, sys_end)
+    "svd_history_id_sys_end_a_idx" UNIQUE, btree (id, sys_end, a) REPLICA IDENTITY
     "svd_history_sys_end_idx" brin (sys_end)
 Invisible columns: p
 History of system-versioned table: svd

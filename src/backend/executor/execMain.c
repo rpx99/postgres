@@ -1173,7 +1173,8 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			 * commands that are made to change it.
 			 */
 			if (resultRel->rd_rel->relversioning == RELVERSIONING_HISTORY &&
-				(mtnode == NULL || mtnode->historyCommand == HISTORY_CMD_NONE))
+				(mtnode == NULL || mtnode->historyCommand == HISTORY_CMD_NONE) &&
+				resultRelInfo->ri_systemTimeSource == SYSTEM_TIME_GENERATED)
 				ereport(ERROR,
 						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 						 errmsg("cannot change history table \"%s\"",

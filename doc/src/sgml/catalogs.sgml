@@ -8667,6 +8667,18 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
 
      <row>
       <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svvalid</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the old versions of the rows satisfy the primary key and unique
+       constraints of the table, as far as is known.  This is false if old
+       versions didn't fit to a constraint when it was added, or if the history
+       table was taken over with <literal>HISTORY NOT VALID</literal>
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
        <structfield>svsince</structfield> <type>timestamptz</type>
       </para>
       <para>

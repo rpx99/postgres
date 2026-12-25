@@ -82,10 +82,13 @@ static List *rewriteTargetListIU(List *targetList,
 								 Relation target_relation,
 								 RangeTblEntry *values_rte,
 								 int values_rte_index,
-								 Bitmapset **unused_values_attrnos);
+								 Bitmapset **unused_values_attrnos,
+								 Bitmapset **system_times);
 static TargetEntry *process_matched_tle(TargetEntry *src_tle,
 										TargetEntry *prior_tle,
 										const char *attrName);
+static void prepareSystemTimes(Query *parsetree, Relation target_relation,
+							   Bitmapset *system_times);
 static Node *get_assignment_input(Node *node);
 static Bitmapset *findDefaultOnlyColumns(RangeTblEntry *rte);
 static bool rewriteValuesRTE(Query *parsetree, RangeTblEntry *rte, int rti,
@@ -821,6 +824,10 @@ adjustJoinTreeList(Query *parsetree, bool removert, int rt_index)
  * used, or all the values to be inserted are DEFAULT).  This information is
  * required by rewriteValuesRTE() to handle any DEFAULT items in the unused
  * columns.  The caller must have initialized *unused_values_attrnos to NULL.
+ *
+ * If system_times is non-NULL, INSERT ... OVERRIDING SYSTEM VALUE can assign
+ * to the columns for system time.  The attribute numbers of those that it does
+ * assign to are added to *system_times.
  */
 static List *
 rewriteTargetListIU(List *targetList,
@@ -829,7 +836,8 @@ rewriteTargetListIU(List *targetList,
 					Relation target_relation,
 					RangeTblEntry *values_rte,
 					int values_rte_index,
-					Bitmapset **unused_values_attrnos)
+					Bitmapset **unused_values_attrnos,
+					Bitmapset **system_times)
 {
 	TargetEntry **new_tles;
 	List	   *new_tlist = NIL;
@@ -902,6 +910,7 @@ rewriteTargetListIU(List *targetList,
 	{
 		TargetEntry *new_tle = new_tles[attrno - 1];
 		bool		apply_default;
+		bool		given_system_time = false;
 
 		att_tup = TupleDescAttr(target_relation->rd_att, attrno - 1);
 
@@ -978,11 +987,14 @@ rewriteTargetListIU(List *targetList,
 
 			/*
 			 * Can only insert DEFAULT into generated columns.  (The
-			 * OVERRIDING clause does not apply to generated columns, so we
-			 * don't consider it here.)
+			 * OVERRIDING clause does not apply to generated columns, except
+			 * for the columns for system time.)
 			 */
 			if (att_tup->attgenerated && !apply_default)
 			{
+				bool		is_system_time = system_times != NULL &&
+					IsSystemTimeColumn(target_relation, attrno);
+
 				/*
 				 * If this column's values come from a VALUES RTE, test
 				 * whether it contains only SetToDefault items, as above.
@@ -996,13 +1008,21 @@ rewriteTargetListIU(List *targetList,
 						apply_default = true;
 				}
 
-				if (!apply_default)
+				if (!apply_default && is_system_time &&
+					override == OVERRIDING_SYSTEM_VALUE)
+				{
+					given_system_time = true;
+					*system_times = bms_add_member(*system_times, attrno);
+				}
+				else if (!apply_default)
 					ereport(ERROR,
 							(errcode(ERRCODE_GENERATED_ALWAYS),
 							 errmsg("cannot insert a non-DEFAULT value into column \"%s\"",
 									NameStr(att_tup->attname)),
 							 errdetail("Column \"%s\" is a generated column.",
-									   NameStr(att_tup->attname))));
+									   NameStr(att_tup->attname)),
+							 is_system_time ?
+							 errhint("Use OVERRIDING SYSTEM VALUE to override.") : 0));
 			}
 
 			/*
@@ -1040,7 +1060,11 @@ rewriteTargetListIU(List *targetList,
 								   NameStr(att_tup->attname))));
 		}
 
-		if (att_tup->attgenerated)
+		if (given_system_time)
+		{
+			/* the executor takes care of it */
+		}
+		else if (att_tup->attgenerated)
 		{
 			/*
 			 * virtual generated column stores a null value; stored generated
@@ -1089,6 +1113,65 @@ rewriteTargetListIU(List *targetList,
 	return list_concat(new_tlist, junk_tlist);
 }
 
+
+/*
+ * prepareSystemTimes - handle an INSERT that gives the system time of its rows
+ *
+ * system_times has the attribute numbers of the columns for system time that
+ * are assigned to.
+ */
+static void
+prepareSystemTimes(Query *parsetree, Relation target_relation,
+				   Bitmapset *system_times)
+{
+	RTEPermissionInfo *perminfo;
+	FormData_pg_period period;
+
+	if (!GetSystemPeriod(RelationGetRelid(target_relation), &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 RelationGetRelid(target_relation));
+
+	if (!bms_is_member(period.perstart, system_times))
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("column \"%s\" cannot be given without column \"%s\"",
+						get_attname(period.perrelid, period.perend, false),
+						get_attname(period.perrelid, period.perstart, false))));
+
+	/* Such rows can be old versions, which these clauses know nothing about */
+	if (bms_is_member(period.perend, system_times) &&
+		(parsetree->returningList != NIL || parsetree->onConflict != NULL))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("column \"%s\" cannot be given in INSERT with %s",
+						get_attname(period.perrelid, period.perend, false),
+						parsetree->returningList != NIL ? "RETURNING" :
+						IsOnOverlapAction(parsetree->onConflict->action) ?
+						"ON OVERLAP" : "ON CONFLICT")));
+	if (parsetree->onConflict != NULL &&
+		IsOnOverlapAction(parsetree->onConflict->action))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("column \"%s\" cannot be given in INSERT with %s",
+						get_attname(period.perrelid, period.perstart, false),
+						"ON OVERLAP")));
+
+	/*
+	 * The privileges for a view or a rule don't contain anything about that,
+	 * so everyone who can insert into the view could use those of its owner.
+	 */
+	perminfo = getRTEPermissionInfo(parsetree->rteperminfos,
+									rt_fetch(parsetree->resultRelation,
+											 parsetree->rtable));
+	if (OidIsValid(perminfo->checkAsUser))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot give the system time of rows of table \"%s\" through a view or a rule",
+						RelationGetRelationName(target_relation))));
+
+	perminfo->requiredPerms |= ACL_SYSTEM_VERSIONING;
+	parsetree->systemTimes = true;
+}
 
 /*
  * Convert a matched TLE from the original tlist into a correct new TLE.
@@ -4393,6 +4476,7 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 		{
 			ListCell   *lc2;
 			RangeTblEntry *values_rte = NULL;
+			Bitmapset  *system_times = NULL;
 
 			/*
 			 * Test if it's a multi-row INSERT ... VALUES (...), (...), ... by
@@ -4432,7 +4516,8 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 															rt_entry_relation,
 															values_rte,
 															values_rte_index,
-															&unused_values_attrnos);
+															&unused_values_attrnos,
+															&system_times);
 				/* ... and the VALUES expression lists */
 				if (!rewriteValuesRTE(parsetree, values_rte, values_rte_index,
 									  rt_entry_relation,
@@ -4447,8 +4532,12 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 										parsetree->commandType,
 										parsetree->override,
 										rt_entry_relation,
-										NULL, 0, NULL);
+										NULL, 0, NULL,
+										&system_times);
 			}
+
+			if (system_times != NULL)
+				prepareSystemTimes(parsetree, rt_entry_relation, system_times);
 
 			if (parsetree->onConflict &&
 				parsetree->onConflict->action == ONCONFLICT_UPDATE)
@@ -4458,7 +4547,7 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 										CMD_UPDATE,
 										parsetree->override,
 										rt_entry_relation,
-										NULL, 0, NULL);
+										NULL, 0, NULL, NULL);
 			}
 		}
 		else if (event == CMD_UPDATE)
@@ -4524,7 +4613,7 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 									parsetree->commandType,
 									parsetree->override,
 									rt_entry_relation,
-									NULL, 0, NULL);
+									NULL, 0, NULL, NULL);
 		}
 		else if (event == CMD_MERGE)
 		{
@@ -4554,7 +4643,7 @@ RewriteQuery(Query *parsetree, List *rewrite_events, int orig_rt_length,
 												action->commandType,
 												action->override,
 												rt_entry_relation,
-												NULL, 0, NULL);
+												NULL, 0, NULL, NULL);
 						break;
 					default:
 						elog(ERROR, "unrecognized commandType: %d", action->commandType);

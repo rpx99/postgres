@@ -32,6 +32,7 @@
 #include "catalog/pg_class.h"
 #include "catalog/pg_constraint.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "utils/builtins.h"
@@ -131,6 +132,10 @@ RemovePeriodById(Oid periodId)
 	tuple = SearchSysCache1(PERIODOID, ObjectIdGetDatum(periodId));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for period %u", periodId);
+
+	/* Usually DROP SYSTEM VERSIONING did that; see also historycmds.c */
+	if (((Form_pg_period) GETSTRUCT(tuple))->pertype == PERIOD_SYSTEM)
+		RemoveVersioningGaps(((Form_pg_period) GETSTRUCT(tuple))->perrelid);
 
 	CatalogTupleDelete(pg_period, &tuple->t_self);
 
@@ -252,6 +257,42 @@ GetPeriodUsingColumn(Oid relid, AttrNumber attnum, FormData_pg_period *period)
 		return true;
 	}
 	return false;
+}
+
+/*
+ * IsSystemTimeColumn
+ *		Is this the start or end column of the system-time period of a table?
+ */
+bool
+IsSystemTimeColumn(Relation rel, AttrNumber attnum)
+{
+	char		generated = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->attgenerated;
+	FormData_pg_period period;
+
+	if (generated == ATTRIBUTE_GENERATED_ROW_START)
+		return true;
+	return generated == ATTRIBUTE_GENERATED_VIRTUAL &&
+		GetSystemPeriod(RelationGetRelid(rel), &period) &&
+		period.perend == attnum;
+}
+
+/*
+ * IsPeriodColumn
+ *		Is this a generated column that belongs to a period?
+ *
+ * That's either a column for system time, or the hidden range column of an
+ * application-time period.
+ */
+bool
+IsPeriodColumn(Relation rel, AttrNumber attnum)
+{
+	char		generated = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->attgenerated;
+	FormData_pg_period period;
+
+	if (generated == ATTRIBUTE_GENERATED_STORED)
+		return GetApplicationPeriod(RelationGetRelid(rel), &period) &&
+			period.perrange == attnum;
+	return generated && IsSystemTimeColumn(rel, attnum);
 }
 
 /*

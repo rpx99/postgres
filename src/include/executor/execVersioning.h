@@ -43,6 +43,14 @@ extern void ExecVersioningEndReplace(EState *estate);
 extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,
 										  CmdType cmdtype);
+extern SystemTimeSource ExecSystemTimeSource(ResultRelInfo *resultRelInfo);
+extern AttrNumber ExecSystemEndColumn(ResultRelInfo *resultRelInfo);
+extern TimestampTz ExecVersioningGivenRowStart(ResultRelInfo *resultRelInfo,
+											   EState *estate,
+											   const NullableDatum *given);
+extern bool ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo,
+										   EState *estate,
+										   TupleTableSlot *slot);
 extern void ExecVersioningCheckKey(ResultRelInfo *resultRelInfo,
 								   EState *estate, Relation index,
 								   TupleTableSlot *slot, bool update);

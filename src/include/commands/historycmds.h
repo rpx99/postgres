@@ -16,6 +16,7 @@
 
 #include "executor/execVersioning.h"
 #include "nodes/parsenodes.h"
+#include "utils/relcache.h"
 
 /* GUC variable */
 extern PGDLLIMPORT bool log_history_changes;
@@ -25,5 +26,9 @@ extern void RecordHistoryChange(HistoryChange *change,
 extern void PreCommit_HistoryChanges(void);
 extern void AtEOXact_HistoryChanges(void);
 extern void TransferHistoryErasures(Oid fromrelid, Oid torelid, bool copy);
+
+/* in historycheck.c */
+extern void CheckSystemVersioning(Oid relid, Oid histrelid, bool keys);
+extern bool HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid);
 
 #endif							/* HISTORYCMDS_H */

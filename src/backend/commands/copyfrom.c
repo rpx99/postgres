@@ -29,11 +29,15 @@
 #include "access/tupconvert.h"
 #include "access/xact.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_period.h"
+#include "catalog/pg_system_versioning.h"
 #include "commands/copyapi.h"
 #include "commands/copyfrom_internal.h"
+#include "commands/historycmds.h"
 #include "commands/progress.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
+#include "executor/execVersioning.h"
 #include "executor/executor.h"
 #include "executor/nodeModifyTable.h"
 #include "executor/tuptable.h"
@@ -45,6 +49,7 @@
 #include "pgstat.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/fd.h"
+#include "storage/lmgr.h"
 #include "tcop/tcopprot.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
@@ -804,6 +809,7 @@ CopyFrom(CopyFromState cstate)
 	bool		has_before_insert_row_trig;
 	bool		has_instead_insert_row_trig;
 	bool		leafpart_use_multi_insert = false;
+	bool		import_history;
 
 	Assert(cstate->rel);
 	Assert(list_length(cstate->range_table) == 1);
@@ -931,6 +937,20 @@ CopyFrom(CopyFromState cstate)
 					   bms_make_singleton(1));
 	resultRelInfo = target_resultRelInfo = makeNode(ResultRelInfo);
 	ExecInitResultRelation(estate, resultRelInfo, 1);
+	if (cstate->system_times)
+		resultRelInfo->ri_systemTimeSource = SYSTEM_TIME_IMPORTED;
+
+	/*
+	 * Nobody else may change the history until we have checked it, see below.
+	 * We need our own rows to be the latest ones then.
+	 */
+	import_history = resultRelInfo->ri_systemTimeSource == SYSTEM_TIME_IMPORTED &&
+		cstate->rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
+	if (import_history)
+		LockRelation(cstate->rel, ShareRowExclusiveLock);
+
+	/* System versioning can add rows of its own to the history */
+	estate->es_output_cid = mycid;
 
 	/* Verify the named relation is a valid target for INSERT */
 	CheckValidResultRel(resultRelInfo, CMD_INSERT, ONCONFLICT_NONE, NIL, NULL);
@@ -1335,6 +1355,16 @@ CopyFrom(CopyFromState cstate)
 			myslot->tts_tableOid = RelationGetRelid(resultRelInfo->ri_RelationDesc);
 		}
 
+		/* Old versions of rows go into the history */
+		if (resultRelInfo->ri_FdwRoutine == NULL && !import_history &&
+			ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED &&
+			ExecVersioningImportOldVersion(resultRelInfo, estate, myslot))
+		{
+			pgstat_progress_update_param(PROGRESS_COPY_TUPLES_PROCESSED,
+										 ++processed);
+			continue;
+		}
+
 		skip_tuple = false;
 
 		/* BEFORE ROW INSERT Triggers */
@@ -1474,6 +1504,8 @@ CopyFrom(CopyFromState cstate)
 			CopyMultiInsertInfoFlush(&multiInsertInfo, NULL, &processed);
 	}
 
+	ExecVersioningFlush(estate);
+
 	/* Done, clean up */
 	error_context_stack = errcallback.previous;
 
@@ -1527,7 +1559,57 @@ CopyFrom(CopyFromState cstate)
 
 	FreeExecutorState(estate);
 
+	/* These rows have bypassed the checks that the table itself has */
+	if (import_history)
+	{
+		Oid			relid = GetSystemVersionedTable(RelationGetRelid(cstate->rel));
+		FormData_pg_system_versioning versioning;
+
+		if (!GetSystemVersioning(relid, &versioning))
+			elog(ERROR, "cache lookup failed for system versioning of relation %u",
+				 relid);
+		CommandCounterIncrement();
+		CheckSystemVersioning(relid, versioning.svhistrelid,
+							  versioning.svvalid);
+	}
+
 	return processed;
+}
+
+/*
+ * Find out whether the input has system times, and complain if it doesn't have
+ * all that it takes.
+ */
+static void
+CheckSystemTimeColumns(CopyFromState cstate)
+{
+	Relation	rel = cstate->rel;
+	FormData_pg_period period;
+	bool		has_start = false;
+	bool		has_end = false;
+
+	/* Everything is an old version there, see CopyFrom() */
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+	{
+		cstate->system_times = true;
+		return;
+	}
+
+	if (!GetSystemPeriod(RelationGetRelid(rel), &period))
+		return;
+
+	foreach_int(attnum, cstate->attnumlist)
+	{
+		has_start |= (attnum == period.perstart);
+		has_end |= (attnum == period.perend);
+	}
+	if (has_end && !has_start)
+		ereport(ERROR,
+				(errcode(ERRCODE_SYNTAX_ERROR),
+				 errmsg("column \"%s\" cannot be given without column \"%s\"",
+						get_attname(period.perrelid, period.perend, false),
+						get_attname(period.perrelid, period.perstart, false))));
+	cstate->system_times = has_start;
 }
 
 /*
@@ -1603,6 +1685,7 @@ BeginCopyFrom(ParseState *pstate,
 
 	/* Generate or convert list of attributes to process */
 	cstate->attnumlist = CopyGetAttnums(tupDesc, cstate->rel, attnamelist);
+	CheckSystemTimeColumns(cstate);
 
 	num_phys_attrs = tupDesc->natts;
 

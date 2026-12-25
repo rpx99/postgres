@@ -62,12 +62,34 @@ SetRelationVersioning(Oid relid, char versioning)
 }
 
 /*
+ * SetHistoryReplicaIdentityFull
+ *		Let the full row be the replica identity of a history table.
+ */
+void
+SetHistoryReplicaIdentityFull(Oid histrelid)
+{
+	Relation	pg_class;
+	HeapTuple	tuple;
+
+	pg_class = table_open(RelationRelationId, RowExclusiveLock);
+
+	tuple = SearchSysCacheCopy1(RELOID, ObjectIdGetDatum(histrelid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", histrelid);
+	((Form_pg_class) GETSTRUCT(tuple))->relreplident = REPLICA_IDENTITY_FULL;
+	CatalogTupleUpdate(pg_class, &tuple->t_self, tuple);
+
+	heap_freetuple(tuple);
+	table_close(pg_class, RowExclusiveLock);
+}
+
+/*
  * StoreSystemVersioning
  *		Make a table system-versioned, using the given history table.
  */
 void
 StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
-					  TimestampTz since)
+					  bool valid, TimestampTz since)
 {
 	Relation	pg_system_versioning;
 	HeapTuple	tuple;
@@ -81,6 +103,7 @@ StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
 	values[Anum_pg_system_versioning_svhistrelid - 1] = ObjectIdGetDatum(histrelid);
 	values[Anum_pg_system_versioning_svconflict - 1] = CharGetDatum(conflict);
 	values[Anum_pg_system_versioning_svsuspended - 1] = BoolGetDatum(false);
+	values[Anum_pg_system_versioning_svvalid - 1] = BoolGetDatum(valid);
 	values[Anum_pg_system_versioning_svsince - 1] = TimestampTzGetDatum(since);
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_system_versioning),
@@ -136,6 +159,30 @@ UpdateSystemVersioningSince(Oid relid, TimestampTz since)
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
 			 relid);
 	((Form_pg_system_versioning) GETSTRUCT(tuple))->svsince = since;
+	CatalogTupleUpdate(pg_system_versioning, &tuple->t_self, tuple);
+
+	heap_freetuple(tuple);
+	table_close(pg_system_versioning, RowExclusiveLock);
+}
+
+/*
+ * SetSystemVersioningNotValid
+ *		Remember that not all old versions satisfy the unique constraints.
+ */
+void
+SetSystemVersioningNotValid(Oid relid)
+{
+	Relation	pg_system_versioning;
+	HeapTuple	tuple;
+
+	pg_system_versioning = table_open(SystemVersioningRelationId,
+									  RowExclusiveLock);
+
+	tuple = SearchSysCacheCopy1(SYSVERRELID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 relid);
+	((Form_pg_system_versioning) GETSTRUCT(tuple))->svvalid = false;
 	CatalogTupleUpdate(pg_system_versioning, &tuple->t_self, tuple);
 
 	heap_freetuple(tuple);
@@ -215,13 +262,56 @@ SetSystemVersioningSuspended(Oid relid, bool suspended)
 void
 SuspendSystemVersioning(Oid relid, TimestampTz start)
 {
+	StoreVersioningGap(relid, GetUserNameFromId(GetUserId(), false),
+					   start, DT_NOEND);
+	SetSystemVersioningSuspended(relid, true);
+}
+
+/*
+ * HasOpenVersioningGap
+ *		Is there a gap in the history of a table that hasn't ended yet?
+ */
+bool
+HasOpenVersioningGap(Oid relid)
+{
+	Relation	pg_versioning_gap;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	bool		result;
+
+	pg_versioning_gap = table_open(VersioningGapRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_versioning_gap_vgrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[1],
+				Anum_pg_versioning_gap_vgend,
+				BTEqualStrategyNumber, F_TIMESTAMPTZ_EQ,
+				TimestampTzGetDatum(DT_NOEND));
+	scan = systable_beginscan(pg_versioning_gap, VersioningGapRelidEndIndexId,
+							  true, NULL, 2, key);
+	result = HeapTupleIsValid(systable_getnext(scan));
+	systable_endscan(scan);
+	table_close(pg_versioning_gap, AccessShareLock);
+
+	return result;
+}
+
+/*
+ * StoreVersioningGap
+ *		Add an entry for a gap in the history of a table.
+ */
+void
+StoreVersioningGap(Oid relid, const char *rolename, TimestampTz start,
+				   TimestampTz end)
+{
 	Relation	pg_versioning_gap;
 	HeapTuple	tuple;
 	Datum		values[Natts_pg_versioning_gap];
 	bool		nulls[Natts_pg_versioning_gap] = {0};
-	NameData	rolename;
+	NameData	vgrole;
 
-	namestrcpy(&rolename, GetUserNameFromId(GetUserId(), false));
+	namestrcpy(&vgrole, rolename);
 
 	pg_versioning_gap = table_open(VersioningGapRelationId, RowExclusiveLock);
 
@@ -230,9 +320,9 @@ SuspendSystemVersioning(Oid relid, TimestampTz start)
 											VersioningGapOidIndexId,
 											Anum_pg_versioning_gap_oid));
 	values[Anum_pg_versioning_gap_vgrelid - 1] = ObjectIdGetDatum(relid);
-	values[Anum_pg_versioning_gap_vgrole - 1] = NameGetDatum(&rolename);
+	values[Anum_pg_versioning_gap_vgrole - 1] = NameGetDatum(&vgrole);
 	values[Anum_pg_versioning_gap_vgstart - 1] = TimestampTzGetDatum(start);
-	values[Anum_pg_versioning_gap_vgend - 1] = TimestampTzGetDatum(DT_NOEND);
+	values[Anum_pg_versioning_gap_vgend - 1] = TimestampTzGetDatum(end);
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_versioning_gap),
 							values, nulls);
@@ -240,8 +330,6 @@ SuspendSystemVersioning(Oid relid, TimestampTz start)
 	heap_freetuple(tuple);
 
 	table_close(pg_versioning_gap, RowExclusiveLock);
-
-	SetSystemVersioningSuspended(relid, true);
 }
 
 /*
@@ -287,16 +375,12 @@ ResumeSystemVersioning(Oid relid, TimestampTz end)
 }
 
 /*
- * RemoveSystemVersioning
- *		Remove the entry of a system-versioned table.
- *
- * This includes the gaps in its history.  It is up to the caller to reset the flags of the two tables, unless they
- * are dropped as well.
+ * RemoveVersioningGaps
+ *		Remove all entries for gaps in the history of a table.
  */
 void
-RemoveSystemVersioning(Oid relid)
+RemoveVersioningGaps(Oid relid)
 {
-	Relation	pg_system_versioning;
 	Relation	pg_versioning_gap;
 	ScanKeyData key;
 	SysScanDesc scan;
@@ -313,6 +397,22 @@ RemoveSystemVersioning(Oid relid)
 		CatalogTupleDelete(pg_versioning_gap, &tuple->t_self);
 	systable_endscan(scan);
 	table_close(pg_versioning_gap, RowExclusiveLock);
+}
+
+/*
+ * RemoveSystemVersioning
+ *		Remove the entry of a system-versioned table.
+ *
+ * This includes the gaps in its history.  It is up to the caller to reset the
+ * flags of the two tables, unless they are dropped as well.
+ */
+void
+RemoveSystemVersioning(Oid relid)
+{
+	Relation	pg_system_versioning;
+	HeapTuple	tuple;
+
+	RemoveVersioningGaps(relid);
 
 	pg_system_versioning = table_open(SystemVersioningRelationId,
 									  RowExclusiveLock);
