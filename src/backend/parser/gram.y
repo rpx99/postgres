@@ -2771,6 +2771,25 @@ alter_table_cmd:
 					n->def = $2;
 					$$ = (Node *) n;
 				}
+			/* ALTER TABLE <name> SET SYSTEM VERSIONING SUSPEND | RESUME */
+			| SET SYSTEM_P VERSIONING ColId
+				{
+					AlterTableCmd *n = makeNode(AlterTableCmd);
+
+					if (strcmp($4, "suspend") == 0)
+						n->subtype = AT_SuspendSystemVersioning;
+					else if (strcmp($4, "resume") == 0)
+						n->subtype = AT_ResumeSystemVersioning;
+					else
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("unrecognized action \"%s\" for %s",
+										$4, "SET SYSTEM VERSIONING"),
+								 errdetail("Valid actions are %s and %s.",
+										   "SUSPEND", "RESUME"),
+								 parser_errposition(@4)));
+					$$ = (Node *) n;
+				}
 			/*
 			 * ALTER TABLE <name> DROP SYSTEM VERSIONING [KEEP HISTORY|DROP HISTORY]
 			 *

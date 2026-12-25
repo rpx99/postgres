@@ -2701,7 +2701,7 @@ describeOneTableDetails(const char *schemaname,
 			addQueryComment(&buf, "Get system versioning of this table");
 			appendPQExpBuffer(&buf,
 							  "SELECT svrelid = '%s', svconflict,\n"
-							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass\n"
+							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass, svsuspended\n"
 							  "FROM pg_catalog.pg_system_versioning\n"
 							  "WHERE '%s' IN (svrelid, svhistrelid);",
 							  oid, oid);
@@ -2721,6 +2721,9 @@ describeOneTableDetails(const char *schemaname,
 					printfPQExpBuffer(&buf, _("System versioning with history table: %s"),
 									  PQgetvalue(result, 0, 2));
 				printTableAddFooter(&cont, buf.data);
+				if (strcmp(PQgetvalue(result, 0, 0), "t") == 0 &&
+					strcmp(PQgetvalue(result, 0, 4), "t") == 0)
+					printTableAddFooter(&cont, _("System versioning is suspended"));
 			}
 			PQclear(result);
 		}

@@ -44,6 +44,10 @@
  * transaction is about to delete such a row.  This isn't done for unique
  * indexes with expressions or a predicate, see IndexHasHistoryKey().
  *
+ * Suspended versioning.  Old versions are lost while system versioning is
+ * suspended.  Everything else is as usual, including time conflicts, because
+ * the history that exists already must not be contradicted.
+ *
  * Writing the history.  Old rows are collected and written many at a time, at
  * the latest at the end of the statement before AFTER triggers are fired.
  * The history table has neither constraints nor triggers, and the privileges
@@ -113,6 +117,7 @@ typedef struct ResultRelVersioning
 {
 	ResultRelInfo *resultRelInfo;
 	bool		adjust;			/* TIME CONFLICT ADJUST? */
+	bool		suspended;		/* SYSTEM VERSIONING SUSPEND? */
 	TimestampTz newsince;		/* start of system versioning if it was set up
 								 * by this transaction, else 0 */
 	AttrNumber	startattno;		/* start column in the table */
@@ -198,6 +203,7 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	form = (Form_pg_system_versioning) GETSTRUCT(tuple);
 	histrelid = form->svhistrelid;
 	versioning->adjust = (form->svconflict == TIME_CONFLICT_ADJUST);
+	versioning->suspended = form->svsuspended;
 	if (TransactionIdIsCurrentTransactionId(HeapTupleHeaderGetXmin(tuple->t_data)))
 		versioning->newsince = form->svsince;
 	ReleaseSysCache(tuple);
@@ -647,6 +653,10 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 
 	/* Nobody has ever seen it, or it goes on */
 	if (versioning->own || versioning->unchanged)
+		return;
+
+	/* The history has a gap */
+	if (versioning->suspended)
 		return;
 
 	Assert(versioning->oldstart < versioning->newstart);

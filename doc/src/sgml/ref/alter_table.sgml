@@ -60,6 +60,7 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
     ADD PERIOD FOR <replaceable class="parameter">period_name</replaceable> ( <replaceable class="parameter">start_column</replaceable>, <replaceable class="parameter">end_column</replaceable> ) [ NOT VALID ]
     DROP PERIOD FOR <replaceable class="parameter">period_name</replaceable> [ RESTRICT | CASCADE ]
     SET SYSTEM VERSIONING [ ( <replaceable class="parameter">versioning_option</replaceable> [, ... ] ) ]
+    SET SYSTEM VERSIONING { SUSPEND | RESUME }
     DROP SYSTEM VERSIONING [ KEEP HISTORY | DROP HISTORY ]
     ADD <replaceable class="parameter">table_constraint</replaceable> [ NOT VALID ]
     ADD <replaceable class="parameter">table_constraint_using_index</replaceable>
@@ -593,6 +594,29 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
      <para>
       If the table has system versioning already, only the option
       <literal>TIME CONFLICT</literal> can be given, and is changed.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-altertable-desc-suspend-system-versioning">
+    <term><literal>SET SYSTEM VERSIONING { SUSPEND | RESUME }</literal></term>
+    <listitem>
+     <para>
+      With <literal>SUSPEND</literal>, updates and deletes don't write old
+      versions of rows to the history table any more, until
+      <literal>RESUME</literal> is given.  That's meant for bulk changes that
+      are deliberately not to be recorded.  The rows that are changed or deleted
+      in the meantime are missing from the history, but there are no wrong ones:
+      the new versions still start at the system time of the change.  Conflicts
+      in system time are still detected.
+     </para>
+
+     <para>
+      The catalog <link
+      linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link>
+      records when that was, and which role has done it.  A transaction that
+      suspends system versioning, changes the table, and resumes system
+      versioning keeps the changes of others out of the gap.
      </para>
     </listitem>
    </varlistentry>

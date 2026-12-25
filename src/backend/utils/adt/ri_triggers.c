@@ -944,6 +944,7 @@ static TimestampTz
 ri_RemovalTime(const RI_ConstraintInfo *riinfo, Relation pk_rel,
 			   TupleTableSlot *oldslot)
 {
+	FormData_pg_system_versioning versioning;
 	FormData_pg_period pk_period;
 	Relation	hist_rel;
 	RI_QueryKey qkey;
@@ -957,11 +958,15 @@ ri_RemovalTime(const RI_ConstraintInfo *riinfo, Relation pk_rel,
 	if (!SystemTimeHasAdvanced())
 		return GetSystemTime();
 
-	/* Otherwise the history knows */
+	/* Otherwise the history knows, unless it has a gap */
+	if (!GetSystemVersioning(RelationGetRelid(pk_rel), &versioning))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 RelationGetRelid(pk_rel));
+	if (versioning.svsuspended)
+		return GetSystemTime();
 	if (!GetSystemPeriod(RelationGetRelid(pk_rel), &pk_period))
 		elog(ERROR, "cache lookup failed for system-time period");
-	hist_rel = table_open(GetHistoryTable(RelationGetRelid(pk_rel)),
-						  AccessShareLock);
+	hist_rel = table_open(versioning.svhistrelid, AccessShareLock);
 
 	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_REMOVED_PK);
 

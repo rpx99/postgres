@@ -583,6 +583,7 @@ static IndexElem *makeHistoryIndexElem(char *colname, List *collation,
 										List *opclass);
 static bool ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 								   LOCKMODE lockmode, ObjectAddress *address);
+static ObjectAddress ATExecSuspendSystemVersioning(Relation rel, bool suspend);
 static void CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd);
 static ColumnDef *makeHistoryColumn(Relation rel, AttrNumber attnum,
 									const AttrMap *attmap);
@@ -4893,6 +4894,8 @@ AlterTableGetLockLevel(List *cmds)
 			case AT_DropPeriod: /* change visible to SELECT */
 			case AT_SetSystemVersioning:	/* adds columns */
 			case AT_DropSystemVersioning:	/* may change SELECT results */
+			case AT_SuspendSystemVersioning:	/* must wait for writers */
+			case AT_ResumeSystemVersioning: /* must wait for writers */
 			case AT_AddColumnToView:	/* CREATE VIEW */
 			case AT_DropOids:	/* used to equiv to DropColumn */
 			case AT_EnableAlwaysRule:	/* may change SELECT rules */
@@ -5354,6 +5357,13 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 			/* This must come after everything that changes the table */
 			pass = AT_PASS_MISC;
 			break;
+		case AT_SuspendSystemVersioning:	/* SET SYSTEM VERSIONING SUSPEND */
+		case AT_ResumeSystemVersioning: /* SET SYSTEM VERSIONING RESUME */
+			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
+			/* This command never recurses */
+			/* No command-specific prep needed */
+			pass = AT_PASS_MISC;
+			break;
 		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
 			ATSimplePermissions(cmd->subtype, rel, ATT_TABLE);
 			/* This command never recurses */
@@ -5787,6 +5797,12 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
 			address = ATExecDropSystemVersioning(rel, boolVal(cmd->def));
+			break;
+		case AT_SuspendSystemVersioning:	/* SET SYSTEM VERSIONING SUSPEND */
+			address = ATExecSuspendSystemVersioning(rel, true);
+			break;
+		case AT_ResumeSystemVersioning: /* SET SYSTEM VERSIONING RESUME */
+			address = ATExecSuspendSystemVersioning(rel, false);
 			break;
 		case AT_AddIndex:		/* ADD INDEX */
 			address = ATExecAddIndex(wqueue, tab, rel, (IndexStmt *) cmd->def, false,
@@ -6983,6 +6999,10 @@ alter_table_type_to_string(AlterTableType cmdtype)
 			return "SET SYSTEM VERSIONING";
 		case AT_DropSystemVersioning:
 			return "DROP SYSTEM VERSIONING";
+		case AT_SuspendSystemVersioning:
+			return "SET SYSTEM VERSIONING SUSPEND";
+		case AT_ResumeSystemVersioning:
+			return "SET SYSTEM VERSIONING RESUME";
 		case AT_AddIndex:
 		case AT_ReAddIndex:
 			return NULL;		/* not real grammar */
@@ -11878,6 +11898,53 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 }
 
 /*
+ * ALTER TABLE SET SYSTEM VERSIONING SUSPEND | RESUME
+ *
+ * While system versioning is suspended, old versions of rows are lost.
+ */
+static ObjectAddress
+ATExecSuspendSystemVersioning(Relation rel, bool suspend)
+{
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_system_versioning versioning;
+	ObjectAddress address;
+
+	if (!GetSystemVersioning(relid, &versioning))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("table \"%s\" does not have system versioning",
+						RelationGetRelationName(rel))));
+	if (suspend && versioning.svsuspended)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("system versioning of table \"%s\" is already suspended",
+						RelationGetRelationName(rel))));
+	if (!suspend && !versioning.svsuspended)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("system versioning of table \"%s\" is not suspended",
+						RelationGetRelationName(rel))));
+
+	/*
+	 * Our lock makes sure that everybody else who has changed the table is
+	 * finished, and so has a system time before now.  The system time of our
+	 * own transaction can be earlier than theirs, so it won't do as the end
+	 * of the gap.
+	 */
+	if (suspend)
+		SuspendSystemVersioning(relid, GetCurrentTimestamp());
+	else
+		ResumeSystemVersioning(relid,
+							   Max(GetCurrentTimestamp(), GetSystemTime()));
+	CacheInvalidateRelcache(rel);
+
+	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
+
+	ObjectAddressSet(address, RelationRelationId, relid);
+	return address;
+}
+
+/*
  * CheckVersionedTableAlter
  *		Complain if an ALTER TABLE subcommand isn't possible for a table with
  *		system versioning, or for a history table.
@@ -11957,6 +12024,8 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 		case AT_SetAccessMethod:
 		case AT_SetSystemVersioning:
 		case AT_DropSystemVersioning:
+		case AT_SuspendSystemVersioning:
+		case AT_ResumeSystemVersioning:
 			if (!history)
 				return;
 			break;

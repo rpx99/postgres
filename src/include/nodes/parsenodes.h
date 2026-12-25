@@ -2487,6 +2487,8 @@ typedef enum AlterTableType
 	AT_DropPeriod,				/* drop period */
 	AT_SetSystemVersioning,		/* set system versioning */
 	AT_DropSystemVersioning,	/* drop system versioning */
+	AT_SuspendSystemVersioning, /* suspend system versioning */
+	AT_ResumeSystemVersioning,	/* resume system versioning */
 	AT_AddIndex,				/* add index */
 	AT_ReAddIndex,				/* internal to commands/tablecmds.c */
 	AT_AddConstraint,			/* add constraint */

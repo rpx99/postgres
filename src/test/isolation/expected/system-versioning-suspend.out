@@ -1,0 +1,149 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b1 x1 suspend2 c1 x2 resume2 show
+step b1: BEGIN;
+step x1: UPDATE e SET x = x || ' s1';
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND; <waiting ...>
+step c1: COMMIT;
+step suspend2: <... completed>
+step x2: UPDATE e SET x = x || ' s2';
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x        |seamless|bad|started_in_gap
+---------+--------+---+--------------
+old      |f       |f  |t             
+old s1 s2|t       |f  |t             
+(2 rows)
+
+
+starting permutation: suspend2 b1 x1 resume2 c1 x2 show
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step b1: BEGIN;
+step x1: UPDATE e SET x = x || ' s1';
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME; <waiting ...>
+step c1: COMMIT;
+step resume2: <... completed>
+step x2: UPDATE e SET x = x || ' s2';
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x        |seamless|bad|started_in_gap
+---------+--------+---+--------------
+old s1   |t       |f  |t             
+old s1 s2|t       |f  |f             
+(2 rows)
+
+
+starting permutation: b2 suspend2 x2 x1 resume2 c2 show
+step b2: BEGIN;
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step x2: UPDATE e SET x = x || ' s2';
+step x1: UPDATE e SET x = x || ' s1'; <waiting ...>
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step c2: COMMIT;
+step x1: <... completed>
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x        |seamless|bad|started_in_gap
+---------+--------+---+--------------
+old s2   |t       |f  |t             
+old s2 s1|t       |f  |f             
+(2 rows)
+
+
+starting permutation: b1 t1 b2 suspend2 resume2 x1 c2 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step b2: BEGIN;
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step x1: UPDATE e SET x = x || ' s1'; <waiting ...>
+step c2: COMMIT;
+step x1: <... completed>
+step c1: COMMIT;
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x     |seamless|bad|started_in_gap
+------+--------+---+--------------
+old   |t       |f  |t             
+old s1|t       |f  |t             
+(2 rows)
+
+
+starting permutation: suspend2 b1 t1 x2 resume1 c1 show
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step x2: UPDATE e SET x = x || ' s2';
+step resume1: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step c1: COMMIT;
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x     |seamless|bad|started_in_gap
+------+--------+---+--------------
+old s2|t       |f  |t             
+(1 row)
+
+
+starting permutation: b1 t1 x2 suspend2 x1 c1 resume2 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step x2: UPDATE e SET x = x || ' s2';
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step x1: UPDATE e SET x = x || ' s1';
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x     |seamless|bad|started_in_gap
+------+--------+---+--------------
+old   |t       |f  |t             
+old s2|t       |f  |t             
+(2 rows)
+
+
+starting permutation: b1 t1 suspend2 x2 x1 c1 resume2 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step suspend2: ALTER TABLE e SET SYSTEM VERSIONING SUSPEND;
+step x2: UPDATE e SET x = x || ' s2';
+step x1: UPDATE e SET x = x || ' s1';
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step resume2: ALTER TABLE e SET SYSTEM VERSIONING RESUME;
+step show: 
+    SELECT x, lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+        lead(sys_start, 1, 'infinity') OVER w < sys_end AS bad,
+        (SELECT bool_or(sys_start < vgend) FROM pg_versioning_gap) AS started_in_gap
+      FROM v WINDOW w AS (ORDER BY sys_start) ORDER BY sys_start;
+
+x     |seamless|bad|started_in_gap
+------+--------+---+--------------
+old s2|t       |f  |t             
+(1 row)
+

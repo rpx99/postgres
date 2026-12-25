@@ -379,6 +379,11 @@
       <entry><link linkend="catalog-pg-user-mapping"><structname>pg_user_mapping</structname></link></entry>
       <entry>mappings of users to foreign servers</entry>
      </row>
+
+     <row>
+      <entry><link linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link></entry>
+      <entry>times when system versioning was suspended</entry>
+     </row>
     </tbody>
    </tgroup>
   </table>
@@ -8646,10 +8651,20 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
 
      <row>
       <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svsuspended</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if system versioning is suspended at the moment
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
        <structfield>svsince</structfield> <type>timestamptz</type>
       </para>
       <para>
-       System time from which on the history is complete
+       System time from which on the history is complete, except for gaps, see
+       <link linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link>
       </para></entry>
      </row>
     </tbody>
@@ -10198,6 +10213,89 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       </para>
       <para>
        User mapping specific options, as <quote>keyword=value</quote> strings
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
+ </sect1>
+
+ <sect1 id="catalog-pg-versioning-gap">
+  <title><structname>pg_versioning_gap</structname></title>
+
+  <indexterm zone="catalog-pg-versioning-gap">
+   <primary>pg_versioning_gap</primary>
+  </indexterm>
+
+  <para>
+   The catalog <structname>pg_versioning_gap</structname> stores when system
+   versioning of a table was suspended with <link
+   linkend="sql-altertable-desc-suspend-system-versioning"><command>ALTER TABLE
+   ... SET SYSTEM VERSIONING SUSPEND</command></link>.  Versions of rows that
+   ended in that time are missing from the history table.  So the state as of
+   any time before the end of a gap can be incomplete.
+  </para>
+
+  <table>
+   <title><structname>pg_versioning_gap</structname> Columns</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>oid</structfield> <type>oid</type>
+      </para>
+      <para>
+       Row identifier
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>vgrelid</structfield> <type>oid</type>
+       (references <link linkend="catalog-pg-class"><structname>pg_class</structname></link>.<structfield>oid</structfield>)
+      </para>
+      <para>
+       The table with system versioning
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>vgrole</structfield> <type>name</type>
+      </para>
+      <para>
+       Name that the role that has suspended system versioning had at that time.
+       The role may have been renamed or dropped since then.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>vgstart</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       Time when system versioning was suspended
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>vgend</structfield> <type>timestamptz</type>
+      </para>
+      <para>
+       Time when system versioning was resumed, or <literal>infinity</literal>
+       if it is still suspended
       </para></entry>
      </row>
     </tbody>

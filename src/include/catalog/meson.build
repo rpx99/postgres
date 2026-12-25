@@ -54,6 +54,7 @@ catalog_headers = [
   'pg_foreign_table.h',
   'pg_period.h',
   'pg_system_versioning.h',
+  'pg_versioning_gap.h',
   'pg_policy.h',
   'pg_replication_origin.h',
   'pg_default_acl.h',

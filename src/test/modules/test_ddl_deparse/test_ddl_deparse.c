@@ -171,6 +171,12 @@ get_altertable_subcmdinfo(PG_FUNCTION_ARGS)
 			case AT_DropSystemVersioning:
 				strtype = "DROP SYSTEM VERSIONING";
 				break;
+			case AT_SuspendSystemVersioning:
+				strtype = "SET SYSTEM VERSIONING SUSPEND";
+				break;
+			case AT_ResumeSystemVersioning:
+				strtype = "SET SYSTEM VERSIONING RESUME";
+				break;
 			case AT_AddIndex:
 				strtype = "ADD INDEX";
 				break;

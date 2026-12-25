@@ -41,6 +41,9 @@ CATALOG(pg_system_versioning,8435,SystemVersioningRelationId)
 	/* what to do about time conflicts, see TIME_CONFLICT_xxx below */
 	char		svconflict;
 
+	/* is it suspended at the moment? */
+	bool		svsuspended;
+
 	/* system time from which on the history is complete */
 	TimestampTz svsince BKI_FORCE_NOT_NULL;
 } FormData_pg_system_versioning;
@@ -72,6 +75,8 @@ extern void SetRelationVersioning(Oid relid, char versioning);
 extern void StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
 								  TimestampTz since);
 extern void UpdateSystemVersioningConflict(Oid relid, char conflict);
+extern void SuspendSystemVersioning(Oid relid, TimestampTz start);
+extern void ResumeSystemVersioning(Oid relid, TimestampTz end);
 extern void RemoveSystemVersioning(Oid relid);
 extern bool GetSystemVersioning(Oid relid,
 								FormData_pg_system_versioning *versioning);

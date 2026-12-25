@@ -2195,6 +2195,14 @@ SELECT product_no, price FROM prices_history
     </para>
 
     <para>
+     For bulk changes that are not to be recorded, system versioning can be
+     <link
+     linkend="sql-altertable-desc-suspend-system-versioning">suspended</link>.
+     This leaves a gap in the history, which is recorded in the catalog <link
+     linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link>.
+    </para>
+
+    <para>
      System versioning can be combined with a period or a range column for the
      <link linkend="ddl-application-time">application time</link>.  The table is
      <firstterm>bitemporal</firstterm> then.  If a command with <literal>FOR
