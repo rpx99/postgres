@@ -49,6 +49,7 @@ tests += {
       't/037_except.pl',
       't/038_walsnd_shutdown_timeout.pl',
       't/039_system_versioning.pl',
+      't/040_system_versioning_history.pl',
       't/100_bugs.pl',
     ],
   },

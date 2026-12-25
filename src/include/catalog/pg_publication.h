@@ -68,6 +68,9 @@ CATALOG(pg_publication,6104,PublicationRelationId)
 	 * if stored generated column data should be published.
 	 */
 	char		pubgencols;
+
+	/* true if the history of system-versioned tables is published */
+	bool		pubhistory;
 } FormData_pg_publication;
 
 END_CATALOG_STRUCT
@@ -142,6 +145,7 @@ typedef struct Publication
 	bool		allsequences;
 	bool		pubviaroot;
 	PublishGencolsType pubgencols_type;
+	bool		pubhistory;		/* false also if some DML is not published */
 	PublicationActions pubactions;
 } Publication;
 
@@ -194,6 +198,12 @@ extern List *GetPubPartitionOptionRelations(List *result,
 extern Oid	GetTopMostAncestorInPublication(Oid puboid, List *ancestors,
 											int *ancestor_level);
 
+extern bool PublicationPublishesHistory(Publication *pub, Oid relid);
+extern List *GetHistoryPublications(Oid histrelid, bool with_history);
+extern Bitmapset *GetHistoryColumnList(Publication *pub, Relation histrel,
+									   MemoryContext mcxt);
+extern Node *GetHistoryRowFilter(Publication *pub, Relation histrel);
+
 extern bool is_publishable_relation(Relation rel);
 extern bool is_schema_publication(Oid pubid);
 extern bool is_table_publication(Oid pubid);
@@ -208,6 +218,7 @@ extern ObjectAddress publication_add_schema(Oid pubid, Oid schemaid,
 
 extern Bitmapset *pub_collist_to_bitmapset(Bitmapset *columns, Datum pubcols,
 										   MemoryContext mcxt);
+extern Bitmapset *pub_add_row_start_column(Relation rel, Bitmapset *columns);
 extern Bitmapset *pub_form_cols_map(Relation relation,
 									PublishGencolsType include_gencols_type);
 

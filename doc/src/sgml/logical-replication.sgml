@@ -1754,6 +1754,122 @@ Included in publications:
   </note>
  </sect1>
 
+ <sect1 id="logical-replication-history">
+  <title>Replicating the History of Tables</title>
+
+  <para>
+   A table with <link linkend="ddl-system-versioning">system versioning</link>
+   is replicated together with its history table, unless the publication
+   parameter <link
+   linkend="sql-createpublication-params-with-publish-history"><literal>publish_history</literal></link>
+   is <literal>false</literal>.  The view <link
+   linkend="view-pg-publication-tables"><structname>pg_publication_tables</structname></link>
+   shows both tables.  The subscriber needs both, too, with the same names as on
+   the publisher.  Usually that means that the table has system versioning
+   there.
+  </para>
+
+  <para>
+   The publisher then also sends the start of system time of each row, and the
+   subscriber takes that instead of a time of its own.  It doesn't write any old
+   versions by itself, but gets them from the publisher.  So once it has caught
+   up, queries for any system time have the same result on both sides.  The
+   history table of the subscriber should be empty in the beginning.
+   Until the subscriber has replayed all transactions of the publisher up to
+   some time, the state as of that time can still change.
+  </para>
+
+  <para>
+   <command>DELETE HISTORY</command>, <command>REDACT HISTORY</command> and
+   <command>ERASE</command> are replicated like other changes.  If there is a
+   publication that has the table but not its history, they give a warning,
+   because copies of the old versions may remain on subscribers.  The records in
+   <structname>pg_history_erasure</structname> and
+   <structname>pg_versioning_gap</structname> are not replicated, so
+   <function>pg_history_complete</function> doesn't know about such deletions,
+   nor about times when system versioning was suspended, on the subscriber.
+  </para>
+
+  <para>
+   With <literal>publish_history = false</literal>, the subscriber gets the
+   current rows only.  If the table has system versioning there, it writes its
+   own history.  Its system times are those when the subscriber has applied the
+   changes, not those of the publisher.
+  </para>
+
+  <para>
+   Some details:
+
+   <itemizedlist>
+    <listitem>
+     <para>
+      Row filters and column lists of a table apply to its history, too.  In
+      addition to the column list, the publisher always sends the columns for
+      system time and those of the replica identity of the history table.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      The history of a partitioned table is replicated if the partitioned table
+      itself is part of the publication, but not if only some of its partitions
+      are.  It isn't replicated either if there is a row filter or column list
+      for a single partition that is in effect.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      If a subscription has several publications, a table can't be published
+      with its history by one of them, and without it by another one.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      If a published table gets system versioning later on, the subscription has
+      to be refreshed with <link
+      linkend="sql-altersubscription-params-refresh-publication"><command>ALTER
+      SUBSCRIPTION ... REFRESH PUBLICATION</command></link>, so that it includes
+      the history table.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      The owner of the subscription must be a superuser or have the
+      <literal>SYSTEM VERSIONING</literal> privilege for the table, because the
+      subscription writes old versions of rows.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      The clocks of both servers should be synchronized.  A row whose system
+      time is in the future for the subscriber has to wait.  If that would take
+      more than 10 seconds, replication stops with an error and tries again.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
+      The publisher doesn't need to use system versioning itself.  If it sends
+      values for the start of system time from an ordinary column with that name,
+      the subscriber takes them in the same way.  In this case, an ordinary
+      table with the old versions should be published as well.
+     </para>
+    </listitem>
+   </itemizedlist>
+  </para>
+
+  <para>
+   A primary key with an application-time period (<literal>WITHOUT
+   OVERLAPS</literal>) can serve as the replica identity.  The columns for the
+   start and end of the period have to be published.  Its hidden range column is
+   computed on the subscriber.
+  </para>
+ </sect1>
+
  <sect1 id="logical-replication-sequences">
   <title>Replicating Sequences</title>
 

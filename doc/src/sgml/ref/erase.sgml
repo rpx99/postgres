@@ -152,6 +152,13 @@ ERASE <replaceable class="parameter">count</replaceable>
    linkend="ddl-system-versioning-erasure"/> for other places where values
    remain.
   </para>
+
+  <para>
+   If a publication has the table, but not its history, the command gives a
+   warning, because subscribers can still have copies of the old versions.  See
+   <xref linkend="logical-replication-history"/>.  Nor does the command reach
+   backups and archived WAL.
+  </para>
  </refsect1>
 
  <refsect1>

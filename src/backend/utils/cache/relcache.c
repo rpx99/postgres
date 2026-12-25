@@ -54,6 +54,7 @@
 #include "catalog/pg_database.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_opclass.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication.h"
 #include "catalog/pg_rewrite.h"
@@ -5337,6 +5338,37 @@ RelationGetIndexPredicate(Relation relation)
 }
 
 /*
+ * AddPeriodToIdentity
+ *		If the replica identity has the hidden range column of a period, add
+ *		the columns for the start and end of it.
+ *
+ * Logical replication sends these instead of the range.
+ */
+static Bitmapset *
+AddPeriodToIdentity(Relation relation, Bitmapset *idattrs)
+{
+	int			x = -1;
+
+	while ((x = bms_next_member(idattrs, x)) >= 0)
+	{
+		AttrNumber	attnum = x + FirstLowInvalidHeapAttributeNumber;
+		FormData_pg_period period;
+
+		if (attnum > 0 &&
+			TupleDescAttr(RelationGetDescr(relation), attnum - 1)->attgenerated == ATTRIBUTE_GENERATED_STORED &&
+			GetApplicationPeriod(RelationGetRelid(relation), &period) &&
+			period.perrange == attnum)
+		{
+			idattrs = bms_add_member(idattrs, period.perstart - FirstLowInvalidHeapAttributeNumber);
+			idattrs = bms_add_member(idattrs, period.perend - FirstLowInvalidHeapAttributeNumber);
+			break;
+		}
+	}
+
+	return idattrs;
+}
+
+/*
  * RelationGetIndexAttrBitmap -- get a bitmap of index attribute numbers
  *
  * The result has a bit set for each attribute used anywhere in the index
@@ -5580,6 +5612,8 @@ restart:
 		goto restart;
 	}
 
+	idindexattrs = AddPeriodToIdentity(relation, idindexattrs);
+
 	/* Don't leak the old values of these bitmaps, if any */
 	relation->rd_attrsvalid = false;
 	bms_free(relation->rd_keyattr);
@@ -5694,6 +5728,8 @@ RelationGetIdentityKeyBitmap(Relation relation)
 	}
 
 	RelationClose(indexDesc);
+
+	idindexattrs = AddPeriodToIdentity(relation, idindexattrs);
 
 	/* Don't leak the old values of these bitmaps, if any */
 	bms_free(relation->rd_idattr);
@@ -5903,6 +5939,13 @@ RelationBuildPublicationDesc(Relation relation, PublicationDesc *pubdesc)
 	pubdesc->gencols_valid_for_update = true;
 	pubdesc->gencols_valid_for_delete = true;
 
+	if (relation->rd_rel->relversioning == RELVERSIONING_HISTORY)
+	{
+		/* It's published together with its table, or not at all */
+		puboids = GetHistoryPublications(relid, true);
+		goto have_publications;
+	}
+
 	/* Fetch the publication membership info. */
 	puboids = GetRelationIncludedPublications(relid);
 	schemaid = RelationGetNamespace(relation);
@@ -5955,6 +5998,8 @@ RelationBuildPublicationDesc(Relation relation, PublicationDesc *pubdesc)
 	puboids = list_concat_unique_oid(puboids,
 									 list_difference_oid(alltablespuboids,
 														 exceptpuboids));
+
+have_publications:
 	foreach(lc, puboids)
 	{
 		Oid			pubid = lfirst_oid(lc);

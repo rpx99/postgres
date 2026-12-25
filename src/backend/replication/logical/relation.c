@@ -21,7 +21,9 @@
 #include "access/genam.h"
 #include "access/table.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_subscription_rel.h"
+#include "catalog/pg_system_versioning.h"
 #include "executor/executor.h"
 #include "nodes/makefuncs.h"
 #include "replication/logicalrelation.h"
@@ -341,6 +343,11 @@ logicalrep_rel_mark_updatable(LogicalRepRelMapEntry *entry)
 							"system columns in REPLICA IDENTITY index",
 							remoterel->nspname, remoterel->relname)));
 
+		/* The start and end of the period have to match instead */
+		if (TupleDescAttr(RelationGetDescr(entry->localrel), attnum - 1)->attgenerated == ATTRIBUTE_GENERATED_STORED &&
+			IsPeriodColumn(entry->localrel, attnum))
+			continue;
+
 		attnum = AttrNumberGetAttrOffset(attnum);
 
 		if (entry->attrmap->attnums[attnum] < 0 ||
@@ -350,6 +357,32 @@ logicalrep_rel_mark_updatable(LogicalRepRelMapEntry *entry)
 			break;
 		}
 	}
+}
+
+/*
+ * A history table is a target only if the publisher sends the system time of
+ * the old versions.
+ */
+static void
+check_history_target(LogicalRepRelMapEntry *entry)
+{
+	LogicalRepRelation *remoterel = &entry->remoterel;
+	Oid			relid = GetSystemVersionedTable(entry->localreloid);
+	FormData_pg_period period;
+
+	if (!OidIsValid(relid) || !GetSystemPeriod(relid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of history table %u",
+			 entry->localreloid);
+
+	if (logicalrep_rel_att_by_name(remoterel,
+								   get_attname(relid, period.perstart, false)) < 0 ||
+		logicalrep_rel_att_by_name(remoterel,
+								   get_attname(relid, period.perend, false)) < 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+				 errmsg("cannot use relation \"%s.%s\" as logical replication target",
+						remoterel->nspname, remoterel->relname),
+				 errdetail("This is a history table, but the publisher does not send the system time of the rows.")));
 }
 
 /*
@@ -449,6 +482,14 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 		entry->attrmap = make_attrmap(desc->natts);
 		MemoryContextSwitchTo(oldctx);
 
+		/* We write the history only with what the publisher has recorded */
+		entry->systemtimes = false;
+		if (entry->localrel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		{
+			check_history_target(entry);
+			entry->systemtimes = true;
+		}
+
 		/* check and report missing attrs, if any */
 		missingatts = bms_add_range(NULL, 0, remoterel->natts - 1);
 		for (i = 0; i < desc->natts; i++)
@@ -468,8 +509,19 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 			entry->attrmap->attnums[i] = attnum;
 			if (attnum >= 0)
 			{
-				/* Remember which subscriber columns are generated. */
-				if (attr->attgenerated)
+				/*
+				 * Remember which subscriber columns are generated.  Those for
+				 * a period need special treatment: we take the start of
+				 * system time from the publisher, because it sends that
+				 * together with the history.  But we always compute the
+				 * hidden range column from the two others.
+				 */
+				if (attr->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+					entry->systemtimes = true;
+				else if (attr->attgenerated == ATTRIBUTE_GENERATED_STORED &&
+						 IsPeriodColumn(entry->localrel, attr->attnum))
+					entry->attrmap->attnums[i] = -1;
+				else if (attr->attgenerated)
 					generatedattrs = bms_add_member(generatedattrs, attnum);
 
 				missingatts = bms_del_member(missingatts, attnum);
@@ -717,6 +769,7 @@ logicalrep_partition_open(LogicalRepRelMapEntry *root,
 
 	entry->localrel = partrel;
 	entry->localreloid = partOid;
+	entry->systemtimes = root->systemtimes;
 
 	/*
 	 * If the partition's attributes don't match the root relation's, we'll

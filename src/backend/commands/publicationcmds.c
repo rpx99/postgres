@@ -25,6 +25,7 @@
 #include "catalog/pg_database.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_namespace.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_publication.h"
 #include "catalog/pg_publication_namespace.h"
@@ -81,13 +82,16 @@ parse_publication_options(ParseState *pstate,
 						  bool *publish_via_partition_root_given,
 						  bool *publish_via_partition_root,
 						  bool *publish_generated_columns_given,
-						  char *publish_generated_columns)
+						  char *publish_generated_columns,
+						  bool *publish_history_given,
+						  bool *publish_history)
 {
 	ListCell   *lc;
 
 	*publish_given = false;
 	*publish_via_partition_root_given = false;
 	*publish_generated_columns_given = false;
+	*publish_history_given = false;
 
 	/* defaults */
 	pubactions->pubinsert = true;
@@ -96,6 +100,7 @@ parse_publication_options(ParseState *pstate,
 	pubactions->pubtruncate = true;
 	*publish_via_partition_root = false;
 	*publish_generated_columns = PUBLISH_GENCOLS_NONE;
+	*publish_history = true;
 
 	/* Parse options */
 	foreach(lc, options)
@@ -167,6 +172,13 @@ parse_publication_options(ParseState *pstate,
 				errorConflictingDefElem(defel, pstate);
 			*publish_generated_columns_given = true;
 			*publish_generated_columns = defGetGeneratedColsOption(defel);
+		}
+		else if (strcmp(defel->defname, "publish_history") == 0)
+		{
+			if (*publish_history_given)
+				errorConflictingDefElem(defel, pstate);
+			*publish_history_given = true;
+			*publish_history = defGetBoolean(defel);
 		}
 		else
 			ereport(ERROR,
@@ -294,6 +306,20 @@ pub_rf_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 	if (relation->rd_rel->relreplident == REPLICA_IDENTITY_FULL)
 		return false;
 
+	/* The row filter for a history table is derived from that of its table */
+	if (relation->rd_rel->relversioning == RELVERSIONING_HISTORY)
+	{
+		rf_context	context = {0};
+
+		context.relid = relid;
+		context.bms_replident =
+			RelationGetIndexAttrBitmap(relation,
+									   INDEX_ATTR_BITMAP_IDENTITY_KEY);
+		return contain_invalid_rfcolumn_walker(GetHistoryRowFilter(GetPublication(pubid),
+																   relation),
+											   &context);
+	}
+
 	/*
 	 * For a partition, if pubviaroot is true, find the topmost ancestor that
 	 * is published via this publication as we need to use its row filter
@@ -347,6 +373,29 @@ pub_rf_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 }
 
 /*
+ * Does the relation have a generated column of the given kind?
+ *
+ * Columns that are generated for a period don't count, because their values
+ * follow from other columns that are published.
+ */
+static bool
+has_generated_column(Relation relation, char attgenerated)
+{
+	TupleDesc	desc = RelationGetDescr(relation);
+
+	for (int i = 0; i < desc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(desc, i);
+
+		if (!att->attisdropped && att->attgenerated == attgenerated &&
+			!IsPeriodColumn(relation, att->attnum))
+			return true;
+	}
+
+	return false;
+}
+
+/*
  * Check for invalid columns in the publication table definition.
  *
  * This function evaluates two conditions:
@@ -378,6 +427,18 @@ pub_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 
 	*invalid_column_list = false;
 	*invalid_gen_col = false;
+
+	/*
+	 * A history table has no generated columns, and those of the replica
+	 * identity are always published.
+	 */
+	if (relation->rd_rel->relversioning == RELVERSIONING_HISTORY)
+	{
+		*invalid_column_list =
+			relation->rd_rel->relreplident == REPLICA_IDENTITY_FULL &&
+			GetHistoryColumnList(GetPublication(pubid), relation, NULL) != NULL;
+		return *invalid_column_list;
+	}
 
 	/*
 	 * For a partition, if pubviaroot is true, find the topmost ancestor that
@@ -412,14 +473,16 @@ pub_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 		if (pubgencols_type != PUBLISH_GENCOLS_STORED &&
 			relation->rd_att->constr &&
 			relation->rd_att->constr->has_generated_stored)
-			*invalid_gen_col = true;
+			*invalid_gen_col = has_generated_column(relation,
+													ATTRIBUTE_GENERATED_STORED);
 
 		/*
 		 * Virtual generated columns are currently not supported for logical
 		 * replication at all.
 		 */
 		if (relation->rd_att->constr &&
-			relation->rd_att->constr->has_generated_virtual)
+			relation->rd_att->constr->has_generated_virtual &&
+			has_generated_column(relation, ATTRIBUTE_GENERATED_VIRTUAL))
 			*invalid_gen_col = true;
 
 		if (*invalid_gen_col && *invalid_column_list)
@@ -441,6 +504,13 @@ pub_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 	{
 		AttrNumber	attnum = (x + FirstLowInvalidHeapAttributeNumber);
 		Form_pg_attribute att = TupleDescAttr(desc, attnum - 1);
+
+		/*
+		 * The hidden column of a period follows from its two others, which
+		 * are part of the bitmap, too.
+		 */
+		if (att->attgenerated && IsPeriodColumn(relation, attnum))
+			continue;
 
 		if (columns == NULL)
 		{
@@ -847,6 +917,8 @@ CreatePublication(ParseState *pstate, CreatePublicationStmt *stmt)
 	bool		publish_via_partition_root;
 	bool		publish_generated_columns_given;
 	char		publish_generated_columns;
+	bool		publish_history_given;
+	bool		publish_history;
 	AclResult	aclresult;
 	List	   *relations = NIL;
 	List	   *exceptrelations = NIL;
@@ -892,11 +964,13 @@ CreatePublication(ParseState *pstate, CreatePublicationStmt *stmt)
 							  &publish_via_partition_root_given,
 							  &publish_via_partition_root,
 							  &publish_generated_columns_given,
-							  &publish_generated_columns);
+							  &publish_generated_columns,
+							  &publish_history_given,
+							  &publish_history);
 
 	if (stmt->for_all_sequences &&
 		(publish_given || publish_via_partition_root_given ||
-		 publish_generated_columns_given))
+		 publish_generated_columns_given || publish_history_given))
 		ereport(NOTICE,
 				errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				errmsg("publication parameters are not applicable to sequence synchronization and will be ignored for sequences"));
@@ -920,6 +994,8 @@ CreatePublication(ParseState *pstate, CreatePublicationStmt *stmt)
 		BoolGetDatum(publish_via_partition_root);
 	values[Anum_pg_publication_pubgencols - 1] =
 		CharGetDatum(publish_generated_columns);
+	values[Anum_pg_publication_pubhistory - 1] =
+		BoolGetDatum(publish_history);
 
 	tup = heap_form_tuple(RelationGetDescr(rel), values, nulls);
 
@@ -1026,6 +1102,8 @@ AlterPublicationOptions(ParseState *pstate, AlterPublicationStmt *stmt,
 	bool		publish_via_partition_root;
 	bool		publish_generated_columns_given;
 	char		publish_generated_columns;
+	bool		publish_history_given;
+	bool		publish_history;
 	ObjectAddress obj;
 	Form_pg_publication pubform;
 	List	   *root_relids = NIL;
@@ -1039,11 +1117,13 @@ AlterPublicationOptions(ParseState *pstate, AlterPublicationStmt *stmt,
 							  &publish_via_partition_root_given,
 							  &publish_via_partition_root,
 							  &publish_generated_columns_given,
-							  &publish_generated_columns);
+							  &publish_generated_columns,
+							  &publish_history_given,
+							  &publish_history);
 
 	if (pubform->puballsequences &&
 		(publish_given || publish_via_partition_root_given ||
-		 publish_generated_columns_given))
+		 publish_generated_columns_given || publish_history_given))
 		ereport(NOTICE,
 				errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				errmsg("publication parameters are not applicable to sequence synchronization and will be ignored for sequences"));
@@ -1149,6 +1229,12 @@ AlterPublicationOptions(ParseState *pstate, AlterPublicationStmt *stmt,
 	{
 		values[Anum_pg_publication_pubgencols - 1] = CharGetDatum(publish_generated_columns);
 		replaces[Anum_pg_publication_pubgencols - 1] = true;
+	}
+
+	if (publish_history_given)
+	{
+		values[Anum_pg_publication_pubhistory - 1] = BoolGetDatum(publish_history);
+		replaces[Anum_pg_publication_pubhistory - 1] = true;
 	}
 
 	tup = heap_modify_tuple(tup, RelationGetDescr(rel), values, nulls,

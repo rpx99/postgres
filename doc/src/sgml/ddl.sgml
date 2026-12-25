@@ -2597,6 +2597,13 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
 
       <listitem>
        <para>
+        Subscribers of logical replication delete them only if they get the
+        history, see <xref linkend="logical-replication-history"/>.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
         The server log can contain the commands with their conditions, see <xref
         linkend="guc-log-history-changes"/>.
        </para>
@@ -3393,7 +3400,8 @@ REVOKE ALL ON accounts FROM PUBLIC;
       For other roles as well, it allows
       <link linkend="ddl-system-versioning-import">giving the system times</link>
       in <command>INSERT</command> and <command>COPY FROM</command>, in addition
-      to the <literal>INSERT</literal> privilege.  The owner doesn't have this privilege
+      to the <literal>INSERT</literal> privilege, and replicating the history
+      of the table into this database.  The owner doesn't have this privilege
       unless it is granted explicitly.
      </para>
     </listitem>

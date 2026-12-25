@@ -142,6 +142,10 @@ test: compression compression_lz4 compression_pglz cluster period_portion period
 # changes of any table with system versioning.
 test: system_versioning
 
+# system_versioning_publication has a publication for all tables, which would
+# prevent changes of tables without a replica identity
+test: system_versioning_publication
+
 # event_trigger depends on create_am and cannot run concurrently with
 # any test that runs DDL
 # oidjoins is read-only, though, and should run late for best coverage

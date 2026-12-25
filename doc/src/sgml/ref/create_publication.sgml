@@ -119,6 +119,8 @@ CREATE PUBLICATION <replaceable class="parameter">name</replaceable>
       Only persistent base tables and partitioned tables can be part of a
       publication.  Temporary tables, unlogged tables, foreign tables,
       materialized views, and regular views cannot be part of a publication.
+      A history table can't be named either; it goes with its table, depending
+      on <literal>publish_history</literal>.
      </para>
 
      <para>
@@ -293,6 +295,25 @@ CREATE PUBLICATION <replaceable class="parameter">name</replaceable>
          <para>
           See <xref linkend="logical-replication-gencols"/> for more details about
           logical replication of generated columns.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry id="sql-createpublication-params-with-publish-history">
+        <term><literal>publish_history</literal> (<type>boolean</type>)</term>
+        <listitem>
+         <para>
+          Specifies whether tables with <link
+          linkend="ddl-system-versioning">system versioning</link> are replicated
+          together with their history and the system time of the rows.  The
+          default is <literal>true</literal>.  With <literal>false</literal>, only
+          the current rows are replicated.  See <xref
+          linkend="logical-replication-history"/> for details.
+         </para>
+         <para>
+          The history is not replicated either if <literal>publish</literal>
+          lacks one of <literal>insert</literal>, <literal>update</literal>, and
+          <literal>delete</literal>, because it would be inconsistent.
          </para>
         </listitem>
        </varlistentry>

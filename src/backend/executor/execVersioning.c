@@ -49,6 +49,10 @@
  * suspended.  Everything else is as usual, including time conflicts, because
  * the history that exists already must not be contradicted.
  *
+ * Logical replication.  If the publisher sends the start of system time, its
+ * history is replicated as a table of its own.  Then we take the system time
+ * of the publisher and don't write any history here.
+ *
  * Writing the history.  Old rows are collected and written many at a time, at
  * the latest at the end of the statement before AFTER triggers are fired.
  * The history table has neither constraints nor triggers, and the privileges
@@ -81,6 +85,8 @@
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
 #include "executor/nodeModifyTable.h"
+#include "miscadmin.h"
+#include "storage/latch.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
@@ -90,6 +96,7 @@
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
+#include "utils/wait_event.h"
 
 /* Write the collected rows when there are that many, or that much data */
 #define MAX_HISTORY_TUPLES		1000
@@ -188,6 +195,7 @@ pg_noreturn static void ReportImportConflict(Relation rel, TimestampTz start,
 											 TimestampTz otherstart,
 											 TimestampTz otherend);
 static void FlushHistory(ResultRelVersioning *versioning, EState *estate);
+static void WaitForSystemTime(Relation rel, TimestampTz start);
 
 
 /*
@@ -919,7 +927,56 @@ ExecVersioningGivenRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 							timestamptz_to_str(start))));
 	}
 
+	/*
+	 * The clock of the publisher can be ahead of ours.  Nobody must see
+	 * system time from the future, so give our clock time to catch up.
+	 */
+	if (ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_REPLICATED &&
+		RelationIsSystemVersioned(rel))
+		WaitForSystemTime(rel, start);
+
 	return start;
+}
+
+/*
+ * The apply worker waits for at most this difference between the clocks of
+ * the publisher and the subscriber.
+ */
+#define MAX_CLOCK_DIFFERENCE_MS	10000
+
+/*
+ * WaitForSystemTime
+ *		Wait until the given system time isn't in the future anymore.
+ */
+static void
+WaitForSystemTime(Relation rel, TimestampTz start)
+{
+	for (;;)
+	{
+		long		delay = TimestampDifferenceMilliseconds(GetCurrentTimestamp(),
+															start);
+
+		/*
+		 * The difference is rounded up, so there's no error if it is 0.
+		 */
+		if (delay <= 0)
+			return;
+
+		if (delay > MAX_CLOCK_DIFFERENCE_MS)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("system time %s is in the future",
+							timestamptz_to_str(start)),
+					 errdetail("The publisher has sent it for a row of table \"%s\".",
+							   RelationGetRelationName(rel)),
+					 errhint("Synchronize the clocks of the publisher and the subscriber.")));
+
+		(void) WaitLatch(MyLatch,
+						 WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH,
+						 delay, WAIT_EVENT_LOGICAL_APPLY_SYSTEM_TIME);
+		ResetLatch(MyLatch);
+		CHECK_FOR_INTERRUPTS();
+	}
 }
 
 /*

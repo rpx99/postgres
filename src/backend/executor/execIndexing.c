@@ -530,7 +530,8 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 				*specConflict = true;
 		}
 		else if (indexRelation->rd_index->indisunique &&
-				 RelationIsSystemVersioned(heapRelation))
+				 RelationIsSystemVersioned(heapRelation) &&
+				 ExecSystemTimeSource(resultRelInfo) != SYSTEM_TIME_REPLICATED)
 		{
 			/*
 			 * The key is unique among the current rows.  It must not have

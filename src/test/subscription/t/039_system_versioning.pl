@@ -1,6 +1,7 @@
 # Copyright (c) 2026, PostgreSQL Global Development Group
 
-# Logical replication from and into system-versioned tables
+# Logical replication from and into system-versioned tables without replicating
+# the history.  The subscriber writes a history of its own then.
 use strict;
 use warnings FATAL => 'all';
 use PostgreSQL::Test::Cluster;
@@ -31,7 +32,8 @@ INSERT INTO tab_pk VALUES (1, 'a'), (2, 'a');
 INSERT INTO tab_other VALUES (1, 'a');
 INSERT INTO tab_full VALUES (1, 'a'), (2, 'a');
 INSERT INTO tab_src VALUES (1, 'a');
-CREATE PUBLICATION pub FOR TABLE tab_pk, tab_other, tab_full, tab_src;
+CREATE PUBLICATION pub FOR TABLE tab_pk, tab_other, tab_full, tab_src
+  WITH (publish_history = false);
 });
 $node_subscriber->safe_psql(
 	'postgres', q{
@@ -140,19 +142,18 @@ SELECT string_agg(v, ',' ORDER BY sys_start) FROM
 	'a,c,local,e',
 	'no change is lost');
 
-# A history table is not a target.
+# A history table is not a target if there is no system time for it.
 $node_publisher->safe_psql(
 	'postgres', q{
 CREATE TABLE tab_pk_history (id int, v text);
 ALTER PUBLICATION pub ADD TABLE tab_pk_history;
 });
-my ($ret, $stdout, $stderr) = $node_subscriber->psql('postgres',
+$log_offset = -s $node_subscriber->logfile;
+$node_subscriber->safe_psql('postgres',
 	'ALTER SUBSCRIPTION sub REFRESH PUBLICATION');
-isnt($ret, 0, 'history table is rejected as target');
-like(
-	$stderr,
+$node_subscriber->wait_for_log(
 	qr/cannot use relation "public.tab_pk_history" as logical replication target/,
-	'error message for history table as target');
+	$log_offset);
 
 $node_subscriber->safe_psql('postgres', 'DROP SUBSCRIPTION sub');
 $node_subscriber->stop('fast');

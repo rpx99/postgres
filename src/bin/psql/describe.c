@@ -6868,6 +6868,7 @@ describePublications(const char *pattern)
 	bool		has_pubgencols;
 	bool		has_pubviaroot;
 	bool		has_pubsequence;
+	bool		has_pubhistory = false;
 	int			ncols = 6;
 	int			nrows = 1;
 
@@ -6890,6 +6891,24 @@ describePublications(const char *pattern)
 	has_pubviaroot = (pset.sversion >= 130000);
 
 	initPQExpBuffer(&buf);
+
+	if (pset.sversion >= 190000)
+	{
+		addQueryComment(&buf, "Check if the server can publish the history of tables");
+		appendPQExpBufferStr(&buf,
+							 "SELECT 1 FROM pg_catalog.pg_attribute\n"
+							 "WHERE attrelid = 'pg_catalog.pg_publication'::pg_catalog.regclass"
+							 " AND attname = 'pubhistory';");
+		res = PSQLexec(buf.data);
+		if (!res)
+		{
+			termPQExpBuffer(&buf);
+			return false;
+		}
+		has_pubhistory = (PQntuples(res) > 0);
+		PQclear(res);
+		resetPQExpBuffer(&buf);
+	}
 
 	addQueryComment(&buf, "Get details about matching publications");
 	appendPQExpBufferStr(&buf,
@@ -6936,6 +6955,11 @@ describePublications(const char *pattern)
 
 	appendPQExpBufferStr(&buf,
 						 ", pg_catalog.obj_description(oid, 'pg_publication')");
+
+	if (has_pubhistory)
+		appendPQExpBufferStr(&buf, ", pubhistory");
+	else
+		appendPQExpBufferStr(&buf, ", true AS pubhistory");
 
 	appendPQExpBufferStr(&buf,
 						 "\nFROM pg_catalog.pg_publication\n");
@@ -7095,6 +7119,10 @@ describePublications(const char *pattern)
 					goto error_return;
 			}
 		}
+
+		/* The history is published by default, so mention only the opposite */
+		if (strcmp(PQgetvalue(res, i, 12), "t") != 0)
+			printTableAddFooter(&cont, _("History of tables: not published"));
 
 		printTable(&cont, pset.queryFout, false, pset.logfile);
 		printTableCleanup(&cont);

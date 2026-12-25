@@ -925,6 +925,8 @@ pgoutput_row_filter_init(PGOutputData *data, List *publications,
 	int			idx;
 	bool		has_filter = true;
 	Oid			schemaid = get_rel_namespace(entry->publish_as_relid);
+	bool		is_history =
+		get_rel_versioning(entry->publish_as_relid) == RELVERSIONING_HISTORY;
 
 	/*
 	 * Find if there are any row filters for this relation. If there are, then
@@ -954,10 +956,23 @@ pgoutput_row_filter_init(PGOutputData *data, List *publications,
 		 * schema, then it is treated the same as if there are no row filters
 		 * (even if other publications have a row filter).
 		 */
-		if (!pub->alltables &&
-			!SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
-								   ObjectIdGetDatum(schemaid),
-								   ObjectIdGetDatum(pub->oid)))
+		if (is_history)
+		{
+			/* It has the row filter of its table */
+			Relation	relation = RelationIdGetRelation(entry->publish_as_relid);
+			Node	   *filter = GetHistoryRowFilter(pub, relation);
+
+			if (filter)
+			{
+				rfdatum = CStringGetTextDatum(nodeToString(filter));
+				pub_no_filter = false;
+			}
+			RelationClose(relation);
+		}
+		else if (!pub->alltables &&
+				 !SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
+										ObjectIdGetDatum(schemaid),
+										ObjectIdGetDatum(pub->oid)))
 		{
 			/*
 			 * Check for the presence of a row filter in this publication.
@@ -1011,7 +1026,8 @@ pgoutput_row_filter_init(PGOutputData *data, List *publications,
 			rfnodes[PUBACTION_DELETE] = lappend(rfnodes[PUBACTION_DELETE],
 												TextDatumGetCString(rfdatum));
 
-		ReleaseSysCache(rftuple);
+		if (rftuple)
+			ReleaseSysCache(rftuple);
 	}							/* loop all subscribed publications */
 
 	/* Clean the row filter */
@@ -1129,6 +1145,32 @@ pgoutput_column_list_init(PGOutputData *data, List *publications,
 	Relation	relation = RelationIdGetRelation(entry->publish_as_relid);
 	bool		found_pub_collist = false;
 	Bitmapset  *relcols = NULL;
+	bool		is_history =
+		relation->rd_rel->relversioning == RELVERSIONING_HISTORY;
+	bool		with_history = false;
+
+	/*
+	 * If the history of the table is published, we have to send the system
+	 * time of the rows, too.  We can't do that for only some of the
+	 * publications.
+	 */
+	if (relation->rd_rel->relversioning == RELVERSIONING_CURRENT)
+	{
+		foreach(lc, publications)
+		{
+			bool		publishes = PublicationPublishesHistory(lfirst(lc),
+																entry->publish_as_relid);
+
+			if (lc == list_head(publications))
+				with_history = publishes;
+			else if (publishes != with_history)
+				ereport(ERROR,
+						errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						errmsg("cannot publish table \"%s.%s\" both with and without its history in different publications",
+							   get_namespace_name(RelationGetNamespace(relation)),
+							   RelationGetRelationName(relation)));
+		}
+	}
 
 	pgoutput_ensure_entry_cxt(data, entry);
 
@@ -1151,9 +1193,15 @@ pgoutput_column_list_init(PGOutputData *data, List *publications,
 		Bitmapset  *cols = NULL;
 
 		/* Retrieve the bitmap of columns for a column list publication. */
-		found_pub_collist |= check_and_fetch_column_list(pub,
-														 entry->publish_as_relid,
-														 entry->entry_cxt, &cols);
+		if (is_history)
+		{
+			cols = GetHistoryColumnList(pub, relation, entry->entry_cxt);
+			found_pub_collist |= (cols != NULL);
+		}
+		else
+			found_pub_collist |= check_and_fetch_column_list(pub,
+															 entry->publish_as_relid,
+															 entry->entry_cxt, &cols);
 
 		/*
 		 * For non-column list publications — e.g. TABLE (without a column
@@ -1199,6 +1247,18 @@ pgoutput_column_list_init(PGOutputData *data, List *publications,
 	 */
 	if (!found_pub_collist)
 		entry->columns = NULL;
+
+	/* The start of system time comes on top of all that */
+	if (with_history)
+	{
+		MemoryContext oldcxt = MemoryContextSwitchTo(entry->entry_cxt);
+
+		if (!found_pub_collist)
+			entry->columns = pub_form_cols_map(relation,
+											   entry->include_gencols_type);
+		entry->columns = pub_add_row_start_column(relation, entry->columns);
+		MemoryContextSwitchTo(oldcxt);
+	}
 
 	RelationClose(relation);
 }
@@ -2214,10 +2274,21 @@ get_rel_sync_entry(PGOutputData *data, Relation relation)
 			int			ancestor_level = 0;
 
 			/*
+			 * A history table is published if its table is, unless that's
+			 * unwanted.
+			 */
+			if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+			{
+				if (!PublicationPublishesHistory(pub, relid))
+					continue;
+				publish = true;
+			}
+
+			/*
 			 * If this is a FOR ALL TABLES publication, pick the partition
 			 * root and set the ancestor level accordingly.
 			 */
-			if (pub->alltables)
+			else if (pub->alltables)
 			{
 				List	   *exceptpubids = NIL;
 

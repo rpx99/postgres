@@ -98,6 +98,7 @@
 #include "access/xact.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_subscription_rel.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/copy.h"
 #include "miscadmin.h"
@@ -1098,6 +1099,9 @@ copy_table(Relation rel)
 	relmapentry = logicalrep_rel_open(lrel.remoteid, NoLock);
 	Assert(rel == relmapentry->localrel);
 
+	if (relmapentry->systemtimes)
+		SystemTimePrivilegesCheck(rel);
+
 	/* Start copy on the publisher. */
 	initStringInfo(&cmd);
 
@@ -1262,6 +1266,7 @@ LogicalRepSyncTableStart(XLogRecPtr *origin_startpos)
 	XLogRecPtr	relstate_lsn;
 	Relation	rel;
 	AclResult	aclresult;
+	Oid			checkrelid;
 	WalRcvExecResult *res;
 	char		originname[NAMEDATALEN];
 	ReplOriginId originid;
@@ -1457,10 +1462,12 @@ LogicalRepSyncTableStart(XLogRecPtr *origin_startpos)
 
 	/*
 	 * Check that our table sync worker has permission to insert into the
-	 * target table.
+	 * target table.  For a history table, that's the table it belongs to.
 	 */
-	aclresult = pg_class_aclcheck(RelationGetRelid(rel), GetUserId(),
-								  ACL_INSERT);
+	checkrelid = RelationGetRelid(rel);
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		checkrelid = GetSystemVersionedTable(checkrelid);
+	aclresult = pg_class_aclcheck(checkrelid, GetUserId(), ACL_INSERT);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult,
 					   get_relkind_objtype(rel->rd_rel->relkind),
@@ -1473,7 +1480,7 @@ LogicalRepSyncTableStart(XLogRecPtr *origin_startpos)
 	 * circumvent RLS.  Disallow logical replication into RLS enabled
 	 * relations for such roles.
 	 */
-	if (check_enable_rls(RelationGetRelid(rel), InvalidOid, false) == RLS_ENABLED)
+	if (check_enable_rls(checkrelid, InvalidOid, false) == RLS_ENABLED)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("user \"%s\" cannot replicate into relation with row-level security enabled: \"%s\"",

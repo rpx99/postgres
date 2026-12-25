@@ -142,6 +142,13 @@ REDACT HISTORY <replaceable class="parameter">count</replaceable>
    can add an old version that isn't redacted, and the command can't be used in
    <literal>WITH</literal>, in rules, nor in the SQL-standard body of a function.
   </para>
+
+  <para>
+   If a publication has the table, but not its history, the command gives a
+   warning, because subscribers can still have copies of the old versions.  See
+   <xref linkend="logical-replication-history"/>.  Nor does the command reach
+   backups and archived WAL.
+  </para>
  </refsect1>
 
  <refsect1>

@@ -542,6 +542,7 @@ typedef enum SystemTimeSource
 {
 	SYSTEM_TIME_GENERATED,		/* it's that of the transaction */
 	SYSTEM_TIME_IMPORTED,		/* INSERT or COPY gives it */
+	SYSTEM_TIME_REPLICATED,		/* it's that of the publisher */
 } SystemTimeSource;
 
 /*

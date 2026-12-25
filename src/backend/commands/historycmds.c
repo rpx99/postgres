@@ -42,6 +42,7 @@
 #include "catalog/pg_history_erasure.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_publication.h"
 #include "catalog/pg_system_versioning.h"
 #include "commands/defrem.h"
 #include "commands/historycmds.h"
@@ -85,6 +86,7 @@ static void CheckRestoreAllowed(Oid relid);
 void
 RecordHistoryChange(HistoryChange *change, HistoryChangeCounts *counts)
 {
+	Oid			histrelid = GetHistoryTable(change->relid);
 	Relation	pg_history_erasure;
 	HeapTuple	tuple;
 	Datum		values[Natts_pg_history_erasure] = {0};
@@ -202,6 +204,13 @@ RecordHistoryChange(HistoryChange *change, HistoryChangeCounts *counts)
 		}
 		MemoryContextSwitchTo(oldcontext);
 	}
+
+	/* Subscribers may have copies that they don't get rid of */
+	foreach_oid(pubid, GetHistoryPublications(histrelid, false))
+		ereport(WARNING,
+				(errmsg("publication \"%s\" does not publish this change of the history of table \"%s\"",
+						get_publication_name(pubid, false), relname),
+				 errdetail("Subscribers can still have copies of old versions.")));
 }
 
 /*

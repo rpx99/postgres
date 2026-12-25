@@ -320,9 +320,14 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 
 		/*
 		 * Ignore dropped and generated columns as the publisher doesn't send
-		 * those
+		 * those.  An exception is the start of system time, which it sends
+		 * together with the history.
 		 */
-		if (att->attisdropped || att->attgenerated)
+		if (att->attisdropped)
+			continue;
+		if (att->attgenerated &&
+			(att->attgenerated != ATTRIBUTE_GENERATED_ROW_START ||
+			 slot1->tts_isnull[attrnum] || slot2->tts_isnull[attrnum]))
 			continue;
 
 		/*
@@ -991,6 +996,8 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 	bool		skip_tuple = false;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 	ItemPointer tid = &(searchslot->tts_tid);
+	bool		write_history = RelationIsSystemVersioned(rel) &&
+		ExecSystemTimeSource(resultRelInfo) != SYSTEM_TIME_REPLICATED;
 
 	/*
 	 * Relations that must not be a logical replication target are rejected
@@ -1017,7 +1024,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		List	   *conflictindexes;
 		bool		conflict = false;
 
-		if (RelationIsSystemVersioned(rel))
+		if (write_history)
 			ExecVersioningBeginChange(resultRelInfo, estate, tid);
 
 		/* Compute stored generated columns */
@@ -1035,7 +1042,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		simple_table_tuple_update(rel, tid, slot, estate->es_snapshot,
 								  &update_indexes);
 
-		if (RelationIsSystemVersioned(rel))
+		if (write_history)
 		{
 			ExecVersioningSaveOldRow(resultRelInfo, estate);
 			ExecVersioningFlush(estate);
@@ -1090,6 +1097,8 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 	bool		skip_tuple = false;
 	Relation	rel = resultRelInfo->ri_RelationDesc;
 	ItemPointer tid = &searchslot->tts_tid;
+	bool		write_history = RelationIsSystemVersioned(rel) &&
+		ExecSystemTimeSource(resultRelInfo) != SYSTEM_TIME_REPLICATED;
 
 	CheckCmdReplicaIdentity(rel, CMD_DELETE);
 
@@ -1103,13 +1112,13 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 
 	if (!skip_tuple)
 	{
-		if (RelationIsSystemVersioned(rel))
+		if (write_history)
 			ExecVersioningBeginChange(resultRelInfo, estate, tid);
 
 		/* OK, delete the tuple */
 		simple_table_tuple_delete(rel, tid, estate->es_snapshot);
 
-		if (RelationIsSystemVersioned(rel))
+		if (write_history)
 		{
 			ExecVersioningSaveOldRow(resultRelInfo, estate);
 			ExecVersioningFlush(estate);
@@ -1265,14 +1274,6 @@ CheckSubscriptionTargetRel(Oid relid, char remoterelkind,
 				 errmsg("cannot use relation \"%s.%s\" as logical replication target",
 						nspname, relname),
 				 errdetail("This operation is not supported for system tables.")));
-
-	/* The history is written by the system only. */
-	if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
-		ereport(ERROR,
-				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
-				 errmsg("cannot use relation \"%s.%s\" as logical replication target",
-						nspname, relname),
-				 errdetail("This operation is not supported for history tables.")));
 
 	/*
 	 * Reject temporary relations.  Accessing a temporary relation of another

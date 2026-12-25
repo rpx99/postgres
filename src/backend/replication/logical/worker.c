@@ -256,8 +256,10 @@
 #include "access/xact.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_inherits.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_subscription.h"
 #include "catalog/pg_subscription_rel.h"
+#include "catalog/pg_system_versioning.h"
 #include "commands/subscriptioncmds.h"
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
@@ -908,6 +910,16 @@ create_edata_for_relation(LogicalRepRelMapEntry *rel)
 	InitResultRelInfo(resultRelInfo, rel->localrel, 1, NULL, 0);
 
 	/*
+	 * If the publisher sends the system time of the rows, we keep it.  The
+	 * history comes from there, too, so we don't write any ourselves.
+	 */
+	if (rel->systemtimes)
+	{
+		SystemTimePrivilegesCheck(rel->localrel);
+		resultRelInfo->ri_systemTimeSource = SYSTEM_TIME_REPLICATED;
+	}
+
+	/*
 	 * We put the ResultRelInfo in the es_opened_result_relations list, even
 	 * though we don't populate the es_result_relations array.  That's a bit
 	 * bogus, but it's enough to make ExecGetTriggerResultRel() find them.
@@ -1021,6 +1033,35 @@ slot_fill_defaults(LogicalRepRelMapEntry *rel, EState *estate,
 	for (i = 0; i < num_defaults; i++)
 		slot->tts_values[defmap[i]] =
 			ExecEvalExpr(defexprs[i], econtext, &slot->tts_isnull[defmap[i]]);
+}
+
+/*
+ * Compute the hidden range column of an application-time period, if there is
+ * one, because the publisher sends only the start and end.
+ */
+static void
+slot_fill_period(Relation rel, EState *estate, TupleTableSlot *slot)
+{
+	FormData_pg_period period;
+	Expr	   *expr;
+	ExprContext *econtext;
+	MemoryContext oldctx;
+	int			i;
+
+	if (rel->rd_att->constr == NULL ||
+		!rel->rd_att->constr->has_generated_stored ||
+		!GetApplicationPeriod(RelationGetRelid(rel), &period))
+		return;
+
+	econtext = GetPerTupleExprContext(estate);
+	econtext->ecxt_scantuple = slot;
+	i = period.perrange - 1;
+
+	expr = (Expr *) build_generation_expression(rel, period.perrange);
+	oldctx = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
+	slot->tts_values[i] = ExecEvalExpr(ExecPrepareExpr(expr, estate),
+									   econtext, &slot->tts_isnull[i]);
+	MemoryContextSwitchTo(oldctx);
 }
 
 /*
@@ -2624,6 +2665,34 @@ apply_handle_type(StringInfo s)
 }
 
 /*
+ * Check that the subscription may set the system time of rows and write old
+ * versions.  The owner of the table can't do that without a special privilege,
+ * so it has to be the owner of the subscription who has it.
+ */
+void
+SystemTimePrivilegesCheck(Relation rel)
+{
+	Oid			relid = RelationGetRelid(rel);
+
+	if (rel->rd_rel->relversioning == RELVERSIONING_NONE)
+		return;
+
+	/* For a partition, that's the topmost table */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+		relid = GetHistoryTable(relid);
+	relid = GetSystemVersionedTable(relid);
+
+	if (pg_class_aclcheck(relid, MySubscription->owner,
+						  ACL_SYSTEM_VERSIONING) != ACLCHECK_OK)
+		ereport(ERROR,
+				(errcode(ERRCODE_INSUFFICIENT_PRIVILEGE),
+				 errmsg("permission denied to replicate system time into table \"%s\"",
+						get_rel_name(relid)),
+				 errdetail("The owner of the subscription must have the %s privilege for the table.",
+						   "SYSTEM VERSIONING")));
+}
+
+/*
  * Check that we (the subscription owner) have sufficient privileges on the
  * target relation to perform the given operation.
  */
@@ -2634,6 +2703,15 @@ TargetPrivilegesCheck(Relation rel, AclMode mode)
 	AclResult	aclresult;
 
 	relid = RelationGetRelid(rel);
+
+	/*
+	 * What we write to a history table are old versions of rows in its table.
+	 * So the same privileges are needed there; see also
+	 * SystemTimePrivilegesCheck().
+	 */
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		relid = GetSystemVersionedTable(relid);
+
 	aclresult = pg_class_aclcheck(relid, GetUserId(), mode);
 	if (aclresult != ACLCHECK_OK)
 		aclcheck_error(aclresult,
@@ -3222,6 +3300,10 @@ FindReplTupleInLocalRel(ApplyExecutionData *edata, Relation localrel,
 	 * check for SELECT privileges.
 	 */
 	TargetPrivilegesCheck(localrel, ACL_SELECT);
+
+	/* The identity can have the hidden column of a period */
+	if (OidIsValid(localidxoid) && relmapentry->idxisreplident)
+		slot_fill_period(localrel, estate, remoteslot);
 
 	*localslot = table_slot_create(localrel, &estate->es_tupleTable);
 

@@ -47,6 +47,7 @@
 #include "nodes/miscnodes.h"
 #include "optimizer/optimizer.h"
 #include "pgstat.h"
+#include "replication/logicalworker.h"
 #include "rewrite/rewriteHandler.h"
 #include "storage/fd.h"
 #include "storage/lmgr.h"
@@ -938,7 +939,8 @@ CopyFrom(CopyFromState cstate)
 	resultRelInfo = target_resultRelInfo = makeNode(ResultRelInfo);
 	ExecInitResultRelation(estate, resultRelInfo, 1);
 	if (cstate->system_times)
-		resultRelInfo->ri_systemTimeSource = SYSTEM_TIME_IMPORTED;
+		resultRelInfo->ri_systemTimeSource = IsLogicalWorker() ?
+			SYSTEM_TIME_REPLICATED : SYSTEM_TIME_IMPORTED;
 
 	/*
 	 * Nobody else may change the history until we have checked it, see below.

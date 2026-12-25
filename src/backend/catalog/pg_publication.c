@@ -14,6 +14,7 @@
 
 #include "postgres.h"
 
+#include "access/attmap.h"
 #include "access/genam.h"
 #include "access/heapam.h"
 #include "access/htup_details.h"
@@ -26,13 +27,18 @@
 #include "catalog/partition.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_namespace.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_publication.h"
 #include "catalog/pg_publication_namespace.h"
 #include "catalog/pg_publication_rel.h"
+#include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/publicationcmds.h"
 #include "funcapi.h"
 #include "miscadmin.h"
+#include "nodes/nodeFuncs.h"
+#include "rewrite/rewriteHandler.h"
+#include "rewrite/rewriteManip.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
@@ -100,6 +106,15 @@ check_publication_add_relation(PublicationRelInfo *pri)
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg(errormsg, relname),
 				 errdetail_relkind_not_supported(RelationGetForm(targetrel)->relkind)));
+
+	/* The history goes with its table */
+	if (targetrel->rd_rel->relversioning == RELVERSIONING_HISTORY)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg(errormsg, relname),
+				 errdetail("This operation is not supported for history tables."),
+				 errhint("The history is published together with its table if \"%s\" is true.",
+						 "publish_history")));
 
 	/* Can't be system table */
 	if (IsCatalogRelation(targetrel))
@@ -414,8 +429,29 @@ check_and_fetch_column_list(Publication *pub, Oid relid, MemoryContext mcxt,
 }
 
 /*
+ * Add the history table of a relation to the list, if it has one that is not
+ * on the list yet.
+ */
+static List *
+append_history_table(List *result, Oid relid)
+{
+	if (get_rel_versioning(relid) == RELVERSIONING_CURRENT)
+	{
+		Oid			histrelid = GetHistoryTable(relid);
+
+		if (OidIsValid(histrelid))
+			result = list_append_unique_oid(result, histrelid);
+	}
+
+	return result;
+}
+
+/*
  * Gets the relations based on the publication partition option for a specified
  * relation.
+ *
+ * With PUBLICATION_PART_ALL that's all the relations whose changes the
+ * publication can publish because of this one.  So it includes the history.
  */
 List *
 GetPubPartitionOptionRelations(List *result, PublicationPartOpt pub_partopt,
@@ -428,7 +464,10 @@ GetPubPartitionOptionRelations(List *result, PublicationPartOpt pub_partopt,
 													NULL);
 
 		if (pub_partopt == PUBLICATION_PART_ALL)
+		{
 			result = list_concat(result, all_parts);
+			result = append_history_table(result, relid);
+		}
 		else if (pub_partopt == PUBLICATION_PART_LEAF)
 		{
 			ListCell   *lc;
@@ -445,7 +484,11 @@ GetPubPartitionOptionRelations(List *result, PublicationPartOpt pub_partopt,
 			Assert(false);
 	}
 	else
+	{
 		result = lappend_oid(result, relid);
+		if (pub_partopt == PUBLICATION_PART_ALL)
+			result = append_history_table(result, relid);
+	}
 
 	return result;
 }
@@ -503,6 +546,27 @@ GetTopMostAncestorInPublication(Oid puboid, List *ancestors, int *ancestor_level
 	}
 
 	return topmost_relid;
+}
+
+/*
+ * Adds the column for the start of system time to a set of columns to be
+ * published.  It goes along with the history.
+ */
+Bitmapset *
+pub_add_row_start_column(Relation rel, Bitmapset *columns)
+{
+	TupleDesc	desc = RelationGetDescr(rel);
+
+	for (int i = 0; i < desc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(desc, i);
+
+		if (!att->attisdropped &&
+			att->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			return bms_add_member(columns, att->attnum);
+	}
+
+	return columns;
 }
 
 /*
@@ -713,6 +777,13 @@ pub_collist_validate(Relation targetrel, List *columns)
 					errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
 					errmsg("cannot use system column \"%s\" in publication column list",
 						   colname));
+
+		if (IsSystemTimeColumn(targetrel, attnum))
+			ereport(ERROR,
+					errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+					errmsg("cannot use system time column \"%s\" in publication column list",
+						   colname),
+					errdetail("System time is published together with the history."));
 
 		if (TupleDescAttr(tupdesc, attnum - 1)->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
 			ereport(ERROR,
@@ -1112,6 +1183,7 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 		Oid			relid = relForm->oid;
 
 		if (is_publishable_class(relid, relForm) &&
+			relForm->relversioning != RELVERSIONING_HISTORY &&
 			!(relForm->relispartition && pubviaroot) &&
 			!list_member_oid(exceptlist, relid))
 			result = lappend_oid(result, relid);
@@ -1244,9 +1316,17 @@ GetSchemaPublicationRelations(Oid schemaid, PublicationPartOpt pub_partopt)
 		if (!is_publishable_class(relid, relForm))
 			continue;
 
+		/* The history goes with its table, whatever its own schema is */
+		if (relForm->relversioning == RELVERSIONING_HISTORY)
+			continue;
+
 		relkind = get_rel_relkind(relid);
 		if (relkind == RELKIND_RELATION)
+		{
 			result = lappend_oid(result, relid);
+			if (pub_partopt == PUBLICATION_PART_ALL)
+				result = append_history_table(result, relid);
+		}
 		else if (relkind == RELKIND_PARTITIONED_TABLE)
 		{
 			List	   *partitionrels = NIL;
@@ -1321,6 +1401,13 @@ GetPublication(Oid pubid)
 	pub->pubviaroot = pubform->pubviaroot;
 	pub->pubgencols_type = pubform->pubgencols;
 
+	/*
+	 * A history without the changes of the table that go with it, or one that
+	 * keeps what was deleted, would be wrong.
+	 */
+	pub->pubhistory = pubform->pubhistory && pubform->pubinsert &&
+		pubform->pubupdate && pubform->pubdelete;
+
 	ReleaseSysCache(tup);
 
 	return pub;
@@ -1362,6 +1449,9 @@ is_table_publishable_in_publication(Oid relid, Publication *pub)
 {
 	bool		relispartition;
 	List	   *ancestors = NIL;
+
+	if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+		return PublicationPublishesHistory(pub, relid);
 
 	/*
 	 * For non-pubviaroot publications, a partitioned table is never the
@@ -1432,6 +1522,270 @@ is_table_publishable_in_publication(Oid relid, Publication *pub)
 			SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
 								  ObjectIdGetDatum(get_rel_namespace(relid)),
 								  ObjectIdGetDatum(pub->oid)));
+}
+
+/*
+ * Returns the relation whose entry in the publication applies to the table
+ * that a history belongs to: that's the table itself or the topmost published
+ * ancestor.  InvalidOid if it isn't published.
+ */
+static Oid
+get_published_table_of_history(Publication *pub, Oid histrelid)
+{
+	Oid			relid = GetSystemVersionedTable(histrelid);
+	List	   *ancestors = NIL;
+	Oid			result;
+
+	if (!OidIsValid(relid))
+		return InvalidOid;
+
+	if (get_rel_relispartition(relid))
+		ancestors = get_partition_ancestors(relid);
+
+	if (pub->alltables)
+	{
+		result = ancestors ? llast_oid(ancestors) : relid;
+		if (list_member_oid(GetRelationExcludedPublications(result), pub->oid))
+			return InvalidOid;
+		return result;
+	}
+
+	result = GetTopMostAncestorInPublication(pub->oid, ancestors, NULL);
+	if (OidIsValid(result))
+		return result;
+
+	if (SearchSysCacheExists2(PUBLICATIONRELMAP,
+							  ObjectIdGetDatum(relid),
+							  ObjectIdGetDatum(pub->oid)) ||
+		SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
+							  ObjectIdGetDatum(get_rel_namespace(relid)),
+							  ObjectIdGetDatum(pub->oid)))
+		return relid;
+
+	return InvalidOid;
+}
+
+/*
+ * Does the publication publish the history of a system-versioned table?
+ *
+ * "relid" is the table, one of its partitions, or the history table.  If this
+ * returns true, the changes of the table include the start of system time.
+ *
+ * The history of all partitions is a single table.  It is published if the
+ * partitioned table is, but not if the publication treats some partition in a
+ * special way: we can't tell which old versions come from there.
+ */
+bool
+PublicationPublishesHistory(Publication *pub, Oid relid)
+{
+	Oid			histrelid;
+
+	if (!pub->pubhistory)
+		return false;
+
+	switch (get_rel_versioning(relid))
+	{
+		case RELVERSIONING_CURRENT:
+			histrelid = GetHistoryTable(relid);
+			break;
+		case RELVERSIONING_HISTORY:
+			histrelid = relid;
+			break;
+		default:
+			return false;
+	}
+
+	if (!OidIsValid(histrelid) ||
+		!OidIsValid(get_published_table_of_history(pub, histrelid)))
+		return false;
+
+	relid = GetSystemVersionedTable(histrelid);
+	if (!pub->alltables && !pub->pubviaroot &&
+		get_rel_relkind(relid) == RELKIND_PARTITIONED_TABLE)
+	{
+		foreach_oid(partoid, find_all_inheritors(relid, NoLock, NULL))
+		{
+			HeapTuple	tuple;
+			bool		special;
+
+			tuple = SearchSysCache2(PUBLICATIONRELMAP,
+									ObjectIdGetDatum(partoid),
+									ObjectIdGetDatum(pub->oid));
+			if (!HeapTupleIsValid(tuple))
+				continue;
+			special = !heap_attisnull(tuple, Anum_pg_publication_rel_prqual, NULL) ||
+				!heap_attisnull(tuple, Anum_pg_publication_rel_prattrs, NULL);
+			ReleaseSysCache(tuple);
+			if (special)
+				return false;
+		}
+	}
+
+	return true;
+}
+
+/*
+ * Gets the list of publication oids that publish a history.
+ *
+ * If with_history is false, returns those that publish the table or some of
+ * its partitions, but not the history.
+ */
+List *
+GetHistoryPublications(Oid histrelid, bool with_history)
+{
+	Oid			relid = GetSystemVersionedTable(histrelid);
+	List	   *relids;
+	List	   *candidates = NIL;
+	List	   *result = NIL;
+	Oid			root = relid;
+
+	if (!OidIsValid(relid))
+		return NIL;
+
+	if (with_history || get_rel_relkind(relid) != RELKIND_PARTITIONED_TABLE)
+		relids = list_make1_oid(relid);
+	else
+		relids = find_all_inheritors(relid, NoLock, NULL);
+	if (get_rel_relispartition(relid))
+	{
+		relids = list_concat(relids, get_partition_ancestors(relid));
+		root = llast_oid(relids);
+	}
+
+	foreach_oid(oid, relids)
+	{
+		candidates = list_concat_unique_oid(candidates,
+											GetRelationIncludedPublications(oid));
+		candidates = list_concat_unique_oid(candidates,
+											GetSchemaPublications(get_rel_namespace(oid)));
+	}
+	candidates = list_concat_unique_oid(candidates,
+										list_difference_oid(GetAllTablesPublications(),
+															GetRelationExcludedPublications(root)));
+
+	foreach_oid(pubid, candidates)
+	{
+		if (PublicationPublishesHistory(GetPublication(pubid), histrelid) == with_history)
+			result = lappend_oid(result, pubid);
+	}
+
+	return result;
+}
+
+/*
+ * Gets the columns of a history table to be published, allocated in the given
+ * memory context, or NULL if that's all of them.
+ *
+ * If there is a column list for the table, it applies to the history, too.
+ * System time and the replica identity are always added.
+ */
+Bitmapset *
+GetHistoryColumnList(Publication *pub, Relation histrel, MemoryContext mcxt)
+{
+	Oid			relid = get_published_table_of_history(pub, RelationGetRelid(histrel));
+	Oid			histrelid = RelationGetRelid(histrel);
+	Bitmapset  *cols = NULL;
+	Bitmapset  *identity;
+	Bitmapset  *result = NULL;
+	FormData_pg_period period;
+	MemoryContext oldcxt;
+	int			x;
+
+	if (!OidIsValid(relid) ||
+		!check_and_fetch_column_list(pub, relid, NULL, &cols))
+		return NULL;
+
+	if (!GetSystemPeriod(relid, &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 relid);
+	cols = bms_add_member(cols, period.perstart);
+	cols = bms_add_member(cols, period.perend);
+
+	/* The hidden column of a period is as good as its two others */
+	if (GetApplicationPeriod(relid, &period) &&
+		bms_is_member(period.perstart, cols) &&
+		bms_is_member(period.perend, cols))
+		cols = bms_add_member(cols, period.perrange);
+
+	identity = RelationGetIndexAttrBitmap(histrel,
+										  INDEX_ATTR_BITMAP_IDENTITY_KEY);
+
+	oldcxt = MemoryContextSwitchTo(mcxt ? mcxt : CurrentMemoryContext);
+	x = -1;
+	while ((x = bms_next_member(cols, x)) >= 0)
+	{
+		AttrNumber	attnum = get_attnum(histrelid, get_attname(relid, x, false));
+
+		if (attnum != InvalidAttrNumber)
+			result = bms_add_member(result, attnum);
+	}
+	x = -1;
+	while ((x = bms_next_member(identity, x)) >= 0)
+		result = bms_add_member(result, x + FirstLowInvalidHeapAttributeNumber);
+	MemoryContextSwitchTo(oldcxt);
+
+	return result;
+}
+
+/*
+ * Gets the row filter for a history table, or NULL if there is none.
+ *
+ * That's the row filter of the table, applied to the old versions.
+ */
+Node *
+GetHistoryRowFilter(Publication *pub, Relation histrel)
+{
+	Oid			relid = get_published_table_of_history(pub, RelationGetRelid(histrel));
+	HeapTuple	tuple;
+	Datum		datum;
+	bool		isnull;
+	Node	   *result = NULL;
+
+	/* A schema or all tables take precedence */
+	if (!OidIsValid(relid) || pub->alltables ||
+		SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
+							  ObjectIdGetDatum(get_rel_namespace(relid)),
+							  ObjectIdGetDatum(pub->oid)))
+		return NULL;
+
+	tuple = SearchSysCache2(PUBLICATIONRELMAP,
+							ObjectIdGetDatum(relid),
+							ObjectIdGetDatum(pub->oid));
+	if (!HeapTupleIsValid(tuple))
+		return NULL;
+
+	datum = SysCacheGetAttr(PUBLICATIONRELMAP, tuple,
+							Anum_pg_publication_rel_prqual, &isnull);
+	if (!isnull)
+	{
+		Relation	rel = RelationIdGetRelation(relid);
+		AttrMap    *map;
+		bool		found_whole_row;
+
+		if (!RelationIsValid(rel))
+			elog(ERROR, "could not open relation with OID %u", relid);
+
+		result = expand_generated_columns_in_expr(stringToNode(TextDatumGetCString(datum)),
+												  rel, 1);
+		map = make_attrmap(RelationGetNumberOfAttributes(rel));
+		for (int i = 0; i < map->maplen; i++)
+		{
+			Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+			if (!att->attisdropped)
+				map->attnums[i] = get_attnum(RelationGetRelid(histrel),
+											 NameStr(att->attname));
+		}
+		result = map_variable_attnos(result, 1, 0, map, InvalidOid,
+									 &found_whole_row);
+		if (found_whole_row)
+			elog(ERROR, "unexpected whole-row reference in row filter");
+		free_attrmap(map);
+		RelationClose(rel);
+	}
+	ReleaseSysCache(tuple);
+
+	return result;
 }
 
 /*
@@ -1547,6 +1901,21 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 																	PUBLICATION_PART_LEAF);
 					pub_elem_tables = list_concat_unique_oid(relids, schemarelids);
 				}
+
+				/* Add the histories that are published, too */
+				if (pub_elem->pubhistory)
+				{
+					List	   *histories = NIL;
+
+					foreach_oid(relid, pub_elem_tables)
+						histories = append_history_table(histories, relid);
+					foreach_oid(relid, histories)
+					{
+						if (is_publishable_table(relid) &&
+							PublicationPublishesHistory(pub_elem, relid))
+							pub_elem_tables = lappend_oid(pub_elem_tables, relid);
+					}
+				}
 			}
 
 			/*
@@ -1619,6 +1988,7 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 		Oid			relid = table_info->relid;
 		Relation	rel;
 		Oid			schemaid;
+		bool		is_history;
 		Datum		values[NUM_PUBLICATION_TABLES_ELEM] = {0};
 		bool		nulls[NUM_PUBLICATION_TABLES_ELEM] = {0};
 
@@ -1650,7 +2020,8 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 		 * FOR TABLES IN SCHEMA publications.
 		 */
 		schemaid = RelationGetNamespace(rel);
-		if (!pub->alltables &&
+		is_history = rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
+		if (!pub->alltables && !is_history &&
 			!SearchSysCacheExists2(PUBLICATIONNAMESPACEMAP,
 								   ObjectIdGetDatum(schemaid),
 								   ObjectIdGetDatum(pub->oid)))
@@ -1669,6 +2040,29 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 			values[3] = SysCacheGetAttr(PUBLICATIONRELMAP, pubtuple,
 										Anum_pg_publication_rel_prqual,
 										&(nulls[3]));
+
+			/* The start of system time comes on top of the column list */
+			if (!nulls[2] && PublicationPublishesHistory(pub, relid))
+			{
+				Bitmapset  *cols = pub_collist_to_bitmapset(NULL, values[2], NULL);
+
+				cols = pub_add_row_start_column(rel, cols);
+				values[2] = PointerGetDatum(attnumstoint2vector(cols));
+			}
+		}
+		else if (is_history)
+		{
+			Bitmapset  *cols = GetHistoryColumnList(pub, rel, NULL);
+			Node	   *filter = GetHistoryRowFilter(pub, rel);
+
+			if (cols)
+				values[2] = PointerGetDatum(attnumstoint2vector(cols));
+			else
+				nulls[2] = true;
+			if (filter)
+				values[3] = CStringGetTextDatum(nodeToString(filter));
+			else
+				nulls[3] = true;
 		}
 		else
 		{
@@ -1682,6 +2076,7 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 			int			nattnums = 0;
 			int16	   *attnums;
 			TupleDesc	desc = RelationGetDescr(rel);
+			bool		with_history = PublicationPublishesHistory(pub, relid);
 			int			i;
 
 			attnums = palloc_array(int16, desc->natts);
@@ -1693,7 +2088,12 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 				if (att->attisdropped)
 					continue;
 
-				if (att->attgenerated)
+				if (att->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+				{
+					if (!with_history)
+						continue;
+				}
+				else if (att->attgenerated)
 				{
 					/* We only support replication of STORED generated cols. */
 					if (att->attgenerated != ATTRIBUTE_GENERATED_STORED)
