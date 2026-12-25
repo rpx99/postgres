@@ -1,0 +1,1303 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b1rc b2rc upd2 erase1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rc b2rc del2 erase1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step del2: DELETE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rc b2rc erase2 erase1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase2: ERASE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rc b2rc erase1 upd2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rc b2rc erase1 del2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step del2: DELETE FROM e WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step del2: <... completed>
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rc b2rc upd2 delh1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rc b2rc delh1 upd2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rc b2rc upd2 red1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rc b2rc red1 upd2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rc b2rc upd1 upd2 red1 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd1: UPDATE e SET name = NULL WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c1: COMMIT;
+step upd2: <... completed>
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|    |f      
+ 1|    |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(6 rows)
+
+
+starting permutation: b1rc b2rc upd2 upd1 c2 red1 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step upd1: UPDATE e SET name = NULL WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step upd1: <... completed>
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|    |f      
+ 1|    |f      
+ 1|    |t      
+ 2|a   |f      
+ 2|b   |t      
+(6 rows)
+
+
+starting permutation: b1rc b2rc red2 erase1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rc b2rc red2 delh1 c2 c1 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step delh1: <... completed>
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(3 rows)
+
+
+starting permutation: b1rc b2rc delh1 red2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step red2: REDACT HISTORY e (name) WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step red2: <... completed>
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(3 rows)
+
+
+starting permutation: b1rc b2rc erase1 other2 c1 c2 show
+step b1rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rc: BEGIN ISOLATION LEVEL READ COMMITTED; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step other2: ERASE FROM e WHERE id = 2;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+(0 rows)
+
+
+starting permutation: b1rr b2rr upd2 erase1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rr b2rr del2 erase1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step del2: DELETE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rr b2rr erase2 erase1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase2: ERASE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rr b2rr erase1 upd2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rr b2rr erase1 del2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step del2: DELETE FROM e WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step del2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1rr b2rr upd2 delh1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rr b2rr delh1 upd2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rr b2rr upd2 red1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rr b2rr red1 upd2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rr b2rr upd1 upd2 red1 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd1: UPDATE e SET name = NULL WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|    |f      
+ 1|    |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rr b2rr upd2 upd1 c2 red1 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step upd1: UPDATE e SET name = NULL WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step upd1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1rr b2rr red2 erase1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rr b2rr red2 delh1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step delh1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1rr b2rr delh1 red2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step red2: REDACT HISTORY e (name) WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step red2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(3 rows)
+
+
+starting permutation: b1rr b2rr erase1 other2 c1 c2 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step other2: ERASE FROM e WHERE id = 2;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+(0 rows)
+
+
+starting permutation: b1sr b2sr upd2 erase1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1sr b2sr del2 erase1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step del2: DELETE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1sr b2sr erase2 erase1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase2: ERASE FROM e WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1sr b2sr erase1 upd2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1sr b2sr erase1 del2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step del2: DELETE FROM e WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step del2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 2|a   |f      
+ 2|b   |t      
+(2 rows)
+
+
+starting permutation: b1sr b2sr upd2 delh1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1sr b2sr delh1 upd2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1sr b2sr upd2 red1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1sr b2sr red1 upd2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1sr b2sr upd1 upd2 red1 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd1: UPDATE e SET name = NULL WHERE id = 1;
+step upd2: UPDATE e SET name = 'c' WHERE id = 1; <waiting ...>
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+step c1: COMMIT;
+step upd2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|    |f      
+ 1|    |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1sr b2sr upd2 upd1 c2 red1 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step upd2: UPDATE e SET name = 'c' WHERE id = 1;
+step upd1: UPDATE e SET name = NULL WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step upd1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step red1: REDACT HISTORY e (name) WHERE id = 1;
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|a   |f      
+ 1|b   |f      
+ 1|c   |t      
+ 2|a   |f      
+ 2|b   |t      
+(5 rows)
+
+
+starting permutation: b1sr b2sr red2 erase1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step erase1: ERASE FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step erase1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1sr b2sr red2 delh1 c2 c1 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step red2: REDACT HISTORY e (name) WHERE id = 1;
+step delh1: DELETE HISTORY FROM e WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step delh1: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|    |f      
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(4 rows)
+
+
+starting permutation: b1sr b2sr delh1 red2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step delh1: DELETE HISTORY FROM e WHERE id = 1;
+step red2: REDACT HISTORY e (name) WHERE id = 1; <waiting ...>
+step c1: COMMIT;
+step red2: <... completed>
+ERROR:  could not serialize access due to concurrent delete
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+ 1|b   |t      
+ 2|a   |f      
+ 2|b   |t      
+(3 rows)
+
+
+starting permutation: b1sr b2sr erase1 other2 c1 c2 show
+step b1sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step b2sr: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1 AS one;
+one
+---
+  1
+(1 row)
+
+step erase1: ERASE FROM e WHERE id = 1;
+step other2: ERASE FROM e WHERE id = 2;
+step c1: COMMIT;
+step c2: COMMIT;
+step show: SELECT id, name, sys_end = 'infinity' AS current
+			  FROM e FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+id|name|current
+--+----+-------
+(0 rows)
+
