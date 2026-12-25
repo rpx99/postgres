@@ -4280,6 +4280,14 @@ ColConstraintElem:
 					n->location = @1;
 					$$ = (Node *) n;
 				}
+			| WITHOUT SYSTEM_P VERSIONING
+				{
+					Constraint *n = makeNode(Constraint);
+
+					n->contype = CONSTR_UNVERSIONED;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
 			| REFERENCES qualified_name opt_column_list key_match key_actions
 				{
 					Constraint *n = makeNode(Constraint);

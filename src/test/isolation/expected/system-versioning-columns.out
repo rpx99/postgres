@@ -1,0 +1,192 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b1 t1 hits2 hits1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step hits2: UPDATE e SET hits = hits + 10;
+step hits1: UPDATE e SET hits = hits + 1;
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x  |hits|seamless|ok
+-+---+----+--------+--
+e|old|  11|t       |t 
+(1 row)
+
+
+starting permutation: b1 hits1 b2 hits2 c1 c2 show
+step b1: BEGIN;
+step hits1: UPDATE e SET hits = hits + 1;
+step b2: BEGIN;
+step hits2: UPDATE e SET hits = hits + 10; <waiting ...>
+step c1: COMMIT;
+step hits2: <... completed>
+step c2: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x  |hits|seamless|ok
+-+---+----+--------+--
+e|old|  11|t       |t 
+(1 row)
+
+
+starting permutation: b1rr t1 hits2 hits1 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM tick;
+count
+-----
+    0
+(1 row)
+
+step t1: INSERT INTO tick VALUES (1);
+step hits2: UPDATE e SET hits = hits + 10;
+step hits1: UPDATE e SET hits = hits + 1;
+ERROR:  could not serialize access due to concurrent update
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x  |hits|seamless|ok
+-+---+----+--------+--
+e|old|  10|t       |t 
+(1 row)
+
+
+starting permutation: b1 t1 x2 hits1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step x2: UPDATE e SET x = x || ' s2';
+step hits1: UPDATE e SET hits = hits + 1;
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x     |hits|seamless|ok
+-+------+----+--------+--
+e|old   |   0|t       |t 
+e|old s2|   0|t       |t 
+(2 rows)
+
+
+starting permutation: b1 hits1 x2 c1 show
+step b1: BEGIN;
+step hits1: UPDATE e SET hits = hits + 1;
+step x2: UPDATE e SET x = x || ' s2'; <waiting ...>
+step c1: COMMIT;
+step x2: <... completed>
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x     |hits|seamless|ok
+-+------+----+--------+--
+e|old   |   1|t       |t 
+e|old s2|   1|t       |t 
+(2 rows)
+
+
+starting permutation: b1 t1 hits2 x1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step hits2: UPDATE e SET hits = hits + 10;
+step x1: UPDATE e SET x = x || ' s1';
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x     |hits|seamless|ok
+-+------+----+--------+--
+e|old   |  10|t       |t 
+e|old s1|  10|t       |t 
+(2 rows)
+
+
+starting permutation: b1 t1 ax2 ahits1 ax1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step ax2: UPDATE a SET x = x || ' s2';
+step ahits1: UPDATE a SET hits = hits + 1;
+step ax1: UPDATE a SET x = x || ' s1';
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x        |hits|seamless|ok
+-+---------+----+--------+--
+a|old s2   |   0|t       |t 
+a|old s2 s1|   1|t       |t 
+e|old      |   0|t       |t 
+(3 rows)
+
+
+starting permutation: b1 t1 ahits1 ax2 ax1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step ahits1: UPDATE a SET hits = hits + 1;
+step ax2: UPDATE a SET x = x || ' s2'; <waiting ...>
+step ax1: UPDATE a SET x = x || ' s1';
+step c1: COMMIT;
+step ax2: <... completed>
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x        |hits|seamless|ok
+-+---------+----+--------+--
+a|old      |   1|t       |t 
+a|old s1   |   1|t       |t 
+a|old s1 s2|   1|t       |t 
+e|old      |   0|t       |t 
+(4 rows)
+
+
+starting permutation: px2 b1 hits1 hits1 c1 show
+step px2: UPDATE p SET x = x || ' s2';
+step b1: BEGIN;
+step hits1: UPDATE e SET hits = hits + 1;
+step hits1: UPDATE e SET hits = hits + 1;
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x  |hits|seamless|ok
+-+---+----+--------+--
+e|old|   2|t       |t 
+(1 row)
+
+
+starting permutation: b1 t1 px2 hits1 hits1 c1 show
+step b1: BEGIN;
+step t1: INSERT INTO tick VALUES (1);
+step px2: UPDATE p SET x = x || ' s2';
+step hits1: UPDATE e SET hits = hits + 1;
+step hits1: UPDATE e SET hits = hits + 1;
+step c1: COMMIT;
+step show: SELECT t, x, hits,
+			  lead(sys_start, 1, 'infinity') OVER w = sys_end AS seamless,
+			  sys_start < sys_end AS ok
+			  FROM v WHERE x <> 'old' OR hits > 0 OR t = 'e'
+			  WINDOW w AS (PARTITION BY t ORDER BY sys_start) ORDER BY t, sys_start;
+t|x  |hits|seamless|ok
+-+---+----+--------+--
+e|old|   2|t       |t 
+(1 row)
+

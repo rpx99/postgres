@@ -2186,6 +2186,15 @@ SELECT product_no, price FROM prices_history
     </para>
 
     <para>
+     A column whose changes aren't worth a new version, such as a counter, can
+     be declared <link
+     linkend="sql-createtable-parms-without-system-versioning"><literal>WITHOUT
+     SYSTEM VERSIONING</literal></link>.  An update that changes only such
+     columns overwrites the current version of the row.  The history then has
+     the values that they had at the end of each version.
+    </para>
+
+    <para>
      System versioning can be combined with a period or a range column for the
      <link linkend="ddl-application-time">application time</link>.  The table is
      <firstterm>bitemporal</firstterm> then.  If a command with <literal>FOR
@@ -2358,8 +2367,9 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
 
      <listitem>
       <para>
-       Time conflicts are not detected for exclusion constraints, nor for
-       unique indexes on expressions or with a predicate.  So the history can
+       Time conflicts are not detected for exclusion constraints, for unique
+       indexes on expressions or with a predicate, nor for keys with a column
+       <literal>WITHOUT SYSTEM VERSIONING</literal>.  So the history can
        contain a short time in which two rows violate such a constraint.
       </para>
      </listitem>

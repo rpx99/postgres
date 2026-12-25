@@ -17,6 +17,7 @@
 #include "datatype/timestamp.h"
 
 extern TimestampTz GetSystemTime(void);
+extern TimestampTz GetInitialSystemTime(void);
 extern void AdvanceSystemTime(TimestampTz t);
 extern bool SystemTimeHasAdvanced(void);
 

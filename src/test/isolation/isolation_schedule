@@ -142,6 +142,7 @@ test: period-constraint
 test: on-overlap
 test: system-versioning
 test: system-versioning-keys
+test: system-versioning-columns
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
 test: pub-concurrent-drop

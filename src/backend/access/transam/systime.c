@@ -112,6 +112,22 @@ AdvanceSystemTime(TimestampTz t)
 }
 
 /*
+ * GetInitialSystemTime
+ *		Like GetSystemTime, but ignore AdvanceSystemTime
+ *
+ * No row that the current transaction has written starts before that, except
+ * for those that kept their start because only columns WITHOUT SYSTEM
+ * VERSIONING have changed.
+ */
+TimestampTz
+GetInitialSystemTime(void)
+{
+	(void) GetSystemTime();
+
+	return MyProc->systemTime;
+}
+
+/*
  * SystemTimeHasAdvanced
  *		Has the current transaction written rows with different system times?
  *

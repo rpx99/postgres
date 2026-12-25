@@ -1164,6 +1164,7 @@ my %tests = (
 							valid_to date,
 							PERIOD FOR valid_time (valid_from, valid_to),
 							hidden int INVISIBLE,
+							hits int WITHOUT SYSTEM VERSIONING,
 							CONSTRAINT test_table_period_pkey
 								PRIMARY KEY (col1, valid_time WITHOUT OVERLAPS));',
 		regexp => qr/^
@@ -1172,7 +1173,8 @@ my %tests = (
 			\s+\Qvalid_from date NOT NULL,\E\n
 			\s+\Qvalid_to date NOT NULL,\E\n
 			\s+\QPERIOD FOR valid_time (valid_from, valid_to),\E\n
-			\s+\Qhidden integer INVISIBLE\E\n
+			\s+\Qhidden integer INVISIBLE,\E\n
+			\s+\Qhits integer WITHOUT SYSTEM VERSIONING\E\n
 			\Q);\E\n
 			/xm,
 		like => {

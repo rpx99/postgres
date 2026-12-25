@@ -1344,6 +1344,17 @@
 
      <row>
       <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>attversioned</structfield> <type>bool</type>
+      </para>
+      <para>
+       If the table has system versioning, a change of this column creates a
+       new version of the row.  This is false for a column that is
+       <literal>WITHOUT SYSTEM VERSIONING</literal>.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
        <structfield>attisdropped</structfield> <type>bool</type>
       </para>
       <para>

@@ -9562,6 +9562,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_attalign;
 	int			i_attislocal;
 	int			i_attinvisible;
+	int			i_attversioned;
 	int			i_notnull_name;
 	int			i_notnull_comment;
 	int			i_notnull_noinherit;
@@ -9574,10 +9575,12 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_attfdwoptions;
 	int			i_attmissingval;
 	int			i_atthasdef;
-	bool		has_periods = false;
+	bool		has_periods;
+	bool		has_versioning;
 
 	/* INVISIBLE columns and periods were added at the same time */
 	has_periods = serverHasColumn(fout, "pg_attribute", "attinvisible");
+	has_versioning = serverHasColumn(fout, "pg_attribute", "attversioned");
 
 	/*
 	 * We want to perform just one query against pg_attribute, and then just
@@ -9753,6 +9756,13 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		appendPQExpBufferStr(q,
 							 "false AS attinvisible,\n");
 
+	if (has_versioning)
+		appendPQExpBufferStr(q,
+							 "a.attversioned,\n");
+	else
+		appendPQExpBufferStr(q,
+							 "true AS attversioned,\n");
+
 	if (fout->remoteVersion >= 120000)
 		appendPQExpBufferStr(q,
 							 "a.attgenerated\n");
@@ -9814,6 +9824,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	i_attalign = PQfnumber(res, "attalign");
 	i_attislocal = PQfnumber(res, "attislocal");
 	i_attinvisible = PQfnumber(res, "attinvisible");
+	i_attversioned = PQfnumber(res, "attversioned");
 	i_notnull_name = PQfnumber(res, "notnull_name");
 	i_notnull_comment = PQfnumber(res, "notnull_comment");
 	i_notnull_invalidoid = PQfnumber(res, "notnull_invalidoid");
@@ -9887,6 +9898,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 		tbinfo->attalign = pg_malloc_array(char, numatts);
 		tbinfo->attislocal = pg_malloc_array(bool, numatts);
 		tbinfo->attinvisible = pg_malloc_array(bool, numatts);
+		tbinfo->attversioned = pg_malloc_array(bool, numatts);
 		tbinfo->attoptions = pg_malloc_array(char *, numatts);
 		tbinfo->attversion = pg_malloc_array(uint64, numatts);
 		tbinfo->attcollation = pg_malloc_array(Oid, numatts);
@@ -9924,6 +9936,7 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			tbinfo->attalign[j] = *(PQgetvalue(res, r, i_attalign));
 			tbinfo->attislocal[j] = (PQgetvalue(res, r, i_attislocal)[0] == 't');
 			tbinfo->attinvisible[j] = (PQgetvalue(res, r, i_attinvisible)[0] == 't');
+			tbinfo->attversioned[j] = (PQgetvalue(res, r, i_attversioned)[0] == 't');
 
 			/* Handle not-null constraint name and flags */
 			determineNotNullFlags(fout, res, r,
@@ -17884,6 +17897,7 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					if (OidIsValid(tbinfo->reloftype) &&
 						!print_default && !print_notnull &&
 						!tbinfo->attinvisible[j] &&
+						tbinfo->attversioned[j] &&
 						!dopt->binary_upgrade)
 						continue;
 
@@ -17960,6 +17974,8 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 
 					if (tbinfo->attinvisible[j])
 						appendPQExpBufferStr(q, " INVISIBLE");
+					if (!tbinfo->attversioned[j])
+						appendPQExpBufferStr(q, " WITHOUT SYSTEM VERSIONING");
 				}
 
 				/*

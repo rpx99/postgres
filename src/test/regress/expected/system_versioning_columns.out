@@ -1,0 +1,329 @@
+--
+-- SYSTEM VERSIONING: columns that are left out
+--
+SET client_min_messages = warning;
+CREATE FUNCTION svc_change(sql text) RETURNS text LANGUAGE plpgsql AS $$
+-- does the statement create a version and change the start of system time?
+DECLARE n bigint; s timestamptz; n2 bigint; s2 timestamptz;
+BEGIN
+  SELECT count(*) FROM svc_history INTO n;
+  SELECT max(sys_start) FROM svc INTO s;
+  EXECUTE sql;
+  SELECT count(*) FROM svc_history INTO n2;
+  SELECT max(sys_start) FROM svc INTO s2;
+  RETURN format('%s versions, %s start', n2 - n, CASE WHEN s = s2 THEN 'same' ELSE 'new' END);
+END $$;
+CREATE TABLE svc (id int PRIMARY KEY, x text, hits int WITHOUT SYSTEM VERSIONING,
+  note text DEFAULT 'n' WITHOUT SYSTEM VERSIONING NOT NULL,
+  doubled int GENERATED ALWAYS AS (hits * 2) VIRTUAL) WITH SYSTEM VERSIONING;
+\d svc
+                                      Table "public.svc"
+  Column   |           Type           | Collation | Nullable |            Default             
+-----------+--------------------------+-----------+----------+--------------------------------
+ id        | integer                  |           | not null | 
+ x         | text                     |           |          | 
+ hits      | integer                  |           |          | 
+ note      | text                     |           | not null | 'n'::text
+ doubled   | integer                  |           |          | generated always as (hits * 2)
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "svc_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+Columns without system versioning: hits, note
+System versioning with history table: svc_history
+
+\d svc_history
+                                  Table "public.svc_history"
+  Column   |           Type           | Collation | Nullable |            Default             
+-----------+--------------------------+-----------+----------+--------------------------------
+ id        | integer                  |           |          | 
+ x         | text                     |           |          | 
+ hits      | integer                  |           |          | 
+ note      | text                     |           |          | 
+ doubled   | integer                  |           |          | generated always as (hits * 2)
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "svc_history_id_sys_end_idx" btree (id, sys_end)
+    "svc_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: svc
+
+SELECT attname FROM pg_attribute WHERE attrelid = 'svc'::regclass AND NOT attversioned;
+ attname 
+---------
+ hits
+ note
+(2 rows)
+
+INSERT INTO svc VALUES (1, 'a', 0);
+SELECT svc_change('UPDATE svc SET hits = hits + 1');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+SELECT svc_change('UPDATE svc SET hits = NULL, note = repeat(''long'', 100000)');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+SELECT svc_change('UPDATE svc SET hits = 2, x = x');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+SELECT svc_change('UPDATE svc SET hits = 3, x = ''b''');
+      svc_change       
+-----------------------
+ 1 versions, new start
+(1 row)
+
+-- nothing changes at all
+SELECT svc_change('UPDATE svc SET hits = hits');
+      svc_change       
+-----------------------
+ 1 versions, new start
+(1 row)
+
+SELECT svc_change('UPDATE svc SET id = id');
+      svc_change       
+-----------------------
+ 1 versions, new start
+(1 row)
+
+SELECT svc_change('MERGE INTO svc USING (VALUES (1)) v(i) ON id = i WHEN MATCHED THEN UPDATE SET hits = 4');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+SELECT svc_change('INSERT INTO svc VALUES (1) ON CONFLICT (id) DO UPDATE SET hits = 5');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+SELECT svc_change('INSERT INTO svc VALUES (1) ON CONFLICT (id) DO UPDATE SET hits = 6, x = ''c''');
+      svc_change       
+-----------------------
+ 1 versions, new start
+(1 row)
+
+-- a trigger has the last word
+CREATE FUNCTION svc_trigger() RETURNS trigger LANGUAGE plpgsql AS
+  $$ BEGIN NEW.x := NEW.x || NEW.hits; RETURN NEW; END $$;
+CREATE TRIGGER t BEFORE UPDATE OF hits ON svc FOR EACH ROW EXECUTE FUNCTION svc_trigger();
+SELECT svc_change('UPDATE svc SET hits = 7');
+      svc_change       
+-----------------------
+ 1 versions, new start
+(1 row)
+
+DROP TRIGGER t ON svc;
+-- the history has the values as of the end of the version
+SELECT id, x, hits, length(note) AS note, doubled FROM svc_history ORDER BY sys_start;
+ id | x | hits |  note  | doubled 
+----+---+------+--------+---------
+  1 | a |    2 | 400000 |       4
+  1 | b |    3 | 400000 |       6
+  1 | b |    3 | 400000 |       6
+  1 | b |    5 | 400000 |      10
+  1 | c |    6 | 400000 |      12
+(5 rows)
+
+-- a version that others can have seen isn't lost if both kinds of changes
+-- happen in one transaction
+BEGIN;
+UPDATE svc SET hits = 8;
+UPDATE svc SET hits = 9;
+UPDATE svc SET x = 'later';
+SELECT id, x, hits FROM svc_history ORDER BY sys_start DESC LIMIT 1;
+ id | x  | hits 
+----+----+------
+  1 | c7 |    9
+(1 row)
+
+-- but our own version is
+UPDATE svc SET hits = 10;
+UPDATE svc SET x = 'even later';
+COMMIT;
+SELECT count(*) FROM svc_history WHERE x = 'later';
+ count 
+-------
+     0
+(1 row)
+
+SELECT x, hits, sys_start = (SELECT max(sys_end) FROM svc_history) AS seamless FROM svc;
+     x      | hits | seamless 
+------------+------+----------
+ even later |   10 | t
+(1 row)
+
+BEGIN;
+UPDATE svc SET hits = 11;
+DELETE FROM svc;
+COMMIT;
+SELECT x, hits FROM svc_history ORDER BY sys_end DESC LIMIT 1;
+     x      | hits 
+------------+------
+ even later |   11
+(1 row)
+
+SELECT count(*) AS bad FROM svc_history WHERE sys_start >= sys_end;
+ bad 
+-----
+   0
+(1 row)
+
+DROP TABLE svc;
+-- foreign keys and unique keys
+CREATE TABLE svc_p (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE svc (id int PRIMARY KEY, pid int REFERENCES svc_p,
+  hits int WITHOUT SYSTEM VERSIONING, code int WITHOUT SYSTEM VERSIONING UNIQUE,
+  lastp int WITHOUT SYSTEM VERSIONING REFERENCES svc_p) WITH SYSTEM VERSIONING;
+INSERT INTO svc_p VALUES (1), (2);
+INSERT INTO svc VALUES (1, 1, 0, 1, 1);
+UPDATE svc_p SET x = 'later';
+-- neither key is checked against the changes of system time
+BEGIN;
+UPDATE svc SET hits = 1;
+UPDATE svc SET hits = 2;
+COMMIT;
+UPDATE svc SET lastp = 2;
+UPDATE svc SET code = 2;
+INSERT INTO svc VALUES (2, 1, 0, 1, 1);
+UPDATE svc SET lastp = 3;
+ERROR:  insert or update on table "svc" violates foreign key constraint "svc_lastp_fkey"
+DETAIL:  Key (lastp)=(3) is not present in table "svc_p".
+SELECT indexdef FROM pg_indexes WHERE tablename = 'svc_history' ORDER BY indexdef COLLATE "C";
+                                         indexdef                                          
+-------------------------------------------------------------------------------------------
+ CREATE INDEX svc_history_id_sys_end_idx ON public.svc_history USING btree (id, sys_end)
+ CREATE INDEX svc_history_pid_sys_end_idx ON public.svc_history USING btree (pid, sys_end)
+ CREATE INDEX svc_history_sys_end_idx ON public.svc_history USING brin (sys_end)
+(3 rows)
+
+DROP TABLE svc, svc_p;
+-- application-time periods
+CREATE TABLE svc (id int4range, x text, hits int WITHOUT SYSTEM VERSIONING,
+  a date, b date, PERIOD FOR valid (a, b),
+  PRIMARY KEY (id, valid WITHOUT OVERLAPS)) WITH SYSTEM VERSIONING;
+INSERT INTO svc VALUES ('[1,2)', 'a', 0, '2020-01-01', '2021-01-01');
+UPDATE svc FOR PORTION OF valid FROM '2020-01-01' TO '2021-01-01' SET hits = 1;
+SELECT count(*) FROM svc_history;
+ count 
+-------
+     0
+(1 row)
+
+UPDATE svc FOR PORTION OF valid FROM '2020-03-01' TO '2020-06-01' SET hits = 2;
+SELECT id, x, hits, a, b FROM svc_history;
+  id   | x | hits |     a      |     b      
+-------+---+------+------------+------------
+ [1,2) | a |    1 | 01-01-2020 | 01-01-2021
+(1 row)
+
+SELECT id, x, hits, a, b FROM svc ORDER BY a;
+  id   | x | hits |     a      |     b      
+-------+---+------+------------+------------
+ [1,2) | a |    1 | 01-01-2020 | 03-01-2020
+ [1,2) | a |    2 | 03-01-2020 | 06-01-2020
+ [1,2) | a |    1 | 06-01-2020 | 01-01-2021
+(3 rows)
+
+DROP TABLE svc;
+-- later changes of the definition
+CREATE TABLE svc (id int PRIMARY KEY, hits int WITHOUT SYSTEM VERSIONING);
+\d svc
+                Table "public.svc"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ id     | integer |           | not null | 
+ hits   | integer |           |          | 
+Indexes:
+    "svc_pkey" PRIMARY KEY, btree (id)
+Columns without system versioning: hits
+
+INSERT INTO svc VALUES (1, 0);
+UPDATE svc SET hits = 1;
+ALTER TABLE svc SET SYSTEM VERSIONING;
+ALTER TABLE svc ADD COLUMN note text WITHOUT SYSTEM VERSIONING;
+ALTER TABLE svc ALTER COLUMN hits TYPE bigint;
+SELECT svc_change('UPDATE svc SET hits = 2, note = ''x''');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+ALTER TABLE svc DROP COLUMN hits KEEP HISTORY;
+SELECT attname FROM pg_attribute WHERE attrelid = 'svc'::regclass AND NOT attversioned;
+ attname 
+---------
+ note
+(1 row)
+
+SELECT svc_change('UPDATE svc SET note = ''y''');
+       svc_change       
+------------------------
+ 0 versions, same start
+(1 row)
+
+ALTER TABLE svc DROP SYSTEM VERSIONING;
+UPDATE svc SET note = 'z';
+DROP TABLE svc, svc_history;
+-- inheritance and partitions
+CREATE TABLE svc (id int, hits int WITHOUT SYSTEM VERSIONING);
+CREATE TABLE svc_c () INHERITS (svc);
+CREATE TABLE svc_c2 (hits int);
+ALTER TABLE svc_c2 ADD id int;
+ALTER TABLE svc_c2 INHERIT svc;
+ERROR:  column "hits" in child table must be WITHOUT SYSTEM VERSIONING
+CREATE TABLE svc_c3 (id int WITHOUT SYSTEM VERSIONING) INHERITS (svc);
+SELECT attrelid::regclass, attname FROM pg_attribute
+  WHERE attrelid::regclass::text LIKE 'svc%' AND NOT attversioned ORDER BY 1, attnum;
+ attrelid | attname 
+----------+---------
+ svc      | hits
+ svc_c    | hits
+ svc_c3   | id
+ svc_c3   | hits
+(4 rows)
+
+DROP TABLE svc, svc_c, svc_c2, svc_c3;
+CREATE TABLE svc (id int, hits int WITHOUT SYSTEM VERSIONING) PARTITION BY LIST (id);
+CREATE TABLE svc_1 PARTITION OF svc FOR VALUES IN (1);
+CREATE TABLE svc_2 PARTITION OF svc (id WITHOUT SYSTEM VERSIONING) FOR VALUES IN (2);
+ERROR:  column "id" of a partition must not be WITHOUT SYSTEM VERSIONING unless the parent column is
+CREATE TABLE svc_2 (id int WITHOUT SYSTEM VERSIONING, hits int WITHOUT SYSTEM VERSIONING);
+ALTER TABLE svc ATTACH PARTITION svc_2 FOR VALUES IN (2);
+ERROR:  column "id" in child table must not be WITHOUT SYSTEM VERSIONING
+\d svc_1
+               Table "public.svc_1"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ id     | integer |           |          | 
+ hits   | integer |           |          | 
+Partition of: svc FOR VALUES IN (1)
+Columns without system versioning: hits
+
+DROP TABLE svc, svc_2;
+-- errors
+CREATE TABLE svc (a int WITHOUT SYSTEM VERSIONING WITHOUT SYSTEM VERSIONING);
+ERROR:  multiple WITHOUT SYSTEM VERSIONING clauses specified for column "a" of table "svc"
+LINE 1: CREATE TABLE svc (a int WITHOUT SYSTEM VERSIONING WITHOUT SY...
+                                                          ^
+CREATE TABLE svc (a date WITHOUT SYSTEM VERSIONING, b date, PERIOD FOR valid (a, b));
+ERROR:  column "a" of period "valid" must not be WITHOUT SYSTEM VERSIONING
+CREATE TABLE svc (s timestamptz GENERATED ALWAYS AS ROW START WITHOUT SYSTEM VERSIONING,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
+ERROR:  column "s" of period "system_time" must not be WITHOUT SYSTEM VERSIONING
+CREATE DOMAIN svc_dom AS int WITHOUT SYSTEM VERSIONING;
+ERROR:  specifying WITHOUT SYSTEM VERSIONING not supported for domains
+LINE 1: CREATE DOMAIN svc_dom AS int WITHOUT SYSTEM VERSIONING;
+                                     ^
+DROP FUNCTION svc_change, svc_trigger;

@@ -969,6 +969,18 @@ transformColumnDefinition(CreateStmtContext *cxt, ColumnDef *column)
 				column->is_invisible = true;
 				break;
 
+			case CONSTR_UNVERSIONED:
+				if (column->is_unversioned)
+					ereport(ERROR,
+							(errcode(ERRCODE_SYNTAX_ERROR),
+							 errmsg("multiple %s clauses specified for column \"%s\" of table \"%s\"",
+									"WITHOUT SYSTEM VERSIONING",
+									column->colname, cxt->relation->relname),
+							 parser_errposition(cxt->pstate,
+												constraint->location)));
+				column->is_unversioned = true;
+				break;
+
 			case CONSTR_CHECK:
 				cxt->ckconstraints = lappend(cxt->ckconstraints, constraint);
 				break;
@@ -1166,6 +1178,7 @@ transformTableConstraint(CreateStmtContext *cxt, Constraint *constraint)
 		case CONSTR_NULL:
 		case CONSTR_DEFAULT:
 		case CONSTR_INVISIBLE:
+		case CONSTR_UNVERSIONED:
 		case CONSTR_ATTR_DEFERRABLE:
 		case CONSTR_ATTR_NOT_DEFERRABLE:
 		case CONSTR_ATTR_DEFERRED:

@@ -1598,6 +1598,7 @@ describeOneTableDetails(const char *schemaname,
 	bool		printTableInitialized = false;
 	bool		has_periods = false;
 	bool		has_versioning = false;
+	bool		has_unversioned = false;
 	int			i;
 	char	   *view_def = NULL;
 	char	   *headers[12];
@@ -1945,7 +1946,7 @@ describeOneTableDetails(const char *schemaname,
 		appendPQExpBufferStr(&buf,
 							 "SELECT attname FROM pg_catalog.pg_attribute\n"
 							 "WHERE (attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass"
-							 " AND attname = 'attinvisible')\n"
+							 " AND attname IN ('attinvisible', 'attversioned'))\n"
 							 "  OR (attrelid = 'pg_catalog.pg_class'::pg_catalog.regclass"
 							 " AND attname = 'relversioning');");
 		res = PSQLexec(buf.data);
@@ -1955,6 +1956,8 @@ describeOneTableDetails(const char *schemaname,
 		{
 			if (strcmp(PQgetvalue(res, i, 0), "attinvisible") == 0)
 				has_periods = true;
+			else if (strcmp(PQgetvalue(res, i, 0), "attversioned") == 0)
+				has_unversioned = true;
 			else
 				has_versioning = true;
 		}
@@ -2664,6 +2667,29 @@ describeOneTableDetails(const char *schemaname,
 				else
 					printfPQExpBuffer(&buf, _("Invisible columns: %s"),
 									  PQgetvalue(result, i, 1));
+				printTableAddFooter(&cont, buf.data);
+			}
+			PQclear(result);
+		}
+
+		/* print the columns whose changes create no versions */
+		if (has_unversioned)
+		{
+			addQueryComment(&buf, "Get columns without system versioning of this table");
+			appendPQExpBuffer(&buf,
+							  "SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' ORDER BY a.attnum)\n"
+							  "FROM pg_catalog.pg_attribute a\n"
+							  "WHERE a.attrelid = '%s' AND NOT a.attversioned AND a.attnum > 0 AND NOT a.attisdropped\n"
+							  "HAVING pg_catalog.count(*) > 0;",
+							  oid);
+			result = PSQLexec(buf.data);
+			if (!result)
+				goto error_return;
+
+			if (PQntuples(result) > 0)
+			{
+				printfPQExpBuffer(&buf, _("Columns without system versioning: %s"),
+								  PQgetvalue(result, 0, 0));
 				printTableAddFooter(&cont, buf.data);
 			}
 			PQclear(result);

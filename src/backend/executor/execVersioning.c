@@ -18,6 +18,9 @@
  *
  * NOTES
  *
+ * Columns WITHOUT SYSTEM VERSIONING.  If an update changes such columns only,
+ * the row keeps its start of system time, and there is no history row.
+ *
  * System time.  A new row version starts at the system time of the
  * transaction (see systime.c), and the old one ends at the same time.  If the
  * old version was written by the same transaction, nobody else has ever seen
@@ -119,6 +122,7 @@ typedef struct ResultRelVersioning
 	AttrNumber	histstartattno; /* start and end column in the history table */
 	AttrNumber	histendattno;
 	AttrNumber *attmap;			/* maps history columns to those of the table */
+	bool		has_unversioned;	/* any columns WITHOUT SYSTEM VERSIONING? */
 	List	   *keys;			/* list of HistoryKey */
 	TupleTableSlot *keyslot;	/* for index scans on the history */
 
@@ -126,6 +130,7 @@ typedef struct ResultRelVersioning
 	TupleTableSlot *oldslot;
 	TimestampTz oldstart;		/* its start of system time */
 	bool		own;			/* is it a version of our own transaction? */
+	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
 
 	/* start for inserted rows, or 0 for the system time of the transaction */
@@ -148,6 +153,9 @@ static TimestampTz LatestHistoryEnd(HistoryKey *key, Relation histrel,
 									TupleTableSlot *keyslot);
 static bool KeyIsUnchanged(HistoryKey *key, TupleTableSlot *oldslot,
 						   TupleTableSlot *newslot);
+static bool OnlyUnversionedChanged(ResultRelVersioning *versioning,
+								   TupleTableSlot *oldslot,
+								   TupleTableSlot *newslot);
 pg_noreturn static void ReportTimeConflict(Relation rel, TimestampTz rowtime,
 										   TimestampTz systemtime);
 static void WarnTimeAdjusted(Relation rel, TimestampTz systemtime);
@@ -234,8 +242,13 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 			 RelationGetRelationName(versioning->histrel));
 	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
 	{
-		if (!TupleDescAttr(RelationGetDescr(rel), i)->attisdropped)
-			ncolumns--;
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (att->attisdropped)
+			continue;
+		ncolumns--;
+		if (!att->attversioned)
+			versioning->has_unversioned = true;
 	}
 	if (ncolumns != 0)
 		elog(ERROR, "history table \"%s\" lacks a column of table \"%s\"",
@@ -270,6 +283,9 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
  * IndexHasHistoryKey
  *		Is this a unique index whose keys are looked for in the history, too?
  *
+ * That's not possible if a column of the key is WITHOUT SYSTEM VERSIONING,
+ * because the history doesn't tell when it has changed.
+ *
  * There is a corresponding index of the history table for each of them, see
  * CreateHistoryKeyIndex().
  */
@@ -284,7 +300,8 @@ IndexHasHistoryKey(Relation index)
 		return false;
 	for (int i = 0; i < form->indnkeyatts; i++)
 	{
-		if (form->indkey.values[i] <= 0)
+		if (form->indkey.values[i] <= 0 ||
+			!get_attversioned(form->indrelid, form->indkey.values[i]))
 			return false;
 	}
 	return true;
@@ -472,6 +489,54 @@ KeyIsUnchanged(HistoryKey *key, TupleTableSlot *oldslot,
 }
 
 /*
+ * OnlyUnversionedChanged
+ *		Does an update change columns WITHOUT SYSTEM VERSIONING and no others?
+ *
+ * The start of system time isn't known yet, so it's ignored.  An update that
+ * changes nothing at all is like an ordinary change.
+ */
+static bool
+OnlyUnversionedChanged(ResultRelVersioning *versioning,
+					   TupleTableSlot *oldslot, TupleTableSlot *newslot)
+{
+	TupleDesc	tupdesc = oldslot->tts_tupleDescriptor;
+	bool		changed = false;
+
+	slot_getallattrs(oldslot);
+	slot_getallattrs(newslot);
+
+	/* Look at the columns that would settle it first */
+	for (int pass = 0; pass < 2; pass++)
+	{
+		for (int i = 0; i < tupdesc->natts; i++)
+		{
+			Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+
+			if (att->attisdropped ||
+				att->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL ||
+				i + 1 == versioning->startattno ||
+				att->attversioned != (pass == 1))
+				continue;
+
+			if (oldslot->tts_isnull[i] == newslot->tts_isnull[i] &&
+				(oldslot->tts_isnull[i] ||
+				 datum_image_eq(oldslot->tts_values[i], newslot->tts_values[i],
+								att->attbyval, att->attlen)))
+				continue;
+
+			if (att->attversioned)
+				return false;
+			changed = true;
+			break;
+		}
+		if (!changed)
+			return false;
+	}
+
+	return true;
+}
+
+/*
  * ReportTimeConflict
  *		Raise a serialization failure because of a later system time.
  */
@@ -531,13 +596,20 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 												 MinTransactionIdAttributeNumber,
 												 &isnull));
 	Assert(!isnull);
-	versioning->own = TransactionIdIsCurrentTransactionId(xmin);
 	versioning->oldstart =
 		DatumGetTimestampTz(slot_getattr(versioning->oldslot,
 										 versioning->startattno, &isnull));
 	if (isnull)
 		elog(ERROR, "found a null system time in table \"%s\"",
 			 RelationGetRelationName(rel));
+
+	/*
+	 * If a row that we have written has an earlier start, it has kept that of
+	 * a version that others can have seen.
+	 */
+	versioning->own = TransactionIdIsCurrentTransactionId(xmin) &&
+		versioning->oldstart >= GetInitialSystemTime();
+	versioning->unchanged = false;
 
 	/*
 	 * If this transaction has set up system versioning, the existing rows got
@@ -573,8 +645,8 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 	TupleTableSlot *slot;
 	MemoryContext oldcontext;
 
-	/* Nobody has ever seen it */
-	if (versioning->own)
+	/* Nobody has ever seen it, or it goes on */
+	if (versioning->own || versioning->unchanged)
 		return;
 
 	Assert(versioning->oldstart < versioning->newstart);
@@ -671,6 +743,21 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 		return GetSystemTime();
 
 	versioning = GetVersioning(resultRelInfo, estate);
+
+	/*
+	 * If the row was changed after our initial system time, treat this as an
+	 * ordinary change, so that we don't mistake it for our own version later.
+	 */
+	if (cmdtype == CMD_UPDATE && versioning->has_unversioned &&
+		!versioning->own &&
+		versioning->oldstart < GetInitialSystemTime() &&
+		OnlyUnversionedChanged(versioning, versioning->oldslot, slot))
+	{
+		versioning->unchanged = true;
+		versioning->newstart = versioning->oldstart;
+		return versioning->newstart;
+	}
+
 	if (cmdtype == CMD_UPDATE)
 		start = versioning->newstart;
 	else if (versioning->insertstart != 0)

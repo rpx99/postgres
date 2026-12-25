@@ -142,6 +142,12 @@ CATALOG(pg_attribute,1249,AttributeRelationId) BKI_BOOTSTRAP BKI_ROWTYPE_OID(75,
 	 */
 	bool		attinvisible BKI_DEFAULT(f);
 
+	/*
+	 * Does a change of this column create a new version of the row if the
+	 * table has system versioning?
+	 */
+	bool		attversioned BKI_DEFAULT(t);
+
 	/* Is dropped (ie, logically invisible) or not */
 	bool		attisdropped BKI_DEFAULT(f);
 

@@ -364,6 +364,7 @@ typedef struct _tableInfo
 	char	   *attalign;		/* attribute align, used by binary_upgrade */
 	bool	   *attislocal;		/* true if attr has local definition */
 	bool	   *attinvisible;	/* true if attr is INVISIBLE */
+	bool	   *attversioned;	/* false if attr is WITHOUT SYSTEM VERSIONING */
 	char	  **attoptions;		/* per-attribute options */
 	uint64	   *attversion;		/* per-attribute row-type version (or 0);
 								 * restored only in binary-upgrade mode */

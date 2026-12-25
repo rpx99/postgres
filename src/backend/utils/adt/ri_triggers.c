@@ -268,6 +268,8 @@ static List *ri_plan_dead_list = NIL;
 static bool ri_Check_Pk_Match(Relation pk_rel, Relation fk_rel,
 							  TupleTableSlot *oldslot,
 							  const RI_ConstraintInfo *riinfo);
+static bool ri_KeyIsVersioned(const RI_ConstraintInfo *riinfo,
+							  Relation fk_rel, Relation pk_rel);
 static void ri_CheckLaterFk(TriggerData *trigdata);
 static TimestampTz ri_RemovalTime(const RI_ConstraintInfo *riinfo,
 								  Relation pk_rel, TupleTableSlot *oldslot);
@@ -635,6 +637,27 @@ RI_FKey_check(TriggerData *trigdata)
 
 
 /*
+ * ri_KeyIsVersioned -
+ *
+ * Is it possible to check a foreign key as of a time in the past?  It isn't if
+ * the history doesn't tell when a column of the key has changed.
+ */
+static bool
+ri_KeyIsVersioned(const RI_ConstraintInfo *riinfo,
+				  Relation fk_rel, Relation pk_rel)
+{
+	for (int i = 0; i < riinfo->nkeys; i++)
+	{
+		if (!TupleDescAttr(RelationGetDescr(fk_rel),
+						   riinfo->fk_attnums[i] - 1)->attversioned ||
+			!TupleDescAttr(RelationGetDescr(pk_rel),
+						   riinfo->pk_attnums[i] - 1)->attversioned)
+			return false;
+	}
+	return true;
+}
+
+/*
  * ri_CheckLaterPk -
  *
  * For a new row of a system-versioned FK table, check that no matching row of
@@ -657,10 +680,12 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	SPIPlanPtr	qplan;
 	Datum		vals[RI_MAX_NUMKEYS + 1];
 	char		nulls[RI_MAX_NUMKEYS + 1];
+	TimestampTz start;
 	bool		isnull;
 
 	pk_rel = table_open(riinfo->pk_relid, RowShareLock);
-	if (pk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+	if (pk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT ||
+		!ri_KeyIsVersioned(riinfo, fk_rel, pk_rel))
 	{
 		table_close(pk_rel, RowShareLock);
 		return;
@@ -669,6 +694,19 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	if (!GetSystemPeriod(RelationGetRelid(fk_rel), &fk_period) ||
 		!GetSystemPeriod(RelationGetRelid(pk_rel), &pk_period))
 		elog(ERROR, "cache lookup failed for system-time period");
+
+	/*
+	 * If the row has kept its start of system time, nothing has changed that
+	 * matters here.
+	 */
+	start = DatumGetTimestampTz(slot_getattr(newslot, fk_period.perstart,
+											 &isnull));
+	Assert(!isnull);
+	if (start < GetInitialSystemTime())
+	{
+		table_close(pk_rel, RowShareLock);
+		return;
+	}
 
 	SPI_connect();
 
@@ -721,8 +759,7 @@ ri_CheckLaterPk(const RI_ConstraintInfo *riinfo, Relation fk_rel,
 	}
 
 	ri_ExtractValues(fk_rel, newslot, riinfo, false, vals, nulls);
-	vals[riinfo->nkeys] = slot_getattr(newslot, fk_period.perstart, &isnull);
-	Assert(!isnull);
+	vals[riinfo->nkeys] = TimestampTzGetDatum(start);
 	nulls[riinfo->nkeys] = ' ';
 
 	if (ri_PerformHistoryCheck(qplan, pk_rel, vals, nulls) != 0)
@@ -772,7 +809,8 @@ ri_CheckLaterFk(TriggerData *trigdata)
 
 	riinfo = ri_FetchConstraintInfo(trigdata->tg_trigger, pk_rel, true);
 	fk_rel = table_open(riinfo->fk_relid, RowShareLock);
-	if (fk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+	if (fk_rel->rd_rel->relversioning != RELVERSIONING_CURRENT ||
+		!ri_KeyIsVersioned(riinfo, fk_rel, pk_rel))
 	{
 		table_close(fk_rel, RowShareLock);
 		return;

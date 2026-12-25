@@ -155,6 +155,7 @@ static const FormData_pg_attribute a1 = {
 	.attalign = TYPALIGN_SHORT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -168,6 +169,7 @@ static const FormData_pg_attribute a2 = {
 	.attalign = TYPALIGN_INT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -181,6 +183,7 @@ static const FormData_pg_attribute a3 = {
 	.attalign = TYPALIGN_INT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -194,6 +197,7 @@ static const FormData_pg_attribute a4 = {
 	.attalign = TYPALIGN_INT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -207,6 +211,7 @@ static const FormData_pg_attribute a5 = {
 	.attalign = TYPALIGN_INT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -226,6 +231,7 @@ static const FormData_pg_attribute a6 = {
 	.attalign = TYPALIGN_INT,
 	.attstorage = TYPSTORAGE_PLAIN,
 	.attnotnull = true,
+	.attversioned = true,
 	.attislocal = true,
 };
 
@@ -809,6 +815,7 @@ InsertPgAttributeTuples(Relation pg_attribute_rel,
 		slot[slotCount]->tts_values[Anum_pg_attribute_attidentity - 1] = CharGetDatum(attrs->attidentity);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attgenerated - 1] = CharGetDatum(attrs->attgenerated);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attinvisible - 1] = BoolGetDatum(attrs->attinvisible);
+		slot[slotCount]->tts_values[Anum_pg_attribute_attversioned - 1] = BoolGetDatum(attrs->attversioned);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attisdropped - 1] = BoolGetDatum(attrs->attisdropped);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attislocal - 1] = BoolGetDatum(attrs->attislocal);
 		slot[slotCount]->tts_values[Anum_pg_attribute_attinhcount - 1] = Int16GetDatum(attrs->attinhcount);
@@ -2065,6 +2072,7 @@ RemoveAttributeById(Oid relid, AttrNumber attnum)
 	/* Unset this so no one tries to look up the generation expression */
 	attStruct->attgenerated = '\0';
 	attStruct->attinvisible = false;
+	attStruct->attversioned = true;
 
 	/*
 	 * Change the column name to something that isn't likely to conflict

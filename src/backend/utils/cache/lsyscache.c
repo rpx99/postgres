@@ -1128,6 +1128,29 @@ get_attgenerated(Oid relid, AttrNumber attnum)
 }
 
 /*
+ * get_attversioned
+ *
+ *		Given the relation OID and the attribute number with the relation,
+ *		return the "attversioned" field from the attribute relation.
+ */
+bool
+get_attversioned(Oid relid, AttrNumber attnum)
+{
+	HeapTuple	tp;
+	bool		result;
+
+	tp = SearchSysCache2(ATTNUM,
+						 ObjectIdGetDatum(relid),
+						 Int16GetDatum(attnum));
+	if (!HeapTupleIsValid(tp))
+		elog(ERROR, "cache lookup failed for attribute %d of relation %u",
+			 attnum, relid);
+	result = ((Form_pg_attribute) GETSTRUCT(tp))->attversioned;
+	ReleaseSysCache(tp);
+	return result;
+}
+
+/*
  * get_atttype
  *
  *		Given the relation OID and the attribute number with the relation,

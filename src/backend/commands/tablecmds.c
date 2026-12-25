@@ -1549,6 +1549,7 @@ BuildDescForRelation(const List *columns)
 		att->attidentity = entry->identity;
 		att->attgenerated = entry->generated;
 		att->attinvisible = entry->is_invisible;
+		att->attversioned = !entry->is_unversioned;
 		att->attcompression = GetAttributeCompression(att->atttypid, entry->compression);
 		if (entry->storage)
 			att->attstorage = entry->storage;
@@ -2761,6 +2762,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 					 */
 					coldef->is_not_null = restdef->is_not_null;
 					coldef->is_invisible = restdef->is_invisible;
+					coldef->is_unversioned = restdef->is_unversioned;
 					coldef->raw_default = restdef->raw_default;
 					coldef->cooked_default = restdef->cooked_default;
 					coldef->constraints = restdef->constraints;
@@ -2935,6 +2937,7 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 			newdef->storage = attribute->attstorage;
 			newdef->generated = attribute->attgenerated;
 			newdef->is_invisible = attribute->attinvisible;
+			newdef->is_unversioned = !attribute->attversioned;
 			newdef->is_period = has_period && parent_attno == period.perrange;
 			if (CompressionMethodIsValid(attribute->attcompression))
 				newdef->compression =
@@ -3266,6 +3269,14 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 					/* The partition can hide a column the parent shows */
 					if (restdef->is_invisible)
 						coldef->is_invisible = true;
+
+					/* But they have the same history */
+					if (restdef->is_unversioned && !coldef->is_unversioned)
+						ereport(ERROR,
+								(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+								 errmsg("column \"%s\" of a partition must not be %s unless the parent column is",
+										restdef->colname,
+										"WITHOUT SYSTEM VERSIONING")));
 				}
 			}
 
@@ -3509,6 +3520,7 @@ MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const 
 
 	/* A child can hide an inherited column */
 	inhdef->is_invisible |= newdef->is_invisible;
+	inhdef->is_unversioned |= newdef->is_unversioned;
 
 	/*
 	 * Check for conflicts related to generated columns.
@@ -3686,6 +3698,7 @@ MergeInheritedAttribute(List *inh_columns,
 
 	/* The column is invisible if any parent says so */
 	prevdef->is_invisible |= newdef->is_invisible;
+	prevdef->is_unversioned |= newdef->is_unversioned;
 
 	/*
 	 * Default and other constraints are handled by the caller.
@@ -10545,6 +10558,20 @@ CreatePeriod(Relation rel, PeriodDef *def)
 	startattnum = get_attnum(relid, def->startcolname);
 	endattnum = get_attnum(relid, def->endcolname);
 
+	bounds[0] = startattnum;
+	bounds[1] = endattnum;
+	for (int i = 0; i < 2; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), bounds[i] - 1);
+
+		if (!att->attversioned)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("column \"%s\" of period \"%s\" must not be %s",
+							NameStr(att->attname), def->periodname,
+							"WITHOUT SYSTEM VERSIONING")));
+	}
+
 	if (strcmp(def->periodname, SYSTEM_PERIOD_NAME) == 0)
 	{
 		Assert(startattnum > 0 && endattnum > 0);
@@ -10583,8 +10610,6 @@ CreatePeriod(Relation rel, PeriodDef *def)
 	}
 
 	/* FOR PORTION OF must be able to write the start and end columns */
-	bounds[0] = startattnum;
-	bounds[1] = endattnum;
 	for (int i = 0; i < 2; i++)
 	{
 		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), bounds[i] - 1);
@@ -11685,6 +11710,7 @@ CreateHistoryFKIndexes(List **wqueue, Oid relid)
 		ObjectAddress histaddress;
 		ObjectAddress address;
 		bool		skip_build = false;
+		bool		versioned = true;
 
 		/* There can be one if the other table had system versioning before */
 		ObjectAddressSet(address, ConstraintRelationId, con->oid);
@@ -11700,6 +11726,16 @@ CreateHistoryFKIndexes(List **wqueue, Oid relid)
 								   NULL, NULL, NULL, NULL);
 		if (con->conperiod)
 			nkeys--;
+
+		/* Changes of such columns aren't in the history */
+		for (int i = 0; i < nkeys; i++)
+		{
+			if (!get_attversioned(con->conrelid, conkey[i]) ||
+				!get_attversioned(con->confrelid, confkey[i]))
+				versioned = false;
+		}
+		if (!versioned)
+			continue;
 
 		stmt = makeNode(IndexStmt);
 		stmt->accessMethod = "btree";
@@ -20784,6 +20820,22 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 						 errdetail("Parent column is %s, child column is %s.",
 								   parent_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
 								   child_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+
+			/*
+			 * A column that doesn't create versions in the parent must not do
+			 * so in the child, either.  For partitions, that also holds the
+			 * other way round, since they have a common history.
+			 */
+			if (!parent_att->attversioned && child_att->attversioned)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("column \"%s\" in child table must be %s",
+								parent_attname, "WITHOUT SYSTEM VERSIONING")));
+			if (ispartition && parent_att->attversioned && !child_att->attversioned)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("column \"%s\" in child table must not be %s",
+								parent_attname, "WITHOUT SYSTEM VERSIONING")));
 
 			/*
 			 * Regular inheritance children are independent enough not to
