@@ -2422,6 +2422,14 @@ find_expr_references_walker(Node *node,
 				case RTE_RELATION:
 					add_object_address(RelationRelationId, rte->relid, 0,
 									   context->addrs);
+
+					/* Period clauses can refer to columns, too */
+					foreach_node(PeriodSelection, ps, rte->periodSelections)
+					{
+						if (ps->attnum != 0)
+							add_object_address(RelationRelationId, rte->relid,
+											   ps->attnum, context->addrs);
+					}
 					break;
 				case RTE_JOIN:
 
@@ -2578,6 +2586,15 @@ find_expr_references_walker(Node *node,
 				add_object_address(CollationRelationId, collid, 0,
 								   context->addrs);
 		}
+	}
+	else if (IsA(node, PeriodSelection))
+	{
+		PeriodSelection *ps = (PeriodSelection *) node;
+
+		if (OidIsValid(ps->periodid))
+			add_object_address(PeriodRelationId, ps->periodid, 0,
+							   context->addrs);
+		/* fall through to examine the times */
 	}
 	else if (IsA(node, TableSampleClause))
 	{

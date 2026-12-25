@@ -5558,6 +5558,17 @@ match_previous_words(int pattern_id,
 	else if (TailMatches("FROM") && !Matches("COPY|\\copy", MatchAny, "FROM"))
 		COMPLETE_WITH_SCHEMA_QUERY(Query_for_list_of_selectables);
 
+/* FROM <table> FOR SYSTEM_TIME ... and other period clauses */
+	else if (TailMatches("FROM|JOIN", MatchAny, "FOR"))
+		COMPLETE_WITH("SYSTEM_TIME", "PORTION OF", "UPDATE", "NO KEY UPDATE",
+					  "SHARE", "KEY SHARE");
+	else if (TailMatches("FROM|JOIN", MatchAny, "FOR", "SYSTEM_TIME"))
+		COMPLETE_WITH("ALL", "AS OF", "BETWEEN", "CONTAINED IN (", "FROM");
+	else if (TailMatches("FOR", "SYSTEM_TIME", "FROM", MatchAny))
+		COMPLETE_WITH("TO");
+	else if (TailMatches("FOR", "SYSTEM_TIME", "BETWEEN", MatchAny))
+		COMPLETE_WITH("AND");
+
 /* ... JOIN ... */
 	else if (TailMatches("JOIN"))
 		COMPLETE_WITH_SCHEMA_QUERY_PLUS(Query_for_list_of_selectables, "LATERAL");

@@ -84,6 +84,7 @@ extern void RemoveSystemVersioning(Oid relid);
 extern bool GetSystemVersioning(Oid relid,
 								FormData_pg_system_versioning *versioning);
 extern Oid	GetHistoryTable(Oid relid);
+extern bool HistoryHasGapAfter(Oid relid, TimestampTz t);
 extern Oid	GetSystemVersionedTable(Oid histrelid);
 
 #endif							/* PG_SYSTEM_VERSIONING_H */

@@ -715,6 +715,64 @@ typedef struct RangeTableFuncCol
 } RangeTableFuncCol;
 
 /*
+ * PeriodSelection - period clause of a table in FROM
+ *
+ * This represents one of
+ *		FOR <period> AS OF <start>
+ *		FOR <period> FROM <start> TO <end>
+ *		FOR <period> BETWEEN [SYMMETRIC] <start> AND <end>
+ *		FOR <period> CONTAINED IN (<start>, <end>)
+ *		FOR <period> ALL
+ *		FOR PORTION OF <period> FROM <start> TO <end>
+ *
+ * It is used in raw parse trees as well as in RangeTblEntry nodes.  The
+ * rewriter replaces it by quals.
+ */
+typedef enum PeriodSelectKind
+{
+	PERIOD_SELECT_AS_OF,
+	PERIOD_SELECT_FROM_TO,
+	PERIOD_SELECT_BETWEEN,
+	PERIOD_SELECT_BETWEEN_SYMMETRIC,
+	PERIOD_SELECT_CONTAINED_IN,
+	PERIOD_SELECT_ALL,
+	PERIOD_SELECT_PORTION,		/* like FROM ... TO, and clips the period */
+} PeriodSelectKind;
+
+typedef struct PeriodSelection
+{
+	NodeTag		type;
+	PeriodSelectKind kind;
+	char	   *name;			/* name of the period or range column */
+	Node	   *start;			/* start or point in time, NULL for ALL */
+	Node	   *end;			/* end, NULL for AS OF and ALL */
+
+	/*
+	 * The rest is filled in by parse analysis.  A view can have neither
+	 * periodid nor attnum.  Then the clause applies to the tables in the view
+	 * that have a period of that name.
+	 */
+	bool		system pg_node_attr(query_jumble_ignore);	/* system time? */
+	Oid			periodid pg_node_attr(query_jumble_ignore); /* OID of period, or 0 */
+	AttrNumber	attnum pg_node_attr(query_jumble_ignore);	/* range column, or 0 */
+	Oid			boundtype pg_node_attr(query_jumble_ignore);	/* type of start and end */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} PeriodSelection;
+
+/*
+ * RangeForPeriod - period clauses appearing in a raw FROM clause
+ *
+ * This node, appearing only in raw parse trees, is wrapped around the node
+ * representing the relation, like RangeTableSample.
+ */
+typedef struct RangeForPeriod
+{
+	NodeTag		type;
+	Node	   *relation;		/* RangeVar or RangeTableSample */
+	List	   *periods;		/* list of PeriodSelection */
+} RangeForPeriod;
+
+/*
  * RangeTableSample - TABLESAMPLE appearing in a raw FROM clause
  *
  * This node, appearing only in raw parse trees, represents
@@ -1159,6 +1217,10 @@ typedef struct RangeTblEntry
 	Index		perminfoindex pg_node_attr(query_jumble_ignore);
 	/* sampling info, or NULL */
 	struct TableSampleClause *tablesample;
+	/* period clauses (list of PeriodSelection), until the rewriter */
+	List	   *periodSelections;
+	/* does the UNION ALL above check the policies? (set by rewriter) */
+	bool		rowSecurityAbove pg_node_attr(query_jumble_ignore);
 
 	/*
 	 * Fields valid for a subquery RTE (else NULL):

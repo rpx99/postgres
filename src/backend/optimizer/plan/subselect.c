@@ -35,6 +35,7 @@
 #include "optimizer/subselect.h"
 #include "parser/parse_relation.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewritePeriod.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -178,6 +179,28 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 	List	   *plan_params;
 	Node	   *result;
 	const char *sublinkstr = sublinktype_to_string(subLinkType);
+	Expr	   *period_bound = NULL;
+
+	/*
+	 * The time of a period clause appears in more than one qual.  Use the
+	 * same InitPlan for all of them.
+	 */
+	if (subLinkType == EXPR_SUBLINK)
+	{
+		ListCell   *lc1,
+				   *lc2;
+
+		period_bound = GetPeriodBoundExpr(orig_subquery);
+		if (period_bound != NULL)
+		{
+			forboth(lc1, root->period_bound_params,
+					lc2, root->period_bound_exprs)
+			{
+				if (equal(lfirst(lc2), period_bound))
+					return (Node *) copyObject(lfirst(lc1));
+			}
+		}
+	}
 
 	/*
 	 * Copy the source Query node.  This is a quick and dirty kluge to resolve
@@ -318,6 +341,14 @@ make_subplan(PlannerInfo *root, Query *orig_subquery,
 				root->hasAlternativeSubPlans = true;
 			}
 		}
+	}
+
+	if (period_bound != NULL && IsA(result, Param))
+	{
+		root->period_bound_params = lappend(root->period_bound_params,
+											copyObject(result));
+		root->period_bound_exprs = lappend(root->period_bound_exprs,
+										   copyObject(period_bound));
 	}
 
 	return result;

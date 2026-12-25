@@ -17,12 +17,14 @@
 
 #include "access/htup_details.h"
 #include "access/nbtree.h"
+#include "access/relation.h"
 #include "access/table.h"
 #include "access/tsmapi.h"
 #include "catalog/catalog.h"
 #include "catalog/pg_am.h"
 #include "catalog/pg_amproc.h"
 #include "catalog/pg_constraint.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_type.h"
 #include "commands/defrem.h"
 #include "miscadmin.h"
@@ -41,6 +43,7 @@
 #include "parser/parse_type.h"
 #include "parser/parser.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewritePeriod.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
 #include "utils/lsyscache.h"
@@ -65,6 +68,8 @@ static ParseNamespaceItem *transformRangeFunction(ParseState *pstate,
 												  RangeFunction *r);
 static ParseNamespaceItem *transformRangeTableFunc(ParseState *pstate,
 												   RangeTableFunc *rtf);
+static void transformRangeForPeriod(ParseState *pstate, RangeForPeriod *rfp,
+									RangeTblEntry *rte);
 static TableSampleClause *transformRangeTableSample(ParseState *pstate,
 													RangeTableSample *rts);
 static ParseNamespaceItem *getNSItemForSpecialRelationTypes(ParseState *pstate,
@@ -1004,6 +1009,145 @@ transformRangeTableSample(ParseState *pstate, RangeTableSample *rts)
 }
 
 /*
+ * transformPeriodBound
+ *
+ * Transform one time of a period clause.
+ */
+static Node *
+transformPeriodBound(ParseState *pstate, PeriodSelection *ps, Node *bound)
+{
+	Node	   *result;
+	Oid			type;
+	int			location;
+
+	if (bound == NULL)
+		return NULL;
+
+	result = transformExpr(pstate, bound, EXPR_KIND_PERIOD_BOUND);
+	location = exprLocation(result);
+	type = exprType(result);
+
+	/*
+	 * Someone who writes a string or a date for a timestamp expects that to
+	 * work, so implicit casts are good enough.
+	 */
+	result = coerce_to_target_type(pstate, result, type,
+								   ps->boundtype, -1,
+								   COERCION_IMPLICIT, COERCE_IMPLICIT_CAST,
+								   -1);
+	if (result == NULL)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("period \"%s\" needs a time of type %s, not %s",
+						ps->name,
+						format_type_be(ps->boundtype),
+						format_type_be(type)),
+				 parser_errposition(pstate, location)));
+
+	/*
+	 * The time is used more than once, and it must be the same for the whole
+	 * statement.
+	 */
+	if (contain_volatile_functions(result))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("period clauses cannot contain volatile functions"),
+				 parser_errposition(pstate, location)));
+
+	/* assign_query_collations() doesn't look into RTEs */
+	assign_expr_collations(pstate, result);
+
+	return result;
+}
+
+/*
+ * transformRangeForPeriod
+ *
+ * Transform the period clauses of a table and attach them to its RTE.  The
+ * rewriter will replace them, see rewritePeriod.c.
+ */
+static void
+transformRangeForPeriod(ParseState *pstate, RangeForPeriod *rfp,
+						RangeTblEntry *rte)
+{
+	Relation	rel;
+	List	   *result = NIL;
+
+	if (rte->rtekind != RTE_RELATION ||
+		(rte->relkind != RELKIND_RELATION &&
+		 rte->relkind != RELKIND_PARTITIONED_TABLE &&
+		 rte->relkind != RELKIND_FOREIGN_TABLE &&
+		 rte->relkind != RELKIND_MATVIEW &&
+		 rte->relkind != RELKIND_VIEW))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("period clauses can only be applied to tables and views"),
+				 parser_errposition(pstate, exprLocation((Node *) rfp))));
+
+	rel = relation_open(rte->relid, NoLock);
+
+	foreach_node(PeriodSelection, clause, rfp->periods)
+	{
+		PeriodSelection *ps = makeNode(PeriodSelection);
+
+		ps->kind = clause->kind;
+		ps->name = clause->name;
+		ps->location = clause->location;
+
+		if (!LookupPeriodSelection(rel, ps))
+			ereport(ERROR,
+					(errcode(ERRCODE_UNDEFINED_OBJECT),
+					 rel->rd_rel->relkind == RELKIND_VIEW ?
+					 errmsg("no table in view \"%s\" has a period \"%s\"",
+							RelationGetRelationName(rel), ps->name) :
+					 strcmp(ps->name, SYSTEM_PERIOD_NAME) == 0 ?
+					 errmsg("table \"%s\" does not have system versioning",
+							RelationGetRelationName(rel)) :
+					 errmsg("table \"%s\" does not have a period or range column \"%s\"",
+							RelationGetRelationName(rel), ps->name),
+					 parser_errposition(pstate, ps->location)));
+
+		foreach_node(PeriodSelection, other, result)
+		{
+			if (strcmp(other->name, ps->name) == 0)
+				ereport(ERROR,
+						(errcode(ERRCODE_SYNTAX_ERROR),
+						 errmsg("more than one clause for period \"%s\"",
+								ps->name),
+						 parser_errposition(pstate, ps->location)));
+		}
+
+		if (ps->system)
+		{
+			if (ps->kind == PERIOD_SELECT_PORTION)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("FOR PORTION OF cannot be used with system time"),
+						 parser_errposition(pstate, ps->location)));
+			if (rte->tablesample)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("FOR SYSTEM_TIME cannot be combined with TABLESAMPLE"),
+						 parser_errposition(pstate, ps->location)));
+			if (!rte->inh && rte->relkind == RELKIND_PARTITIONED_TABLE)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("FOR SYSTEM_TIME cannot be used with ONLY on a partitioned table"),
+						 parser_errposition(pstate, ps->location)));
+		}
+
+		ps->start = transformPeriodBound(pstate, ps, clause->start);
+		ps->end = transformPeriodBound(pstate, ps, clause->end);
+
+		result = lappend(result, ps);
+	}
+
+	relation_close(rel, NoLock);
+
+	rte->periodSelections = result;
+}
+
+/*
  * getNSItemForSpecialRelationTypes
  *
  * If given RangeVar refers to a CTE or an EphemeralNamedRelation,
@@ -1146,6 +1290,20 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 
 		/* Transform TABLESAMPLE details and attach to the RTE */
 		rte->tablesample = transformRangeTableSample(pstate, rts);
+		return rel;
+	}
+	else if (IsA(n, RangeForPeriod))
+	{
+		/* FOR <period> clauses (wrapping some other valid FROM node) */
+		RangeForPeriod *rfp = (RangeForPeriod *) n;
+		Node	   *rel;
+
+		/* Recursively transform the contained relation */
+		rel = transformFromClauseItem(pstate, rfp->relation,
+									  top_nsitem, namespace);
+
+		/* Transform the clauses and attach them to the RTE */
+		transformRangeForPeriod(pstate, rfp, (*top_nsitem)->p_rte);
 		return rel;
 	}
 	else if (IsA(n, JoinExpr))

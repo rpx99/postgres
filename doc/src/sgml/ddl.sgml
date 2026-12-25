@@ -2162,17 +2162,9 @@ CREATE TABLE prices (
      The history table is written only by the system.  It can be read, and you
      can create indexes on it, but <command>INSERT</command>,
      <command>UPDATE</command>, <command>DELETE</command> and
-     <command>TRUNCATE</command> on it fail, even for its owner.  This query
-     returns the prices as they were at a given time:
-
-<programlisting>
-SELECT product_no, price FROM prices
-    WHERE sys_start &lt;= '2026-03-02 09:00:00+00'
-UNION ALL
-SELECT product_no, price FROM prices_history
-    WHERE sys_start &lt;= '2026-03-02 09:00:00+00'
-      AND sys_end &gt; '2026-03-02 09:00:00+00';
-</programlisting>
+     <command>TRUNCATE</command> on it fail, even for its owner.  But you
+     rarely have to deal with it, because queries can ask for the state at
+     another time, see <xref linkend="ddl-time-travel"/>.
     </para>
 
     <para>
@@ -2273,6 +2265,76 @@ SELECT product_no, price FROM prices_history
      <link
      linkend="functions-pg-system-time"><function>pg_system_time_horizon</function></link>
      returns the latest time whose state is final.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-time-travel">
+    <title>Querying the Past</title>
+
+    <indexterm zone="ddl-time-travel">
+     <primary>time travel</primary>
+    </indexterm>
+
+    <indexterm zone="ddl-time-travel">
+     <primary>FOR SYSTEM_TIME</primary>
+    </indexterm>
+
+    <para>
+     With the clause <literal>FOR SYSTEM_TIME</literal> after the name of a
+     table, a query sees the rows as they were at another time:
+
+<programlisting>
+SELECT * FROM prices <emphasis>FOR SYSTEM_TIME AS OF '2026-03-02 09:00:00+00'</emphasis> ORDER BY product_no;
+ product_no | price
+------------+-------
+          5 |  5.00
+          6 |  9.00
+</programlisting>
+
+     Other forms return all versions of the rows for some time span, or
+     for all times:
+
+<programlisting>
+SELECT *, sys_start, sys_end FROM prices <emphasis>FOR SYSTEM_TIME ALL</emphasis> ORDER BY product_no, sys_start;
+ product_no | price |           sys_start           |            sys_end
+------------+-------+-------------------------------+-------------------------------
+          5 |  5.00 | 2026-03-01 14:05:51.713306+00 | 2026-03-02 09:30:12.402117+00
+          5 |  6.00 | 2026-03-02 09:30:12.402117+00 | infinity
+          6 |  9.00 | 2026-03-01 14:05:51.713306+00 | 2026-03-02 11:47:03.118254+00
+</programlisting>
+
+     For the complete syntax, see <xref linkend="sql-select"/>.  Old versions of the rows always
+     have the columns that the table has now.
+    </para>
+
+    <para>
+     The same forms exist for the application time.  So a query on a bitemporal
+     table can ask what was known at one time about another time:
+
+<programlisting>
+SELECT * FROM contracts
+    FOR SYSTEM_TIME AS OF '2026-02-01'
+    FOR valid_time AS OF '2027-06-01';
+</programlisting>
+
+     <literal>FOR PORTION OF valid_time FROM '2026-01-01' TO
+     '2027-01-01'</literal> selects the rows that are valid in that year, and
+     cuts their period to it, which is useful for sums over time.
+    </para>
+
+    <para>
+     The state at a recent time can still change, see <xref
+     linkend="ddl-system-time-transactions"/>.  For reports that must be
+     repeatable, use a time not later than
+     <function>pg_system_time_horizon()</function>.
+    </para>
+
+    <para>
+     If system versioning was <link
+     linkend="sql-altertable-desc-suspend-system-versioning">suspended</link> at
+     or after the time that a query asks for, it raises a warning, because some
+     versions of the rows might be missing.  With <literal>ALL</literal>, there
+     is no such warning.
     </para>
    </sect3>
 

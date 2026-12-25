@@ -1915,6 +1915,8 @@ PACE_HEADER
 PACL
 PATH
 PCtxtHandle
+PeriodSelection
+PeriodSelectKind
 PERL_CONTEXT
 PERL_SI
 PFN
@@ -2499,6 +2501,7 @@ QuerySource
 QueueBackendStatus
 QueuePosition
 QuitSignalReason
+RangeForPeriod
 RBTNode
 RBTOrderControl
 RBTree
@@ -3787,6 +3790,7 @@ fill_string_relopt
 finalize_primnode_context
 find_dependent_phvs_context
 find_expr_references_context
+find_view_period_context
 fireRIRonSubLink_context
 fix_join_expr_context
 fix_scan_expr_context
@@ -4205,6 +4209,7 @@ pull_varattnos_context
 pull_varnos_context
 pull_vars_context
 pullup_replace_vars_context
+push_down_context
 pushdown_safe_type
 pushdown_safety_info
 qc_hash_func
@@ -4302,6 +4307,7 @@ slist_node
 slock_t
 socket_set
 socklen_t
+special_columns_context
 spgBulkDeleteState
 spgChooseIn
 spgChooseOut
@@ -4410,6 +4416,7 @@ unicodeStyleColumnFormat
 unicodeStyleFormat
 unicodeStyleRowFormat
 unicode_linestyle
+union_policy_context
 unit_conversion
 unlogged_relation_entry
 utf_local_conversion_func

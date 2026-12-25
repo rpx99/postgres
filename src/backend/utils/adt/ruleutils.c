@@ -33,6 +33,7 @@
 #include "catalog/pg_opclass.h"
 #include "catalog/pg_operator.h"
 #include "catalog/pg_partitioned_table.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_proc.h"
 #include "catalog/pg_statistic_ext.h"
 #include "catalog/pg_trigger.h"
@@ -524,6 +525,9 @@ static void get_for_portion_of(ForPortionOfExpr *forPortionOf,
 static void get_from_clause_coldeflist(RangeTblFunction *rtfunc,
 									   deparse_columns *colinfo,
 									   deparse_context *context);
+static void get_period_selections(RangeTblEntry *rte,
+								  deparse_context *context);
+static void get_period_bound(Node *bound, deparse_context *context);
 static void get_tablesample_def(TableSampleClause *tablesample,
 								deparse_context *context);
 static void get_opclass_name(Oid opclass, Oid actual_datatype,
@@ -12630,6 +12634,7 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 								 only_marker(rte),
 								 generate_relation_name(rte->relid,
 														context->namespaces));
+				get_period_selections(rte, context);
 				break;
 			case RTE_SUBQUERY:
 				/* Subquery RTE */
@@ -12753,7 +12758,8 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 		}
 
 		/* Print the relation alias, if needed */
-		get_rte_alias(rte, varno, false, context);
+		get_rte_alias(rte, varno, rte->rtekind == RTE_RELATION &&
+					  rte->periodSelections != NIL, context);
 
 		/* Print the column definitions or aliases, if needed */
 		if (rtfunc1 && rtfunc1->funccolnames != NIL)
@@ -13098,6 +13104,105 @@ get_from_clause_coldeflist(RangeTblFunction *rtfunc,
 	}
 
 	appendStringInfoChar(buf, ')');
+}
+
+/*
+ * get_period_selections		- print the period clauses of a table
+ */
+static void
+get_period_selections(RangeTblEntry *rte, deparse_context *context)
+{
+	StringInfo	buf = context->buf;
+
+	foreach_node(PeriodSelection, ps, rte->periodSelections)
+	{
+		const char *name = ps->name;
+
+		/* The period or column could have been renamed */
+		if (OidIsValid(ps->periodid))
+		{
+			HeapTuple	tuple = SearchSysCache1(PERIODOID,
+												ObjectIdGetDatum(ps->periodid));
+
+			if (!HeapTupleIsValid(tuple))
+				elog(ERROR, "cache lookup failed for period %u", ps->periodid);
+			name = pstrdup(NameStr(((Form_pg_period) GETSTRUCT(tuple))->pername));
+			ReleaseSysCache(tuple);
+		}
+		else if (ps->attnum != 0)
+			name = get_attname(rte->relid, ps->attnum, false);
+
+		appendStringInfoString(buf, ps->kind == PERIOD_SELECT_PORTION ?
+							   " FOR PORTION OF " : " FOR ");
+
+		/*
+		 * After FOR, these words would start a locking clause.  Quoting them
+		 * is always correct.
+		 */
+		if (pg_strcasecmp(name, "update") == 0 ||
+			pg_strcasecmp(name, "no") == 0 ||
+			pg_strcasecmp(name, "share") == 0 ||
+			pg_strcasecmp(name, "key") == 0 ||
+			pg_strcasecmp(name, "read") == 0 ||
+			pg_strcasecmp(name, "portion") == 0)
+			appendStringInfo(buf, "\"%s\"", name);
+		else
+			appendStringInfoString(buf, quote_identifier(name));
+
+		switch (ps->kind)
+		{
+			case PERIOD_SELECT_AS_OF:
+				appendStringInfoString(buf, " AS OF ");
+				get_period_bound(ps->start, context);
+				break;
+			case PERIOD_SELECT_FROM_TO:
+			case PERIOD_SELECT_PORTION:
+				appendStringInfoString(buf, " FROM ");
+				get_period_bound(ps->start, context);
+				appendStringInfoString(buf, " TO ");
+				get_period_bound(ps->end, context);
+				break;
+			case PERIOD_SELECT_BETWEEN:
+			case PERIOD_SELECT_BETWEEN_SYMMETRIC:
+				appendStringInfoString(buf, " BETWEEN ");
+				if (ps->kind == PERIOD_SELECT_BETWEEN_SYMMETRIC)
+					appendStringInfoString(buf, "SYMMETRIC ");
+				get_period_bound(ps->start, context);
+				appendStringInfoString(buf, " AND ");
+				get_period_bound(ps->end, context);
+				break;
+			case PERIOD_SELECT_CONTAINED_IN:
+				appendStringInfoString(buf, " CONTAINED IN (");
+				get_rule_expr(ps->start, context, false);
+				appendStringInfoString(buf, ", ");
+				get_rule_expr(ps->end, context, false);
+				appendStringInfoChar(buf, ')');
+				break;
+			case PERIOD_SELECT_ALL:
+				appendStringInfoString(buf, " ALL");
+				break;
+		}
+	}
+}
+
+/*
+ * get_period_bound				- print a time of a period clause
+ *
+ * Anything that isn't obviously a single unit gets parentheses, because the
+ * grammar accepts only a b_expr after BETWEEN, and because of the ambiguity
+ * of TO after an interval.  Unless pretty-printing, operators have them anyway.
+ */
+static void
+get_period_bound(Node *bound, deparse_context *context)
+{
+	bool		paren = !IsA(bound, Const) && !IsA(bound, Param) &&
+		(PRETTY_PAREN(context) || !IsA(bound, OpExpr));
+
+	if (paren)
+		appendStringInfoChar(context->buf, '(');
+	get_rule_expr(bound, context, false);
+	if (paren)
+		appendStringInfoChar(context->buf, ')');
 }
 
 /*

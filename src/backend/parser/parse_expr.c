@@ -587,6 +587,7 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 			err = _("cannot use column reference in partition bound expression");
 			break;
 		case EXPR_KIND_FOR_PORTION:
+		case EXPR_KIND_PERIOD_BOUND:
 			/* depends on what the hooks say, see below */
 			break;
 
@@ -616,11 +617,12 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 	}
 
 	/*
-	 * FOR PORTION OF bounds cannot refer to columns.  But what looks like a
-	 * column can be a PL/pgSQL variable or a function parameter, and since
-	 * there are no columns, there can't be any ambiguity.
+	 * The bounds of period clauses cannot refer to columns.  But what looks
+	 * like a column can be a PL/pgSQL variable or a function parameter, and
+	 * since there are no columns, there can't be any ambiguity.
 	 */
-	if (pstate->p_expr_kind == EXPR_KIND_FOR_PORTION)
+	if (pstate->p_expr_kind == EXPR_KIND_FOR_PORTION ||
+		pstate->p_expr_kind == EXPR_KIND_PERIOD_BOUND)
 	{
 		if (pstate->p_post_columnref_hook != NULL)
 		{
@@ -630,7 +632,9 @@ transformColumnRef(ParseState *pstate, ColumnRef *cref)
 		}
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg("cannot use column reference in FOR PORTION OF expression"),
+				 pstate->p_expr_kind == EXPR_KIND_FOR_PORTION ?
+				 errmsg("cannot use column reference in FOR PORTION OF expression") :
+				 errmsg("cannot use column reference in period clause"),
 				 parser_errposition(pstate, cref->location)));
 	}
 
@@ -1895,6 +1899,9 @@ transformSubLink(ParseState *pstate, SubLink *sublink)
 			break;
 		case EXPR_KIND_FOR_PORTION:
 			err = _("cannot use subquery in FOR PORTION OF expression");
+			break;
+		case EXPR_KIND_PERIOD_BOUND:
+			err = _("cannot use subquery in period clause");
 			break;
 
 			/*
@@ -3259,6 +3266,8 @@ ParseExprKindName(ParseExprKind exprKind)
 			return "CYCLE";
 		case EXPR_KIND_FOR_PORTION:
 			return "FOR PORTION OF";
+		case EXPR_KIND_PERIOD_BOUND:
+			return "FOR period";
 
 			/*
 			 * There is intentionally no default: case here, so that the

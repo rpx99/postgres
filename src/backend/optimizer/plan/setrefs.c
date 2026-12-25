@@ -576,6 +576,7 @@ add_rte_to_flat_rtable(PlannerGlobal *glob, List *rteperminfos,
 
 	/* zap unneeded sub-structure */
 	newrte->tablesample = NULL;
+	newrte->periodSelections = NIL;
 	newrte->subquery = NULL;
 	newrte->joinaliasvars = NIL;
 	newrte->joinleftcols = NIL;

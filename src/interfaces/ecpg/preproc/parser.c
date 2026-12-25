@@ -79,6 +79,7 @@ filtered_base_yylex(void)
 	 */
 	switch (cur_token)
 	{
+		case FOR:
 		case FORMAT:
 		case NOT:
 		case NULLS_P:
@@ -113,6 +114,20 @@ filtered_base_yylex(void)
 	/* Replace cur_token if needed, based on lookahead */
 	switch (cur_token)
 	{
+		case FOR:
+			/* Replace FOR by FOR_LA if a locking clause can start here */
+			switch (next_token)
+			{
+				case UPDATE:
+				case NO:
+				case SHARE:
+				case KEY:
+				case READ:
+					cur_token = FOR_LA;
+					break;
+			}
+			break;
+
 		case FORMAT:
 			/* Replace FORMAT by FORMAT_LA if it's followed by JSON */
 			switch (next_token)

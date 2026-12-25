@@ -29,6 +29,7 @@
 #include "parser/parse_relation.h"
 #include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewritePeriod.h"
 #include "utils/builtins.h"
 #include "utils/lsyscache.h"
 #include "utils/syscache.h"
@@ -591,6 +592,13 @@ check_agglevels_and_constraints(ParseState *pstate, Node *expr)
 				err = _("grouping operations are not allowed in FOR PORTION OF expressions");
 
 			break;
+		case EXPR_KIND_PERIOD_BOUND:
+			if (isAgg)
+				err = _("aggregate functions are not allowed in period clauses");
+			else
+				err = _("grouping operations are not allowed in period clauses");
+
+			break;
 
 			/*
 			 * There is intentionally no default: case here, so that the
@@ -1033,6 +1041,9 @@ transformWindowFuncCall(ParseState *pstate, WindowFunc *wfunc,
 			break;
 		case EXPR_KIND_FOR_PORTION:
 			err = _("window functions are not allowed in FOR PORTION OF expressions");
+			break;
+		case EXPR_KIND_PERIOD_BOUND:
+			err = _("window functions are not allowed in period clauses");
 			break;
 
 			/*
@@ -1574,7 +1585,8 @@ substitute_grouped_columns_mutator(Node *node,
 		Assert(var->varno > 0 &&
 			   (int) var->varno <= list_length(context->pstate->p_rtable));
 		rte = rt_fetch(var->varno, context->pstate->p_rtable);
-		if (rte->rtekind == RTE_RELATION)
+		if (rte->rtekind == RTE_RELATION &&
+			PeriodSelectionsKeepKeys(rte->periodSelections))
 		{
 			if (check_functional_grouping(rte->relid,
 										  var->varno,

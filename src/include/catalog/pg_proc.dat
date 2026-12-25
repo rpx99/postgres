@@ -10780,6 +10780,19 @@
   prorettype => 'timestamptz', proargtypes => '',
   prosrc => 'pg_system_time_horizon' },
 
+# checks of the times in period clauses; the rewriter inserts calls of these
+{ oid => '8443', descr => 'check a system time in a period clause',
+  proname => 'pg_system_time_bound', proisstrict => 'f', provolatile => 's',
+  prorettype => 'timestamptz', proargtypes => 'timestamptz oid bool',
+  prosrc => 'pg_system_time_bound' },
+{ oid => '8444', descr => 'check a time in a period clause',
+  proname => 'pg_period_bound', proisstrict => 'f', prorettype => 'anyelement',
+  proargtypes => 'anyelement text', prosrc => 'pg_period_bound' },
+{ oid => '8445', descr => 'make the range for a period clause',
+  proname => 'pg_period_range', proisstrict => 'f', prorettype => 'anyrange',
+  proargtypes => 'anyrange anyelement anyelement int4 text',
+  prosrc => 'pg_period_range' },
+
 # transaction ID and status functions
 { oid => '5059', descr => 'get current transaction ID',
   proname => 'pg_current_xact_id', provolatile => 's', proparallel => 'u',

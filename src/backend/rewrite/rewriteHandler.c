@@ -39,6 +39,7 @@
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewritePeriod.h"
 #include "rewrite/rewriteSearchCycle.h"
 #include "rewrite/rowsecurity.h"
 #include "tcop/tcopprot.h"
@@ -91,6 +92,8 @@ static bool rewriteValuesRTE(Query *parsetree, RangeTblEntry *rte, int rti,
 							 Relation target_relation,
 							 Bitmapset *unused_cols);
 static void rewriteValuesRTEToNulls(Query *parsetree, RangeTblEntry *rte);
+static void ApplyPeriodSelections(Query *parsetree, int rt_index,
+								  Relation relation);
 static void markQueryForLocking(Query *qry, Node *jtnode,
 								LockClauseStrength strength, LockWaitPolicy waitPolicy,
 								bool pushedDown);
@@ -1880,6 +1883,13 @@ ApplyRetrieveRule(Query *parsetree,
 							rc->strength, rc->waitPolicy, true);
 
 	/*
+	 * If there are period clauses, apply them to the tables in the view.
+	 */
+	rte = rt_fetch(rt_index, parsetree->rtable);
+	if (rte->periodSelections != NIL)
+		PushDownPeriodSelections(rule_action, rte->periodSelections, relation);
+
+	/*
 	 * Recursively expand any view references inside the view.
 	 */
 	rule_action = fireRIRrules(rule_action, activeRIRs);
@@ -1907,6 +1917,7 @@ ApplyRetrieveRule(Query *parsetree,
 	 * its permissions checked.
 	 */
 	rte->tablesample = NULL;
+	rte->periodSelections = NIL;
 	rte->inh = false;			/* must not be set for a subquery */
 
 	/*
@@ -1924,6 +1935,66 @@ ApplyRetrieveRule(Query *parsetree,
 	}
 
 	return parsetree;
+}
+
+/*
+ * ApplyPeriodSelections - replace a table with period clauses by a subquery
+ *
+ * This is similar to the expansion of a view.  See rewritePeriod.c for what
+ * the subquery looks like.
+ */
+static void
+ApplyPeriodSelections(Query *parsetree, int rt_index, Relation relation)
+{
+	RangeTblEntry *rte = rt_fetch(rt_index, parsetree->rtable);
+	RowMarkClause *rc = get_parse_rowmark(parsetree, rt_index);
+	Query	   *subquery;
+
+	if (rc != NULL)
+	{
+		foreach_node(PeriodSelection, ps, rte->periodSelections)
+		{
+			if (ps->system)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				/*------
+				  translator: %s is a SQL row locking clause such as FOR UPDATE */
+						 errmsg("%s cannot be used with old versions of table \"%s\"",
+								LCS_asString(rc->strength),
+								RelationGetRelationName(relation))));
+		}
+	}
+
+	subquery = MakePeriodSubquery(parsetree, rt_index, relation);
+	if (rc != NULL)
+		markQueryForLocking(subquery, (Node *) subquery->jointree,
+							rc->strength, rc->waitPolicy, true);
+
+	rte->rtekind = RTE_SUBQUERY;
+	rte->subquery = subquery;
+	rte->security_barrier = false;
+
+	/*
+	 * The subquery contains the table itself, so that nothing about it
+	 * remains here.
+	 */
+	rte->relid = InvalidOid;
+	rte->inh = false;
+	rte->relkind = 0;
+	rte->rellockmode = 0;
+	rte->perminfoindex = 0;
+	rte->tablesample = NULL;
+	rte->periodSelections = NIL;
+
+	/* The table could have got more columns, as in ApplyRetrieveRule() */
+	while (list_length(rte->eref->colnames) < list_length(subquery->targetList))
+	{
+		TargetEntry *tle = list_nth_node(TargetEntry, subquery->targetList,
+										 list_length(rte->eref->colnames));
+
+		rte->eref->colnames = lappend(rte->eref->colnames,
+									  makeString(pstrdup(tle->resname)));
+	}
 }
 
 /*
@@ -2114,7 +2185,7 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 * In that case this test would need to be postponed till after we've
 		 * opened the rel, so that we could check its state.
 		 */
-		if (rte->relkind == RELKIND_MATVIEW)
+		if (rte->relkind == RELKIND_MATVIEW && rte->periodSelections == NIL)
 			continue;
 
 		/*
@@ -2152,6 +2223,24 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		 * AcquireRewriteLocks should have locked the rel already.
 		 */
 		rel = relation_open(rte->relid, NoLock);
+
+		/*
+		 * Replace a table with period clauses by a subquery, and process that
+		 * in turn.  The target of a data-modifying command can't have such
+		 * clauses.
+		 */
+		if (rt_index != origResultRelation &&
+			rt_index != parsetree->mergeTargetRelation)
+		{
+			if (PeriodSelectionsNeedSubquery(rte))
+			{
+				ApplyPeriodSelections(parsetree, rt_index, rel);
+				rte->subquery = fireRIRrules(rte->subquery, activeRIRs);
+				parsetree->hasRowSecurity |= rte->subquery->hasRowSecurity;
+				table_close(rel, NoLock);
+				continue;
+			}
+		}
 
 		/*
 		 * Collect the RIR rules that we must apply
@@ -2255,8 +2344,14 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 
 		++rt_index;
 
-		/* Only normal relations can have RLS policies */
-		if (rte->rtekind != RTE_RELATION ||
+		/*
+		 * Only normal relations can have RLS policies.  This includes the
+		 * UNION ALL of a table and its history that rewritePeriod.c makes,
+		 * but then not the table in it.
+		 */
+		if ((rte->rtekind != RTE_RELATION &&
+			 rte->rtekind != RTE_SUBQUERY) ||
+			!OidIsValid(rte->relid) || rte->rowSecurityAbove ||
 			(rte->relkind != RELKIND_RELATION &&
 			 rte->relkind != RELKIND_PARTITIONED_TABLE))
 			continue;
@@ -2269,6 +2364,9 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 		get_row_security_policies(parsetree, rte, rt_index,
 								  &securityQuals, &withCheckOptions,
 								  &hasRowSecurity, &hasSubLinks);
+		if (rte->rtekind == RTE_SUBQUERY && securityQuals != NIL)
+			securityQuals = AdjustPoliciesForVersions(securityQuals, rt_index,
+													  rel);
 
 		if (securityQuals != NIL || withCheckOptions != NIL)
 		{
@@ -2346,6 +2444,18 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 			parsetree->hasRowSecurity = true;
 		if (hasSubLinks)
 			parsetree->hasSubLinks = true;
+
+		/*
+		 * The identity of the table was only needed to find the policies.
+		 * The subquery contains the table itself, along with its permissions.
+		 */
+		if (rte->rtekind == RTE_SUBQUERY)
+		{
+			rte->relid = InvalidOid;
+			rte->relkind = 0;
+			rte->rellockmode = 0;
+			rte->perminfoindex = 0;
+		}
 
 		table_close(rel, NoLock);
 	}
@@ -2807,6 +2917,9 @@ view_query_is_auto_updatable(Query *viewquery, bool check_cols)
 
 	if (base_rte->tablesample)
 		return gettext_noop("Views containing TABLESAMPLE are not automatically updatable.");
+
+	if (base_rte->periodSelections != NIL)
+		return gettext_noop("Views containing period clauses are not automatically updatable.");
 
 	/*
 	 * Check that the view has at least one updatable column. This is required

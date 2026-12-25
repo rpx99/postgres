@@ -365,6 +365,41 @@ GetHistoryTable(Oid relid)
 }
 
 /*
+ * HistoryHasGapAfter
+ *		Was system versioning of the table suspended at some time after t?
+ */
+bool
+HistoryHasGapAfter(Oid relid, TimestampTz t)
+{
+	Relation	pg_versioning_gap;
+	ScanKeyData key[2];
+	SysScanDesc scan;
+	bool		result;
+
+	/* A partition shares the history of the topmost table */
+	if (get_rel_relispartition(relid))
+		relid = llast_oid(get_partition_ancestors(relid));
+
+	pg_versioning_gap = table_open(VersioningGapRelationId, AccessShareLock);
+	ScanKeyInit(&key[0],
+				Anum_pg_versioning_gap_vgrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(relid));
+	ScanKeyInit(&key[1],
+				Anum_pg_versioning_gap_vgend,
+				BTGreaterStrategyNumber, F_TIMESTAMPTZ_GT,
+				TimestampTzGetDatum(t));
+	scan = systable_beginscan(pg_versioning_gap,
+							  VersioningGapRelidEndIndexId, true,
+							  NULL, 2, key);
+	result = HeapTupleIsValid(systable_getnext(scan));
+	systable_endscan(scan);
+	table_close(pg_versioning_gap, AccessShareLock);
+
+	return result;
+}
+
+/*
  * GetSystemVersionedTable
  *		Return the system-versioned table that a history table belongs to, or
  *		InvalidOid if there is none.

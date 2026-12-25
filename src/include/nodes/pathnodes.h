@@ -426,6 +426,13 @@ struct PlannerInfo
 	 */
 	List	   *cte_plan_ids;
 
+	/*
+	 * Params for the times in period clauses, and the expressions they stand
+	 * for, see make_period_bound()
+	 */
+	List	   *period_bound_params;
+	List	   *period_bound_exprs;
+
 	/* List of Lists of Params for MULTIEXPR subquery outputs */
 	List	   *multiexpr_params;
 

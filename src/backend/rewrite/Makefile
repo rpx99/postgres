@@ -16,6 +16,7 @@ OBJS = \
 	rewriteDefine.o \
 	rewriteHandler.o \
 	rewriteManip.o \
+	rewritePeriod.o \
 	rewriteRemove.o \
 	rewriteSearchCycle.o \
 	rewriteSupport.o \

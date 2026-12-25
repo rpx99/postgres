@@ -1735,6 +1735,12 @@ exprLocation(const Node *expr)
 		case T_RangeTableSample:
 			loc = ((const RangeTableSample *) expr)->location;
 			break;
+		case T_RangeForPeriod:
+			loc = exprLocation(((const RangeForPeriod *) expr)->relation);
+			break;
+		case T_PeriodSelection:
+			loc = ((const PeriodSelection *) expr)->location;
+			break;
 		case T_TypeName:
 			loc = ((const TypeName *) expr)->location;
 			break;
@@ -2680,6 +2686,16 @@ expression_tree_walker_impl(Node *node,
 					return true;
 			}
 			break;
+		case T_PeriodSelection:
+			{
+				PeriodSelection *ps = (PeriodSelection *) node;
+
+				if (WALK(ps->start))
+					return true;
+				if (WALK(ps->end))
+					return true;
+			}
+			break;
 		case T_TableFunc:
 			{
 				TableFunc  *tf = (TableFunc *) node;
@@ -2871,6 +2887,8 @@ range_table_entry_walker_impl(RangeTblEntry *rte,
 	{
 		case RTE_RELATION:
 			if (WALK(rte->tablesample))
+				return true;
+			if (WALK(rte->periodSelections))
 				return true;
 			break;
 		case RTE_SUBQUERY:
@@ -3778,6 +3796,17 @@ expression_tree_mutator_impl(Node *node,
 				return (Node *) newnode;
 			}
 			break;
+		case T_PeriodSelection:
+			{
+				PeriodSelection *ps = (PeriodSelection *) node;
+				PeriodSelection *newnode;
+
+				FLATCOPY(newnode, ps, PeriodSelection);
+				MUTATE(newnode->start, ps->start, Node *);
+				MUTATE(newnode->end, ps->end, Node *);
+				return (Node *) newnode;
+			}
+			break;
 		case T_TableFunc:
 			{
 				TableFunc  *tf = (TableFunc *) node;
@@ -3935,6 +3964,7 @@ range_table_mutator_impl(List *rtable,
 			case RTE_RELATION:
 				MUTATE(newrte->tablesample, rte->tablesample,
 					   TableSampleClause *);
+				MUTATE(newrte->periodSelections, rte->periodSelections, List *);
 				/* we don't bother to copy eref, aliases, etc; OK? */
 				break;
 			case RTE_SUBQUERY:
@@ -4569,6 +4599,26 @@ raw_expression_tree_walker_impl(Node *node,
 				if (WALK(rts->args))
 					return true;
 				if (WALK(rts->repeatable))
+					return true;
+			}
+			break;
+		case T_RangeForPeriod:
+			{
+				RangeForPeriod *rfp = (RangeForPeriod *) node;
+
+				if (WALK(rfp->relation))
+					return true;
+				if (WALK(rfp->periods))
+					return true;
+			}
+			break;
+		case T_PeriodSelection:
+			{
+				PeriodSelection *ps = (PeriodSelection *) node;
+
+				if (WALK(ps->start))
+					return true;
+				if (WALK(ps->end))
 					return true;
 			}
 			break;

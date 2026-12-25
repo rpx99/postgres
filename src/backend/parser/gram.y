@@ -191,6 +191,8 @@ static Node *makeAndExpr(Node *lexpr, Node *rexpr, int location);
 static Node *makeOrExpr(Node *lexpr, Node *rexpr, int location);
 static Node *makeNotExpr(Node *expr, int location);
 static Node *makeAArrayExpr(List *elements, int location, int location_end);
+static Node *makePeriodSelection(PeriodSelectKind kind, char *name,
+								 Node *start, Node *end, int location);
 static Node *makeSQLValueFunction(SQLValueFunctionOp op, int32 typmod,
 								  int location);
 static Node *makeXmlExpr(XmlExprOp op, char *name, List *named_args,
@@ -571,6 +573,9 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <range>	extended_relation_expr
 %type <range>	relation_expr_opt_alias
 %type <alias>	for_portion_of_opt_alias
+%type <list>	for_period_list
+%type <node>	for_period
+%type <alias>	for_period_alias_clause
 %type <node>	for_portion_of_clause
 %type <node>	tablesample_clause opt_repeatable_clause
 %type <target>	target_el set_target insert_column_item
@@ -734,7 +739,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
 	COMMITTED COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
-	CONNECTION CONSTRAINT CONSTRAINTS CONTENT_P CONTINUE_P CONVERSION_P COPY
+	CONNECTION CONSTRAINT CONSTRAINTS CONTAINED CONTENT_P CONTINUE_P CONVERSION_P COPY
 	COST CREATE CROSS CSV CUBE CURRENT_P
 	CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_SCHEMA
 	CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER CURSOR CYCLE
@@ -828,10 +833,11 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
  * NOT_LA exists so that productions such as NOT LIKE can be given the same
  * precedence as LIKE; otherwise they'd effectively have the same precedence
  * as NOT, at least with respect to their left-hand subexpression.
- * FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make the grammar
+ * FOR_LA, FORMAT_LA, NULLS_LA, WITH_LA, and WITHOUT_LA are needed to make the
+ * grammar
  * LALR(1).
  */
-%token		FORMAT_LA NOT_LA NULLS_LA WITH_LA WITHOUT_LA
+%token		FOR_LA FORMAT_LA NOT_LA NULLS_LA WITH_LA WITHOUT_LA
 
 /*
  * The grammar likewise thinks these tokens are keywords, but they are never
@@ -2753,7 +2759,7 @@ alter_table_cmd:
 			 * opt_column is accepted only because the grammar can't decide
 			 * early enough that it isn't DROP [COLUMN] <colname>.
 			 */
-			| DROP opt_column PERIOD FOR ColId opt_drop_behavior
+			| DROP opt_column PERIOD for_any ColId opt_drop_behavior
 				{
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
@@ -4023,7 +4029,7 @@ TypedTableElement:
 			| TableConstraint					{ $$ = $1; }
 		;
 
-periodDef:	PERIOD FOR ColId '(' ColId ',' ColId ')'
+periodDef:	PERIOD for_any ColId '(' ColId ',' ColId ')'
 				{
 					PeriodDef *n = makeNode(PeriodDef);
 
@@ -5759,7 +5765,7 @@ AlterExtensionContentsStmt:
 					n->object = (Node *) $6;
 					$$ = (Node *) n;
 				}
-			| ALTER EXTENSION name add_drop TRANSFORM FOR Typename LANGUAGE name
+			| ALTER EXTENSION name add_drop TRANSFORM for_any Typename LANGUAGE name
 				{
 					AlterExtensionContentsStmt *n = makeNode(AlterExtensionContentsStmt);
 
@@ -6153,7 +6159,7 @@ import_qualification:
  *
  *****************************************************************************/
 
-CreateUserMappingStmt: CREATE USER MAPPING FOR auth_ident SERVER name create_generic_options
+CreateUserMappingStmt: CREATE USER MAPPING for_any auth_ident SERVER name create_generic_options
 				{
 					CreateUserMappingStmt *n = makeNode(CreateUserMappingStmt);
 
@@ -6163,7 +6169,7 @@ CreateUserMappingStmt: CREATE USER MAPPING FOR auth_ident SERVER name create_gen
 					n->if_not_exists = false;
 					$$ = (Node *) n;
 				}
-				| CREATE USER MAPPING IF_P NOT EXISTS FOR auth_ident SERVER name create_generic_options
+				| CREATE USER MAPPING IF_P NOT EXISTS for_any auth_ident SERVER name create_generic_options
 				{
 					CreateUserMappingStmt *n = makeNode(CreateUserMappingStmt);
 
@@ -6189,7 +6195,7 @@ auth_ident: RoleSpec			{ $$ = $1; }
  * only pro forma; but the SQL standard doesn't show one.
  ****************************************************************************/
 
-DropUserMappingStmt: DROP USER MAPPING FOR auth_ident SERVER name
+DropUserMappingStmt: DROP USER MAPPING for_any auth_ident SERVER name
 				{
 					DropUserMappingStmt *n = makeNode(DropUserMappingStmt);
 
@@ -6198,7 +6204,7 @@ DropUserMappingStmt: DROP USER MAPPING FOR auth_ident SERVER name
 					n->missing_ok = false;
 					$$ = (Node *) n;
 				}
-				|  DROP USER MAPPING IF_P EXISTS FOR auth_ident SERVER name
+				|  DROP USER MAPPING IF_P EXISTS for_any auth_ident SERVER name
 				{
 					DropUserMappingStmt *n = makeNode(DropUserMappingStmt);
 
@@ -6216,7 +6222,7 @@ DropUserMappingStmt: DROP USER MAPPING FOR auth_ident SERVER name
  *
  ****************************************************************************/
 
-AlterUserMappingStmt: ALTER USER MAPPING FOR auth_ident SERVER name alter_generic_options
+AlterUserMappingStmt: ALTER USER MAPPING for_any auth_ident SERVER name alter_generic_options
 				{
 					AlterUserMappingStmt *n = makeNode(AlterUserMappingStmt);
 
@@ -6312,7 +6318,7 @@ RowSecurityDefaultPermissive:
 		;
 
 RowSecurityDefaultForCmd:
-			FOR row_security_cmd	{ $$ = $2; }
+			for_any row_security_cmd	{ $$ = $2; }
 			| /* EMPTY */			{ $$ = "all"; }
 		;
 
@@ -7633,7 +7639,7 @@ CommentStmt:
 					n->comment = $6;
 					$$ = (Node *) n;
 				}
-			| COMMENT ON TRANSFORM FOR Typename LANGUAGE name IS comment_text
+			| COMMENT ON TRANSFORM for_any Typename LANGUAGE name IS comment_text
 				{
 					CommentStmt *n = makeNode(CommentStmt);
 
@@ -7808,7 +7814,7 @@ SecLabelStmt:
 				}
 		;
 
-opt_provider:	FOR NonReservedWord_or_Sconst	{ $$ = $2; }
+opt_provider:	for_any NonReservedWord_or_Sconst	{ $$ = $2; }
 				| /* EMPTY */					{ $$ = NULL; }
 		;
 
@@ -8066,7 +8072,7 @@ RevokeStmt:
 					n->behavior = $8;
 					$$ = (Node *) n;
 				}
-			| REVOKE GRANT OPTION FOR privileges ON privilege_target
+			| REVOKE GRANT OPTION for_any privileges ON privilege_target
 			FROM grantee_list opt_granted_by opt_drop_behavior
 				{
 					GrantStmt *n = makeNode(GrantStmt);
@@ -8441,7 +8447,7 @@ RevokeRoleStmt:
 					n->behavior = $6;
 					$$ = (Node *) n;
 				}
-			| REVOKE ColId OPTION FOR privilege_list FROM role_list opt_granted_by opt_drop_behavior
+			| REVOKE ColId OPTION for_any privilege_list FROM role_list opt_granted_by opt_drop_behavior
 				{
 					GrantRoleStmt *n = makeNode(GrantRoleStmt);
 					DefElem *opt;
@@ -8551,7 +8557,7 @@ DefACLAction:
 					n->behavior = $7;
 					$$ = (Node *) n;
 				}
-			| REVOKE GRANT OPTION FOR privileges ON defacl_privilege_target
+			| REVOKE GRANT OPTION for_any privileges ON defacl_privilege_target
 			FROM grantee_list opt_drop_behavior
 				{
 					GrantStmt *n = makeNode(GrantStmt);
@@ -9641,7 +9647,7 @@ opt_if_exists: IF_P EXISTS						{ $$ = true; }
  *
  *****************************************************************************/
 
-CreateTransformStmt: CREATE opt_or_replace TRANSFORM FOR Typename LANGUAGE name '(' transform_element_list ')'
+CreateTransformStmt: CREATE opt_or_replace TRANSFORM for_any Typename LANGUAGE name '(' transform_element_list ')'
 				{
 					CreateTransformStmt *n = makeNode(CreateTransformStmt);
 
@@ -9673,7 +9679,7 @@ transform_element_list: FROM SQL_P WITH FUNCTION function_with_argtypes ',' TO S
 		;
 
 
-DropTransformStmt: DROP TRANSFORM opt_if_exists FOR Typename LANGUAGE name opt_drop_behavior
+DropTransformStmt: DROP TRANSFORM opt_if_exists for_any Typename LANGUAGE name opt_drop_behavior
 				{
 					DropStmt *n = makeNode(DropStmt);
 
@@ -12226,7 +12232,7 @@ AlterTSDictionaryStmt:
 		;
 
 AlterTSConfigurationStmt:
-			ALTER TEXT_P SEARCH CONFIGURATION any_name ADD_P MAPPING FOR name_list any_with any_name_list
+			ALTER TEXT_P SEARCH CONFIGURATION any_name ADD_P MAPPING for_any name_list any_with any_name_list
 				{
 					AlterTSConfigurationStmt *n = makeNode(AlterTSConfigurationStmt);
 
@@ -12238,7 +12244,7 @@ AlterTSConfigurationStmt:
 					n->replace = false;
 					$$ = (Node *) n;
 				}
-			| ALTER TEXT_P SEARCH CONFIGURATION any_name ALTER MAPPING FOR name_list any_with any_name_list
+			| ALTER TEXT_P SEARCH CONFIGURATION any_name ALTER MAPPING for_any name_list any_with any_name_list
 				{
 					AlterTSConfigurationStmt *n = makeNode(AlterTSConfigurationStmt);
 
@@ -12262,7 +12268,7 @@ AlterTSConfigurationStmt:
 					n->replace = true;
 					$$ = (Node *) n;
 				}
-			| ALTER TEXT_P SEARCH CONFIGURATION any_name ALTER MAPPING FOR name_list REPLACE any_name any_with any_name
+			| ALTER TEXT_P SEARCH CONFIGURATION any_name ALTER MAPPING for_any name_list REPLACE any_name any_with any_name
 				{
 					AlterTSConfigurationStmt *n = makeNode(AlterTSConfigurationStmt);
 
@@ -12274,7 +12280,7 @@ AlterTSConfigurationStmt:
 					n->replace = true;
 					$$ = (Node *) n;
 				}
-			| ALTER TEXT_P SEARCH CONFIGURATION any_name DROP MAPPING FOR name_list
+			| ALTER TEXT_P SEARCH CONFIGURATION any_name DROP MAPPING for_any name_list
 				{
 					AlterTSConfigurationStmt *n = makeNode(AlterTSConfigurationStmt);
 
@@ -12284,7 +12290,7 @@ AlterTSConfigurationStmt:
 					n->missing_ok = false;
 					$$ = (Node *) n;
 				}
-			| ALTER TEXT_P SEARCH CONFIGURATION any_name DROP MAPPING IF_P EXISTS FOR name_list
+			| ALTER TEXT_P SEARCH CONFIGURATION any_name DROP MAPPING IF_P EXISTS for_any name_list
 				{
 					AlterTSConfigurationStmt *n = makeNode(AlterTSConfigurationStmt);
 
@@ -14103,7 +14109,7 @@ having_clause:
 
 for_locking_clause:
 			for_locking_items						{ $$ = $1; }
-			| FOR READ ONLY							{ $$ = NIL; }
+			| FOR_LA READ ONLY						{ $$ = NIL; }
 		;
 
 opt_for_locking_clause:
@@ -14129,10 +14135,10 @@ for_locking_item:
 		;
 
 for_locking_strength:
-			FOR UPDATE							{ $$ = LCS_FORUPDATE; }
-			| FOR NO KEY UPDATE					{ $$ = LCS_FORNOKEYUPDATE; }
-			| FOR SHARE							{ $$ = LCS_FORSHARE; }
-			| FOR KEY SHARE						{ $$ = LCS_FORKEYSHARE; }
+			FOR_LA UPDATE						{ $$ = LCS_FORUPDATE; }
+			| FOR_LA NO KEY UPDATE				{ $$ = LCS_FORNOKEYUPDATE; }
+			| FOR_LA SHARE						{ $$ = LCS_FORSHARE; }
+			| FOR_LA KEY SHARE					{ $$ = LCS_FORKEYSHARE; }
 		;
 
 opt_for_locking_strength:
@@ -14202,6 +14208,27 @@ table_ref:	relation_expr opt_alias_clause
 					$1->alias = $2;
 					/* relation_expr goes inside the RangeTableSample node */
 					n->relation = (Node *) $1;
+					$$ = (Node *) n;
+				}
+			| relation_expr for_period_list for_period_alias_clause
+				{
+					RangeForPeriod *n = makeNode(RangeForPeriod);
+
+					$1->alias = $3;
+					/* relation_expr goes inside the RangeForPeriod node */
+					n->relation = (Node *) $1;
+					n->periods = $2;
+					$$ = (Node *) n;
+				}
+			| relation_expr for_period_list for_period_alias_clause tablesample_clause
+				{
+					RangeForPeriod *n = makeNode(RangeForPeriod);
+					RangeTableSample *ts = (RangeTableSample *) $4;
+
+					$1->alias = $3;
+					ts->relation = (Node *) $1;
+					n->relation = (Node *) ts;
+					n->periods = $2;
 					$$ = (Node *) n;
 				}
 			| func_table func_alias_clause
@@ -14634,6 +14661,92 @@ for_portion_of_clause:
 					n->target_location = @5;
 					$$ = (Node *) n;
 				}
+		;
+
+/*
+ * Period clauses of a table in FROM, such as FOR SYSTEM_TIME AS OF
+ *
+ * SYSTEM_TIME isn't a keyword, but the name of a period like others.
+ */
+for_period_list:
+			for_period								{ $$ = list_make1($1); }
+			| for_period_list for_period			{ $$ = lappend($1, $2); }
+		;
+
+for_period:
+			FOR ColId AS OF a_expr
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_AS_OF, $2,
+											 $5, NULL, @1);
+				}
+			| FOR ColId FROM a_expr TO a_expr
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_FROM_TO, $2,
+											 $4, $6, @1);
+				}
+			| FOR ColId BETWEEN opt_asymmetric b_expr AND a_expr
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_BETWEEN, $2,
+											 $5, $7, @1);
+				}
+			| FOR ColId BETWEEN SYMMETRIC b_expr AND a_expr
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_BETWEEN_SYMMETRIC, $2,
+											 $5, $7, @1);
+				}
+			| FOR ColId CONTAINED IN_P '(' a_expr ',' a_expr ')'
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_CONTAINED_IN, $2,
+											 $6, $8, @1);
+				}
+			| FOR ColId ALL
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_ALL, $2,
+											 NULL, NULL, @1);
+				}
+			| FOR PORTION OF ColId FROM a_expr TO a_expr
+				{
+					$$ = makePeriodSelection(PERIOD_SELECT_PORTION, $4,
+											 $6, $8, @1);
+				}
+		;
+
+/*
+ * The clauses above end with an expression, so that a keyword isn't accepted
+ * as an alias without AS.
+ */
+for_period_alias_clause:
+			AS ColId '(' name_list ')'
+				{
+					$$ = makeNode(Alias);
+					$$->aliasname = $2;
+					$$->colnames = $4;
+				}
+			| AS ColId
+				{
+					$$ = makeNode(Alias);
+					$$->aliasname = $2;
+				}
+			| IDENT '(' name_list ')'
+				{
+					$$ = makeNode(Alias);
+					$$->aliasname = $1;
+					$$->colnames = $3;
+				}
+			| IDENT
+				{
+					$$ = makeNode(Alias);
+					$$->aliasname = $1;
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
+		;
+
+/*
+ * The lexer returns FOR_LA instead of FOR where a locking clause could start.
+ * Elsewhere, such as in CREATE POLICY ... FOR UPDATE, both have to be accepted.
+ */
+for_any:	FOR
+			| FOR_LA
 		;
 
 /*
@@ -17473,7 +17586,7 @@ unicode_normal_form:
 
 /* OVERLAY() arguments */
 overlay_list:
-			a_expr PLACING a_expr FROM a_expr FOR a_expr
+			a_expr PLACING a_expr FROM a_expr for_any a_expr
 				{
 					/* overlay(A PLACING B FROM C FOR D) is converted to overlay(A, B, C, D) */
 					$$ = list_make4($1, $3, $5, $7);
@@ -17508,11 +17621,11 @@ position_list:
  * ruleutils.c will reverse-list the call in the newer style.
  */
 substr_list:
-			a_expr FROM a_expr FOR a_expr
+			a_expr FROM a_expr for_any a_expr
 				{
 					$$ = list_make3($1, $3, $5);
 				}
-			| a_expr FOR a_expr FROM a_expr
+			| a_expr for_any a_expr FROM a_expr
 				{
 					/* not legal per SQL, but might as well allow it */
 					$$ = list_make3($1, $5, $3);
@@ -17528,7 +17641,7 @@ substr_list:
 					 */
 					$$ = list_make2($1, $3);
 				}
-			| a_expr FOR a_expr
+			| a_expr for_any a_expr
 				{
 					/* not legal per SQL */
 
@@ -18409,6 +18522,7 @@ unreserved_keyword:
 			| CONFLICT
 			| CONNECTION
 			| CONSTRAINTS
+			| CONTAINED
 			| CONTENT_P
 			| CONTINUE_P
 			| CONVERSION_P
@@ -18987,6 +19101,7 @@ bare_label_keyword:
 			| CONNECTION
 			| CONSTRAINT
 			| CONSTRAINTS
+			| CONTAINED
 			| CONTENT_P
 			| CONTINUE_P
 			| CONVERSION_P
@@ -19929,6 +20044,20 @@ static Node *
 makeNotExpr(Node *expr, int location)
 {
 	return (Node *) makeBoolExpr(NOT_EXPR, list_make1(expr), location);
+}
+
+static Node *
+makePeriodSelection(PeriodSelectKind kind, char *name,
+					Node *start, Node *end, int location)
+{
+	PeriodSelection *n = makeNode(PeriodSelection);
+
+	n->kind = kind;
+	n->name = name;
+	n->start = start;
+	n->end = end;
+	n->location = location;
+	return (Node *) n;
 }
 
 static Node *

@@ -137,6 +137,9 @@ base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, core_yyscan_t yyscanner)
 	 */
 	switch (cur_token)
 	{
+		case FOR:
+			cur_token_length = 3;
+			break;
 		case FORMAT:
 			cur_token_length = 6;
 			break;
@@ -194,6 +197,25 @@ base_yylex(YYSTYPE *lvalp, YYLTYPE *llocp, core_yyscan_t yyscanner)
 	/* Replace cur_token if needed, based on lookahead */
 	switch (cur_token)
 	{
+		case FOR:
+
+			/*
+			 * Replace FOR by FOR_LA if it's followed by a word that can
+			 * follow it in a locking clause.  A period of such a name has to
+			 * be quoted.
+			 */
+			switch (next_token)
+			{
+				case UPDATE:
+				case NO:
+				case SHARE:
+				case KEY:
+				case READ:
+					cur_token = FOR_LA;
+					break;
+			}
+			break;
+
 		case FORMAT:
 			/* Replace FORMAT by FORMAT_LA if it's followed by JSON */
 			switch (next_token)

@@ -49,7 +49,7 @@ SELECT [ ALL | DISTINCT [ ON ( <replaceable class="parameter">expression</replac
 
 <phrase>where <replaceable class="parameter">from_item</replaceable> can be one of:</phrase>
 
-    [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ] [ [ AS ] <replaceable class="parameter">alias</replaceable> [ ( <replaceable class="parameter">column_alias</replaceable> [, ...] ) ] ]
+    [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ] [ <replaceable class="parameter">period_clause</replaceable> [...] ] [ [ AS ] <replaceable class="parameter">alias</replaceable> [ ( <replaceable class="parameter">column_alias</replaceable> [, ...] ) ] ]
                 [ TABLESAMPLE <replaceable class="parameter">sampling_method</replaceable> ( <replaceable class="parameter">argument</replaceable> [, ...] ) [ REPEATABLE ( <replaceable class="parameter">seed</replaceable> ) ] ]
     [ LATERAL ] ( <replaceable class="parameter">select</replaceable> ) [ [ AS ] <replaceable class="parameter">alias</replaceable> [ ( <replaceable class="parameter">column_alias</replaceable> [, ...] ) ] ]
     <replaceable class="parameter">with_query_name</replaceable> [ [ AS ] <replaceable class="parameter">alias</replaceable> [ ( <replaceable class="parameter">column_alias</replaceable> [, ...] ) ] ]
@@ -62,6 +62,15 @@ SELECT [ ALL | DISTINCT [ ON ( <replaceable class="parameter">expression</replac
     <replaceable class="parameter">from_item</replaceable> <replaceable class="parameter">join_type</replaceable> <replaceable class="parameter">from_item</replaceable> { ON <replaceable class="parameter">join_condition</replaceable> | USING ( <replaceable class="parameter">join_column</replaceable> [, ...] ) [ AS <replaceable class="parameter">join_using_alias</replaceable> ] }
     <replaceable class="parameter">from_item</replaceable> NATURAL <replaceable class="parameter">join_type</replaceable> <replaceable class="parameter">from_item</replaceable>
     <replaceable class="parameter">from_item</replaceable> CROSS JOIN <replaceable class="parameter">from_item</replaceable>
+
+<phrase>and <replaceable class="parameter">period_clause</replaceable> can be one of:</phrase>
+
+    FOR { SYSTEM_TIME | <replaceable class="parameter">range_or_period_name</replaceable> } AS OF <replaceable class="parameter">time</replaceable>
+    FOR { SYSTEM_TIME | <replaceable class="parameter">range_or_period_name</replaceable> } FROM <replaceable class="parameter">start_time</replaceable> TO <replaceable class="parameter">end_time</replaceable>
+    FOR { SYSTEM_TIME | <replaceable class="parameter">range_or_period_name</replaceable> } BETWEEN [ ASYMMETRIC | SYMMETRIC ] <replaceable class="parameter">start_time</replaceable> AND <replaceable class="parameter">end_time</replaceable>
+    FOR { SYSTEM_TIME | <replaceable class="parameter">range_or_period_name</replaceable> } CONTAINED IN ( <replaceable class="parameter">start_time</replaceable>, <replaceable class="parameter">end_time</replaceable> )
+    FOR { SYSTEM_TIME | <replaceable class="parameter">range_or_period_name</replaceable> } ALL
+    FOR PORTION OF <replaceable class="parameter">range_or_period_name</replaceable> FROM <replaceable class="parameter">start_time</replaceable> TO <replaceable class="parameter">end_time</replaceable>
 
 <phrase>and <replaceable class="parameter">grouping_element</replaceable> can be one of:</phrase>
 
@@ -427,6 +436,127 @@ TABLE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
         item as <literal>f</literal> not <literal>foo</literal>.  If an alias is
         written, a column alias list can also be written to provide
         substitute names for one or more columns of the table.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="sql-select-period-clause">
+      <term><replaceable class="parameter">period_clause</replaceable></term>
+      <listitem>
+       <para>
+        Selects rows by the time that they belong to.
+        <literal>SYSTEM_TIME</literal> stands for the system time of a table
+        with <link linkend="ddl-system-versioning">system versioning</link>.
+        With such a clause, the query also reads the old versions of the rows,
+        from the history table.  Without it, the query sees the current rows.
+        <replaceable class="parameter">range_or_period_name</replaceable> is
+        the name of a <link linkend="ddl-periods">period</link>, or of a column
+        of a range or multirange type.  Without a clause for it, the query sees
+        the rows for all times.  See <xref linkend="ddl-time-travel"/> for
+        examples.
+       </para>
+
+       <para>
+        A row whose period starts at <replaceable>s</replaceable> and ends
+        before <replaceable>e</replaceable> is selected as follows:
+
+        <itemizedlist>
+         <listitem>
+          <para>
+           <literal>AS OF t</literal>: if
+           <literal>s &lt;= t AND e &gt; t</literal>.
+          </para>
+         </listitem>
+         <listitem>
+          <para>
+           <literal>FROM a TO b</literal>: if
+           <literal>s &lt; b AND e &gt; a</literal>, and only if
+           <literal>a &lt; b</literal>.
+          </para>
+         </listitem>
+         <listitem>
+          <para>
+           <literal>BETWEEN a AND b</literal>: if
+           <literal>s &lt;= b AND e &gt; a</literal>, and only if
+           <literal>a &lt;= b</literal>.  So, unlike in
+           <literal>FROM</literal>, the time <literal>b</literal> itself
+           counts, too.  With <literal>SYMMETRIC</literal>, the two times can be
+           given in any order.  <literal>ASYMMETRIC</literal> is the default.
+          </para>
+         </listitem>
+         <listitem>
+          <para>
+           <literal>CONTAINED IN (a, b)</literal>: if
+           <literal>s &gt;= a AND e &lt;= b</literal>.
+          </para>
+         </listitem>
+         <listitem>
+          <para>
+           <literal>ALL</literal>: always.
+          </para>
+         </listitem>
+         <listitem>
+          <para>
+           <literal>FOR PORTION OF ... FROM a TO b</literal>: like <literal>FROM
+           a TO b</literal>.  In addition, the period of the row, including its
+           start and end columns, is cut to the part between
+           <literal>a</literal> and <literal>b</literal>.  The rest of the query
+           sees only these values.  If <literal>a</literal> or
+           <literal>b</literal> is null, there is no limit on that side.  This
+           form can't be used for <literal>SYSTEM_TIME</literal>.
+          </para>
+         </listitem>
+        </itemizedlist>
+        Rows with a null or empty range are selected only with
+        <literal>ALL</literal>.
+       </para>
+
+       <para>
+        The times are expressions that can't refer to columns of the
+        <literal>FROM</literal> list, and can't contain subqueries, aggregate or
+        window functions, or volatile functions such as
+        <function>clock_timestamp()</function>.  They are computed once per
+        execution of the query.  They must not be null, except with
+        <literal>FOR PORTION OF</literal>.  The system time given with
+        <literal>AS OF</literal> must not be in the future.
+       </para>
+
+       <para>
+        There can be one clause for the system time, and one for each period or
+        range column, in any order.  They are independent of each other.  An
+        alias follows after them.  The alias <literal>contained</literal> needs
+        the word <literal>AS</literal> there.  If the name of a period is
+        <literal>update</literal>, <literal>no</literal>,
+        <literal>share</literal>, <literal>key</literal>,
+        <literal>read</literal> or <literal>portion</literal>, it must be
+        quoted.
+       </para>
+
+       <para>
+        If <replaceable class="parameter">table_name</replaceable> is a view, a
+        clause for the system time applies to all system-versioned tables in
+        it, including those in other views that it uses.  A clause for a period
+        applies to all tables in it that have a period of that name.  Clauses
+        that are part of the view have precedence.  It is an error if no table
+        is affected.  In the case of a period, though, the clause then applies
+        to a range or multirange column of that name in the output of the view.
+       </para>
+
+       <para>
+        To read a table with a clause for the system time, you need the
+        <literal>SELECT</literal> privilege on both the table and its history
+        table.  Column privileges must include the start and end columns of
+        the period.  <link linkend="ddl-rowsecurity">Row security policies</link>
+        of the table apply to the old versions of the rows, too.
+       </para>
+
+       <para>
+        With a clause for the system time, <literal>TABLESAMPLE</literal> can't
+        be used, neither can <literal>ONLY</literal> with a partitioned table,
+        and the rows can't be locked with <literal>FOR UPDATE</literal> and
+        the like.  The system columns, such as <structfield>ctid</structfield>,
+        are those of the row in the table that it is stored in.
+        <structfield>tableoid</structfield> tells which one that is.
        </para>
       </listitem>
      </varlistentry>
@@ -2080,6 +2210,17 @@ SELECT 2+2;
    <para>
     (These points apply equally to all SQL commands supporting the
     <literal>ONLY</literal> option.)
+   </para>
+  </refsect2>
+
+  <refsect2>
+   <title>Period Clauses</title>
+
+   <para>
+    The SQL standard has the clauses for <literal>SYSTEM_TIME</literal> except
+    <literal>CONTAINED IN</literal> and <literal>ALL</literal>.  These, as well
+    as the clauses for other periods and range columns, and period clauses for
+    views, are <productname>PostgreSQL</productname> extensions.
    </para>
   </refsect2>
 
