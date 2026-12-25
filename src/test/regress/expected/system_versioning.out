@@ -93,7 +93,8 @@ SELECT relname, relversioning, reloptions FROM pg_class
 (6 rows)
 
 SELECT svrelid::regclass, svhistrelid::regclass, svconflict, svsince <= clock_timestamp() AS since_ok
-  FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+  FROM pg_system_versioning WHERE svrelid::regclass::text ~ '^sv_'
+  ORDER BY svrelid::regclass::text COLLATE "C";
  svrelid  |   svhistrelid    | svconflict | since_ok 
 ----------+------------------+------------+----------
  sv_full  | sv_full_old      | a          | t
@@ -754,14 +755,6 @@ SELECT count(*) FROM sv_short_history;
 -- ALTER TABLE
 --
 -- structural changes aren't supported yet
-ALTER TABLE sv_short ADD COLUMN y int;
-ERROR:  ALTER action ADD COLUMN cannot be performed on system-versioned table "sv_short"
-ALTER TABLE sv_short DROP COLUMN x;
-ERROR:  ALTER action DROP COLUMN cannot be performed on system-versioned table "sv_short"
-ALTER TABLE sv_short RENAME COLUMN x TO y;
-ERROR:  cannot rename columns of system-versioned table "sv_short"
-ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
-ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on system-versioned table "sv_short"
 ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
 ERROR:  ALTER action DROP PERIOD cannot be performed on system-versioned table "sv_short"
 ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
@@ -774,7 +767,8 @@ ALTER TABLE sv_short ALTER COLUMN sys_start SET DEFAULT now();
 ERROR:  column "sys_start" of relation "sv_short" is a generated column
 HINT:  Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead.
 ALTER TABLE sv_short ALTER COLUMN sys_end DROP EXPRESSION;
-ERROR:  ALTER action ALTER COLUMN ... DROP EXPRESSION cannot be performed on system-versioned table "sv_short"
+ERROR:  cannot alter column "sys_end" because it belongs to period "system_time" of table "sv_short"
+HINT:  Use ALTER TABLE ... DROP PERIOD FOR to drop the period first.
 ALTER TABLE sv_short ATTACH PARTITION sv_full DEFAULT;
 ERROR:  ALTER action ATTACH PARTITION cannot be performed on relation "sv_short"
 DETAIL:  This operation is not supported for tables.
@@ -1179,7 +1173,8 @@ DROP TABLE sv_like, sv_like2;
 -- Dependent objects go away with the table
 --
 DROP TABLE sv_short, sv_full, sv_opts;
-SELECT count(*) FROM pg_system_versioning;
+SELECT count(*) FROM pg_system_versioning
+  WHERE svrelid::regclass::text ~ '^sv_' OR svrelid NOT IN (SELECT oid FROM pg_class);
  count 
 -------
      0

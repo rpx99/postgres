@@ -540,7 +540,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 				SystemVersioning
 %type <list>	opt_system_versioning_options system_versioning_options
 %type <defelt>	system_versioning_option
-%type <boolean> opt_history_behavior
+%type <node>	opt_history_behavior
 %type <defelt>	def_elem reloption_elem old_aggr_elem operator_def_elem
 %type <node>	def_arg columnElem where_clause where_or_current_clause
 				a_expr b_expr c_expr AexprConst indirection_el opt_slice_bound
@@ -2702,24 +2702,29 @@ alter_table_cmd:
 					$$ = (Node *) n;
 				}
 			/* ALTER TABLE <name> DROP [COLUMN] IF EXISTS <colname> [RESTRICT|CASCADE] */
-			| DROP opt_column IF_P EXISTS ColId opt_drop_behavior
+			| DROP opt_column IF_P EXISTS ColId opt_drop_behavior opt_history_behavior
 				{
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
 					n->subtype = AT_DropColumn;
 					n->name = $5;
 					n->behavior = $6;
+					n->def = $7;
 					n->missing_ok = true;
 					$$ = (Node *) n;
 				}
-			/* ALTER TABLE <name> DROP [COLUMN] <colname> [RESTRICT|CASCADE] */
-			| DROP opt_column ColId opt_drop_behavior
+			/*
+			 * ALTER TABLE <name> DROP [COLUMN] <colname> [RESTRICT|CASCADE]
+			 *		[KEEP HISTORY|DROP HISTORY]
+			 */
+			| DROP opt_column ColId opt_drop_behavior opt_history_behavior
 				{
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
 					n->subtype = AT_DropColumn;
 					n->name = $3;
 					n->behavior = $4;
+					n->def = $5;
 					n->missing_ok = false;
 					$$ = (Node *) n;
 				}
@@ -2776,7 +2781,7 @@ alter_table_cmd:
 					AlterTableCmd *n = makeNode(AlterTableCmd);
 
 					n->subtype = AT_DropSystemVersioning;
-					n->def = (Node *) makeBoolean($5);
+					n->def = $5 ? $5 : (Node *) makeBoolean(false);
 					$$ = (Node *) n;
 				}
 			/*
@@ -3172,11 +3177,11 @@ alter_table_cmd:
 				}
 		;
 
-/* true if the history is to be dropped */
+/* true if the history is to be dropped, NULL if nothing is said about it */
 opt_history_behavior:
-			KEEP HISTORY							{ $$ = false; }
-			| DROP HISTORY							{ $$ = true; }
-			| /*EMPTY*/								{ $$ = false; }
+			KEEP HISTORY							{ $$ = (Node *) makeBoolean(false); }
+			| DROP HISTORY							{ $$ = (Node *) makeBoolean(true); }
+			| /*EMPTY*/								{ $$ = NULL; }
 		;
 
 alter_column_default:

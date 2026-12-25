@@ -2947,6 +2947,8 @@ match_previous_words(int pattern_id,
 	/* If we have ALTER TABLE <sth> DROP COLUMN, provide list of columns */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "COLUMN"))
 		COMPLETE_WITH_ATTR(prev3_wd);
+	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "COLUMN", MatchAny))
+		COMPLETE_WITH("CASCADE", "RESTRICT", "DROP HISTORY", "KEEP HISTORY");
 	/* ALTER TABLE <sth> ALTER|DROP|RENAME CONSTRAINT <constraint> */
 	else if (Matches("ALTER", "TABLE", MatchAny, "ALTER|DROP|RENAME", "CONSTRAINT"))
 	{

@@ -2259,14 +2259,77 @@ SELECT product_no, price FROM prices_history
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-alter">
+    <title>Changing the Definition of the Table</title>
+
+    <para>
+     When you change the definition of a system-versioned table, the history
+     table is changed as well, if necessary:
+
+     <itemizedlist>
+      <listitem>
+       <para>
+        A new column is <literal>NULL</literal> in all rows of the history
+        table, even if it has a default.  The default says nothing about the
+        time when the column didn't exist.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        When you drop a column, you have to say whether its old values are to be
+        kept or deleted:
+<programlisting>
+ALTER TABLE prices DROP COLUMN note <emphasis>KEEP HISTORY</emphasis>;
+ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
+</programlisting>
+        If you keep them, the history table still has the column.  Its name can't
+        be used for a new column of the table then, unless you rename the
+        column of the history table.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        Renaming a column renames it in both tables.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        A new data type applies to both tables.  The expression after
+        <literal>USING</literal> is used for the old values, too.  If it fails
+        for one of them, the whole command fails.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        Constraints, including not-null constraints, apply only to the current
+        rows.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        <command>DROP TABLE</command> drops the history table, too.
+       </para>
+      </listitem>
+     </itemizedlist>
+
+     The history table itself can't be changed, apart from its indexes, storage
+     parameters, and the like.
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-limitations">
     <title>Limitations</title>
 
     <itemizedlist>
      <listitem>
       <para>
-       The definition of a system-versioned table can't be changed much: it is
-       not possible to add, drop or rename columns, or to change their types.
+       The generation expression of a column of a system-versioned table can't
+       be changed.
       </para>
      </listitem>
 

@@ -584,6 +584,18 @@ static IndexElem *makeHistoryIndexElem(char *colname, List *collation,
 static bool ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 								   LOCKMODE lockmode, ObjectAddress *address);
 static void CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd);
+static ColumnDef *makeHistoryColumn(Relation rel, AttrNumber attnum,
+									const AttrMap *attmap);
+static void ATPrepHistoryTable(List **wqueue, Relation rel, AlterTableCmd *cmd,
+							   LOCKMODE lockmode,
+							   AlterTableUtilityContext *context);
+static void ATAddHistoryColumn(List **wqueue, Relation rel, AttrNumber attnum,
+							   LOCKMODE lockmode);
+static List *ATPrepDropHistoryColumns(List **wqueue, AlteredTableInfo *tab,
+									  Relation rel, AlterTableCmd *cmd,
+									  LOCKMODE lockmode);
+static void ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
+								 AlterTableCmd *cmd, LOCKMODE lockmode);
 static ObjectAddress ATExecDropPeriod(List **wqueue, Relation rel, const char *periodName,
 									  DropBehavior behavior, bool recurse, LOCKMODE lockmode);
 static ObjectAddress ATExecSetVisibility(Relation rel, const char *colName, bool invisible);
@@ -4039,14 +4051,20 @@ renameatt_internal(Oid myrelid,
 	 */
 	targetrelation = relation_open(myrelid, AccessExclusiveLock);
 	renameatt_check(myrelid, RelationGetForm(targetrelation), recursing);
-	if (targetrelation->rd_rel->relversioning != RELVERSIONING_NONE)
-		ereport(ERROR,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 targetrelation->rd_rel->relversioning == RELVERSIONING_CURRENT ?
-				 errmsg("cannot rename columns of system-versioned table \"%s\"",
-						RelationGetRelationName(targetrelation)) :
-				 errmsg("cannot rename columns of history table \"%s\"",
-						RelationGetRelationName(targetrelation))));
+	if (targetrelation->rd_rel->relversioning == RELVERSIONING_HISTORY &&
+		!recursing)
+	{
+		Oid			versionedrelid = GetSystemVersionedTable(myrelid);
+
+		/* Only columns that the table doesn't have any more */
+		if (get_attnum(versionedrelid, oldattname) != InvalidAttrNumber)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("cannot rename column \"%s\" of history table \"%s\"",
+							oldattname, RelationGetRelationName(targetrelation)),
+					 errhint("Rename the column of table \"%s\" instead.",
+							 get_rel_name(versionedrelid))));
+	}
 
 	/*
 	 * if the 'recurse' flag is set then we are supposed to rename this
@@ -4167,6 +4185,13 @@ renameatt_internal(Oid myrelid,
 	heap_freetuple(atttup);
 
 	table_close(attrelation, RowExclusiveLock);
+
+	/* The column of the history table must have the same name */
+	if (targetrelation->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		!recursing)
+		(void) renameatt_internal(GetHistoryTable(myrelid),
+								  oldattname, newattname,
+								  false, true, 0, behavior);
 
 	relation_close(targetrelation, NoLock); /* close rel but keep lock */
 
@@ -5127,6 +5152,13 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 				errhint("Use ALTER TABLE ... DETACH PARTITION ... FINALIZE to complete the pending detach operation."));
 
 	/*
+	 * Most changes of a history table come from changes of the table that it
+	 * belongs to.  Those have "recursing" set.
+	 */
+	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY && !recursing)
+		CheckVersionedTableAlter(rel, cmd);
+
+	/*
 	 * Copy the original subcommand for each table, so we can scribble on it.
 	 * This avoids conflicts when different child tables need to make
 	 * different parse transformations (for example, the same column may have
@@ -5387,6 +5419,8 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot change persistence setting twice")));
 			ATPrepChangePersistence(tab, rel, cmd->subtype == AT_SetLogged);
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+				ATPrepHistoryTable(wqueue, rel, cmd, lockmode, context);
 			pass = AT_PASS_MISC;
 			break;
 		case AT_DropOids:		/* SET WITHOUT OIDS */
@@ -5627,9 +5661,10 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 {
 	ObjectAddress address = InvalidObjectAddress;
 	Relation	rel = tab->rel;
+	List	   *colnames;
 
 	/* Not everything goes in combination with system versioning */
-	if (rel->rd_rel->relversioning != RELVERSIONING_NONE)
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
 		CheckVersionedTableAlter(rel, cmd);
 
 	switch (cmd->subtype)
@@ -5639,6 +5674,9 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			address = ATExecAddColumn(wqueue, tab, rel, &cmd,
 									  cmd->recurse, false,
 									  lockmode, cur_pass, context);
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+				address.objectSubId != 0)
+				ATAddHistoryColumn(wqueue, rel, address.objectSubId, lockmode);
 			break;
 		case AT_ColumnDefault:	/* ALTER COLUMN DEFAULT */
 			address = ATExecColumnDefault(rel, cmd->name, cmd->def, lockmode);
@@ -5704,19 +5742,30 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_DropColumn:		/* DROP COLUMN */
 			CheckColumnNotInPeriod(rel, cmd->name, true);
+			colnames = ATPrepDropHistoryColumns(wqueue, tab, rel, cmd,
+												lockmode);
 			address = ATExecDropColumn(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, false,
 									   cmd->missing_ok, lockmode,
 									   NULL);
+			ATDropHistoryColumns(wqueue, rel, colnames, cmd, lockmode);
 			break;
 		case AT_AddPeriod:		/* ADD PERIOD */
 			address = ATExecAddPeriod(wqueue, tab, rel,
 									  castNode(PeriodDef, cmd->def),
 									  cmd->recurse, lockmode);
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+				ATAddHistoryColumn(wqueue, rel,
+								   get_attnum(RelationGetRelid(rel),
+											  castNode(PeriodDef, cmd->def)->periodname),
+								   lockmode);
 			break;
 		case AT_DropPeriod:		/* DROP PERIOD */
+			colnames = ATPrepDropHistoryColumns(wqueue, tab, rel, cmd,
+												lockmode);
 			address = ATExecDropPeriod(wqueue, rel, cmd->name,
 									   cmd->behavior, cmd->recurse, lockmode);
+			ATDropHistoryColumns(wqueue, rel, colnames, cmd, lockmode);
 			break;
 		case AT_SetSystemVersioning:	/* SET SYSTEM VERSIONING */
 			address = ATExecSetSystemVersioning(wqueue, tab, rel,
@@ -8306,8 +8355,12 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 *
 	 * We can skip this entirely for relations without storage, since Phase 3
 	 * is certainly not going to touch them.
+	 *
+	 * In a history table, the value is NULL, whatever the data type says about
+	 * that.  Nobody knew the value back then.
 	 */
-	if (RELKIND_HAS_STORAGE(relkind))
+	if (RELKIND_HAS_STORAGE(relkind) &&
+		rel->rd_rel->relversioning != RELVERSIONING_HISTORY)
 	{
 		bool		has_domain_constraints;
 		bool		has_missing = false;
@@ -11171,34 +11224,11 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
 		if (att->attisdropped)
 			continue;
 
-		column = makeColumnDef(NameStr(att->attname), att->atttypid,
-							   att->atttypmod, att->attcollation);
-		column->storage = att->attstorage;
-		if (CompressionMethodIsValid(att->attcompression))
-			column->compression =
-				pstrdup(GetCompressionMethodName(att->attcompression));
+		column = makeHistoryColumn(rel, att->attnum, attmap);
 		if (att->attnum == period.perstart || att->attnum == period.perend)
 			stmt->nnconstraints =
 				lappend(stmt->nnconstraints,
 						makeNotNullConstraint(makeString(column->colname)));
-		else
-			column->is_invisible = att->attinvisible;
-
-		if (att->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL &&
-			att->attnum != period.perend)
-		{
-			bool		found_whole_row;
-
-			column->generated = ATTRIBUTE_GENERATED_VIRTUAL;
-			column->cooked_default =
-				map_variable_attnos(TupleDescGetDefault(tupdesc, att->attnum),
-									1, 0, attmap, InvalidOid,
-									&found_whole_row);
-			/* virtual generated columns can't have that */
-			if (found_whole_row)
-				elog(ERROR, "unexpected whole-row reference found in generation expression");
-		}
-
 		stmt->tableElts = lappend(stmt->tableElts, column);
 	}
 
@@ -11222,6 +11252,245 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename)
 	free_attrmap(attmap);
 
 	return address.objectId;
+}
+
+/*
+ * makeHistoryColumn
+ *		Make the definition of the column of a history table that corresponds
+ *		to a column of its table.
+ *
+ * "attmap" maps the columns of the table to those of the history table.
+ */
+static ColumnDef *
+makeHistoryColumn(Relation rel, AttrNumber attnum, const AttrMap *attmap)
+{
+	TupleDesc	tupdesc = RelationGetDescr(rel);
+	Form_pg_attribute att = TupleDescAttr(tupdesc, attnum - 1);
+	FormData_pg_period period;
+	ColumnDef  *column;
+
+	column = makeColumnDef(pstrdup(NameStr(att->attname)), att->atttypid,
+						   att->atttypmod, att->attcollation);
+	column->storage = att->attstorage;
+	if (CompressionMethodIsValid(att->attcompression))
+		column->compression =
+			pstrdup(GetCompressionMethodName(att->attcompression));
+
+	/* The columns for system time are ordinary ones, and always visible */
+	if (GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
+		period.pertype == PERIOD_SYSTEM)
+		return column;
+
+	column->is_invisible = att->attinvisible;
+	if (att->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
+	{
+		bool		found_whole_row;
+
+		column->generated = ATTRIBUTE_GENERATED_VIRTUAL;
+		column->cooked_default =
+			map_variable_attnos(TupleDescGetDefault(tupdesc, attnum),
+								1, 0, attmap, InvalidOid,
+								&found_whole_row);
+		/* virtual generated columns can't have that */
+		if (found_whole_row)
+			elog(ERROR, "unexpected whole-row reference found in generation expression");
+	}
+
+	return column;
+}
+
+/*
+ * ATPrepHistoryTable
+ *		Do phase 1 of an ALTER TABLE subcommand for the history table, too.
+ */
+static void
+ATPrepHistoryTable(List **wqueue, Relation rel, AlterTableCmd *cmd,
+				   LOCKMODE lockmode, AlterTableUtilityContext *context)
+{
+	Relation	histrel = table_open(GetHistoryTable(RelationGetRelid(rel)),
+									 lockmode);
+
+	CheckAlterTableIsSafe(histrel);
+	ATPrepCmd(wqueue, histrel, cmd, false, true, lockmode, context);
+	table_close(histrel, NoLock);
+}
+
+/*
+ * ATAddHistoryColumn
+ *		Add a column that was just added to a table to its history table.
+ *
+ * The column is NULL in the existing rows of the history table, even if it has
+ * a default.  The range of a period is computed from its start and end.
+ */
+static void
+ATAddHistoryColumn(List **wqueue, Relation rel, AttrNumber attnum,
+				   LOCKMODE lockmode)
+{
+	Relation	histrel = table_open(GetHistoryTable(RelationGetRelid(rel)),
+									 lockmode);
+	AlteredTableInfo *histtab;
+	FormData_pg_period period;
+	char	   *colname;
+	AlterTableCmd *cmd;
+	ColumnDef  *column;
+	AttrMap    *attmap;
+	ObjectAddress address;
+
+	CheckAlterTableIsSafe(histrel);
+	histtab = ATGetQueueEntry(wqueue, histrel);
+
+	colname = get_attname(RelationGetRelid(rel), attnum, false);
+	if (get_attnum(RelationGetRelid(histrel), colname) != InvalidAttrNumber)
+		ereport(ERROR,
+				(errcode(ERRCODE_DUPLICATE_COLUMN),
+				 errmsg("column \"%s\" of history table \"%s\" already exists",
+						colname, RelationGetRelationName(histrel)),
+				 errdetail("It keeps the old values of a dropped column."),
+				 errhint("Rename the column of the history table.")));
+
+	attmap = build_attrmap_by_name(RelationGetDescr(histrel),
+								   RelationGetDescr(rel), true);
+	column = makeHistoryColumn(rel, attnum, attmap);
+	column->is_local = true;
+
+	cmd = makeNode(AlterTableCmd);
+	cmd->subtype = AT_AddColumn;
+	cmd->def = (Node *) column;
+	address = ATExecAddColumn(wqueue, histtab, histrel, &cmd, false, false,
+							  lockmode, AT_PASS_ADD_COL, NULL);
+	CommandCounterIncrement();
+
+	if (column->generated)
+	{
+		StoreAttrDefault(histrel, address.objectSubId, column->cooked_default,
+						 false);
+		CommandCounterIncrement();
+	}
+	else if (GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
+			 period.perrange == attnum)
+	{
+		NewColumnValue *newval;
+		bool		found_whole_row;
+
+		newval = palloc0_object(NewColumnValue);
+		newval->attnum = address.objectSubId;
+		newval->expr = (Expr *)
+			map_variable_attnos(TupleDescGetDefault(RelationGetDescr(rel), attnum),
+								1, 0, attmap, InvalidOid, &found_whole_row);
+		newval->expr = expression_planner(newval->expr);
+		newval->is_generated = true;
+		histtab->newvals = lappend(histtab->newvals, newval);
+		histtab->rewrite |= AT_REWRITE_DEFAULT_VAL;
+	}
+
+	free_attrmap(attmap);
+	table_close(histrel, NoLock);
+}
+
+/*
+ * ATPrepDropHistoryColumns
+ *		Prepare for dropping a column or a period that has a history.
+ *
+ * Returns the names of all columns, as input for ATDropHistoryColumns, or NIL
+ * if there is nothing to be done for the history table.
+ */
+static List *
+ATPrepDropHistoryColumns(List **wqueue, AlteredTableInfo *tab, Relation rel,
+						 AlterTableCmd *cmd, LOCKMODE lockmode)
+{
+	List	   *result = NIL;
+
+	if (rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+	{
+		if (cmd->subtype == AT_DropColumn && cmd->def != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("table \"%s\" does not have system versioning",
+							RelationGetRelationName(rel))));
+		return NIL;
+	}
+
+	if (get_attnum(RelationGetRelid(rel), cmd->name) == InvalidAttrNumber)
+		return NIL;				/* complaining about that isn't our job */
+
+	if (cmd->subtype == AT_DropColumn)
+	{
+		if (cmd->def == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+					 errmsg("cannot drop column \"%s\" of system-versioned table \"%s\" without deciding about its history",
+							cmd->name, RelationGetRelationName(rel)),
+					 errhint("Use %s to keep the old values in the history table, or %s to delete them.",
+							 "DROP COLUMN ... KEEP HISTORY",
+							 "DROP COLUMN ... DROP HISTORY")));
+
+		if (!boolVal(cmd->def))
+			return NIL;
+
+		/* The values must disappear from the files, too */
+		foreach_oid(relid, find_all_inheritors(RelationGetRelid(rel),
+											   lockmode, NULL))
+		{
+			Relation	childrel;
+
+			if (relid == RelationGetRelid(rel))
+			{
+				tab->rewrite |= AT_REWRITE_DROP_COLUMN;
+				continue;
+			}
+			childrel = table_open(relid, NoLock);
+			CheckAlterTableIsSafe(childrel);
+			ATGetQueueEntry(wqueue, childrel)->rewrite |= AT_REWRITE_DROP_COLUMN;
+			table_close(childrel, NoLock);
+		}
+	}
+
+	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (!att->attisdropped)
+			result = lappend(result, pstrdup(NameStr(att->attname)));
+	}
+
+	return result;
+}
+
+/*
+ * ATDropHistoryColumns
+ *		After dropping a column or a period, drop the columns of the history
+ *		table that the table doesn't have any more.
+ *
+ * It can be more than one because of CASCADE.  "colnames" are the names of the
+ * columns that the table had before.
+ */
+static void
+ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
+					 AlterTableCmd *cmd, LOCKMODE lockmode)
+{
+	Relation	histrel;
+	AlteredTableInfo *histtab;
+
+	if (colnames == NIL)
+		return;
+
+	CommandCounterIncrement();
+	histrel = table_open(GetHistoryTable(RelationGetRelid(rel)), lockmode);
+	CheckAlterTableIsSafe(histrel);
+	histtab = ATGetQueueEntry(wqueue, histrel);
+	foreach_ptr(char, colname, colnames)
+	{
+		if (get_attnum(RelationGetRelid(rel), colname) != InvalidAttrNumber ||
+			get_attnum(RelationGetRelid(histrel), colname) == InvalidAttrNumber)
+			continue;
+
+		(void) ATExecDropColumn(wqueue, histrel, colname, cmd->behavior,
+								false, false, false, lockmode, NULL);
+		CommandCounterIncrement();
+		if (cmd->subtype == AT_DropColumn)
+			histtab->rewrite |= AT_REWRITE_DROP_COLUMN;
+	}
+	table_close(histrel, NoLock);
 }
 
 /*
@@ -11577,11 +11846,10 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
  *		Complain if an ALTER TABLE subcommand isn't possible for a table with
  *		system versioning, or for a history table.
  *
- * The columns of both tables must match, so nothing that changes them is
- * possible.  Neither is anything that changes the primary key, because the
- * index of the history table depends on it.  This lists what is harmless,
- * rather than what isn't, so that new subcommands are rejected until somebody
- * has thought about them.
+ * The columns of both tables must match, so changes of the table are passed on
+ * to the history table where that is necessary, and can't be made there
+ * directly.  This lists what is possible, rather than what isn't, so that new
+ * subcommands are rejected until somebody has thought about them.
  */
 static void
 CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
@@ -11616,7 +11884,10 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 		case AT_DropNotNull:
 		case AT_SetNotNull:
 		case AT_AddConstraint:
+		case AT_ReAddConstraint:
+		case AT_ReAddDomainConstraint:
 		case AT_AddIndex:
+		case AT_ReAddIndex:
 		case AT_AddIndexConstraint:
 		case AT_AlterConstraint:
 		case AT_ValidateConstraint:
@@ -11640,9 +11911,22 @@ CheckVersionedTableAlter(Relation rel, AlterTableCmd *cmd)
 		case AT_AddIdentity:
 		case AT_SetIdentity:
 		case AT_DropIdentity:
+		case AT_AddColumn:
+		case AT_DropColumn:
+		case AT_AlterColumnType:
+		case AT_DropExpression:
+		case AT_AddPeriod:
+		case AT_SetLogged:
+		case AT_SetUnLogged:
+		case AT_SetAccessMethod:
 		case AT_SetSystemVersioning:
 		case AT_DropSystemVersioning:
 			if (!history)
+				return;
+			break;
+
+		case AT_DropPeriod:
+			if (!history && strcmp(cmd->name, SYSTEM_PERIOD_NAME) != 0)
 				return;
 			break;
 
@@ -17297,6 +17581,33 @@ ATPrepAlterColumnType(List **wqueue,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 				 errmsg("type of inherited column \"%s\" must be changed in child tables too",
 						colName)));
+
+	/* The history table gets the new type in the same way */
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT && !recursing)
+	{
+		cmd = copyObject(cmd);
+		if (def->cooked_default)
+		{
+			Relation	histrel = table_open(GetHistoryTable(RelationGetRelid(rel)),
+											 lockmode);
+			AttrMap    *attmap;
+			bool		found_whole_row;
+
+			attmap = build_attrmap_by_name(RelationGetDescr(histrel),
+										   RelationGetDescr(rel), false);
+			((ColumnDef *) cmd->def)->cooked_default =
+				map_variable_attnos(def->cooked_default, 1, 0, attmap,
+									InvalidOid, &found_whole_row);
+			if (found_whole_row)
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("cannot convert whole-row table reference"),
+						 errdetail("USING expression contains a whole-row table reference.")));
+			free_attrmap(attmap);
+			table_close(histrel, NoLock);
+		}
+		ATPrepHistoryTable(wqueue, rel, cmd, lockmode, context);
+	}
 
 	if (tab->relkind == RELKIND_COMPOSITE_TYPE)
 		ATTypedTableRecursion(wqueue, rel, cmd, lockmode, context);

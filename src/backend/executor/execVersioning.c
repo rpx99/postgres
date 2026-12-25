@@ -169,6 +169,7 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	TupleDesc	tupdesc;
 	HeapTuple	tuple;
 	Oid			histrelid;
+	int			ncolumns = 0;
 	MemoryContext oldcontext;
 
 	if (versioning)
@@ -210,13 +211,19 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 		if (att->attisdropped)
 			continue;
 		attnum = get_attnum(RelationGetRelid(rel), NameStr(att->attname));
-		if (attnum <= 0 ||
+
+		/* DROP COLUMN ... KEEP HISTORY leaves it only in the history */
+		if (attnum == InvalidAttrNumber)
+			continue;
+
+		if (attnum < 0 ||
 			TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid != att->atttypid)
 			elog(ERROR, "column \"%s\" of history table \"%s\" does not match table \"%s\"",
 				 NameStr(att->attname),
 				 RelationGetRelationName(versioning->histrel),
 				 RelationGetRelationName(rel));
 		versioning->attmap[i] = attnum;
+		ncolumns++;
 		if (attnum == period.perstart)
 			versioning->histstartattno = i + 1;
 		if (attnum == period.perend)
@@ -225,6 +232,15 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	if (versioning->histstartattno == 0 || versioning->histendattno == 0)
 		elog(ERROR, "history table \"%s\" lacks the columns for system time",
 			 RelationGetRelationName(versioning->histrel));
+	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+	{
+		if (!TupleDescAttr(RelationGetDescr(rel), i)->attisdropped)
+			ncolumns--;
+	}
+	if (ncolumns != 0)
+		elog(ERROR, "history table \"%s\" lacks a column of table \"%s\"",
+			 RelationGetRelationName(versioning->histrel),
+			 RelationGetRelationName(rel));
 
 	foreach_oid(indexoid, RelationGetIndexList(rel))
 	{

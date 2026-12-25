@@ -442,6 +442,14 @@ CREATE MATERIALIZED VIEW heapmv USING heap AS SELECT 1 AS a;
 ALTER MATERIALIZED VIEW heapmv SET ACCESS METHOD heap2;
 DROP MATERIALIZED VIEW heapmv;
 
+-- Check dropping the old values of a column, too
+create table rewritehist (a int, b int) with system versioning;
+insert into rewritehist values (1, 1);
+alter table rewritehist drop column b keep history;
+alter table rewritehist add column c int;
+alter table rewritehist drop column c drop history;
+drop table rewritehist;
+
 -- shouldn't trigger a table_rewrite event
 alter table rewriteme alter column foo type numeric(12,4);
 begin;

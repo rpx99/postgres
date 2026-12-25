@@ -24,7 +24,8 @@ CREATE TABLE sv_opts (id int) WITH (fillfactor = 70) WITH SYSTEM VERSIONING;
 SELECT relname, relversioning, reloptions FROM pg_class
   WHERE relname ~ '^sv_' AND relkind = 'r' ORDER BY relname COLLATE "C";
 SELECT svrelid::regclass, svhistrelid::regclass, svconflict, svsince <= clock_timestamp() AS since_ok
-  FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+  FROM pg_system_versioning WHERE svrelid::regclass::text ~ '^sv_'
+  ORDER BY svrelid::regclass::text COLLATE "C";
 SELECT pername, pertype, perstart, perend, perrange, percheck FROM pg_period
   WHERE perrelid = 'sv_short'::regclass;
 -- a system-time period without versioning just stamps the rows
@@ -318,10 +319,6 @@ SELECT count(*) FROM sv_short_history;
 -- ALTER TABLE
 --
 -- structural changes aren't supported yet
-ALTER TABLE sv_short ADD COLUMN y int;
-ALTER TABLE sv_short DROP COLUMN x;
-ALTER TABLE sv_short RENAME COLUMN x TO y;
-ALTER TABLE sv_short ALTER COLUMN x TYPE varchar;
 ALTER TABLE sv_short DROP PERIOD FOR SYSTEM_TIME;
 ALTER TABLE sv_short ALTER COLUMN sys_start DROP NOT NULL;
 ALTER TABLE sv_short DROP CONSTRAINT sv_short_sys_start_not_null;
@@ -494,5 +491,6 @@ DROP TABLE sv_like, sv_like2;
 -- Dependent objects go away with the table
 --
 DROP TABLE sv_short, sv_full, sv_opts;
-SELECT count(*) FROM pg_system_versioning;
+SELECT count(*) FROM pg_system_versioning
+  WHERE svrelid::regclass::text ~ '^sv_' OR svrelid NOT IN (SELECT oid FROM pg_class);
 SELECT relname FROM pg_class WHERE relname ~ '^sv_';
