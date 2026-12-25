@@ -15,6 +15,7 @@
 #define TRANSAM_H
 
 #include "access/xlogdefs.h"
+#include "datatype/timestamp.h"
 
 
 /* ----------------
@@ -251,6 +252,12 @@ typedef struct TransamVariablesData
 	 * These fields are protected by XactTruncationLock
 	 */
 	TransactionId oldestClogXid;	/* oldest it's safe to look up in clog */
+
+	/*
+	 * This field is protected by SystemTimeLock.
+	 */
+	TimestampTz lastSystemTimeHorizon;	/* no system time before this one will
+										 * be assigned any more */
 
 } TransamVariablesData;
 

@@ -21,6 +21,7 @@ OBJS = \
 	rmgr.o \
 	slru.o \
 	subtrans.o \
+	systime.o \
 	timeline.o \
 	transam.o \
 	twophase.o \

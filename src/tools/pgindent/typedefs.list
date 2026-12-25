@@ -739,6 +739,7 @@ EndLOPtrType
 EndLOsPtrType
 EndOfWalRecoveryInfo
 EndSampleScan_function
+EndedSystemTime
 EnumItem
 EolType
 EphemeralNameRelationType

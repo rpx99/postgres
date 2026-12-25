@@ -192,6 +192,9 @@ static pairingheap RegisteredSnapshots = {&xmin_cmp, NULL, NULL};
 /* first GetTransactionSnapshot call in a transaction? */
 bool		FirstSnapshotSet = false;
 
+/* did the transaction snapshot come from another transaction? */
+static bool XactSnapshotImported = false;
+
 /*
  * Remember the serializable transaction snapshot, if any.  We cannot trust
  * FirstSnapshotSet in combination with IsolationUsesXactSnapshot(), because
@@ -1092,6 +1095,7 @@ AtEOXact_Snapshot(bool isCommit, bool resetXmin)
 	SecondarySnapshot = NULL;
 
 	FirstSnapshotSet = false;
+	XactSnapshotImported = false;
 
 	/*
 	 * During normal commit processing, we call ProcArrayEndTransaction() to
@@ -1599,6 +1603,18 @@ ImportSnapshot(const char *idstr)
 
 	/* OK, install the snapshot */
 	SetTransactionSnapshot(&snapshot, &src_vxid, src_pid, NULL);
+	XactSnapshotImported = true;
+}
+
+/*
+ * XactHasImportedSnapshot
+ *		Test whether SET TRANSACTION SNAPSHOT was used in the current
+ *		transaction.  Its snapshot can be older than the transaction, then.
+ */
+bool
+XactHasImportedSnapshot(void)
+{
+	return XactSnapshotImported;
 }
 
 /*

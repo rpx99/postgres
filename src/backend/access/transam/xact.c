@@ -24,6 +24,7 @@
 #include "access/multixact.h"
 #include "access/parallel.h"
 #include "access/subtrans.h"
+#include "access/systime.h"
 #include "access/transam.h"
 #include "access/twophase.h"
 #include "access/xact.h"
@@ -2529,6 +2530,7 @@ CommitTransaction(void)
 	AtEOXact_SMgr();
 	AtEOXact_Files(true);
 	AtEOXact_ComboCid();
+	AtEOXact_SystemTime();
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	AtEOXact_PgStat(true, is_parallel_worker);
@@ -2731,6 +2733,7 @@ PrepareTransaction(void)
 	AtPrepare_PredicateLocks();
 	AtPrepare_PgStat();
 	AtPrepare_MultiXact();
+	AtPrepare_SystemTime();
 	AtPrepare_RelationMap();
 
 	/*
@@ -2825,6 +2828,7 @@ PrepareTransaction(void)
 	AtEOXact_SMgr();
 	AtEOXact_Files(true);
 	AtEOXact_ComboCid();
+	AtEOXact_SystemTime();
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	/* don't call AtEOXact_PgStat here; we fixed pgstat state above */
@@ -3056,6 +3060,7 @@ AbortTransaction(void)
 		AtEOXact_SMgr();
 		AtEOXact_Files(false);
 		AtEOXact_ComboCid();
+		AtEOXact_SystemTime();
 		AtEOXact_HashTables(false);
 		AtEOXact_RI(false);
 		AtEOXact_PgStat(false, is_parallel_worker);

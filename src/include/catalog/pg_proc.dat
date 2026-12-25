@@ -10771,6 +10771,15 @@
   proname => 'pg_visible_in_snapshot', prorettype => 'bool',
   proargtypes => 'xid8 pg_snapshot', prosrc => 'pg_visible_in_snapshot' },
 
+# system time of system-versioned tables
+{ oid => '8438', descr => 'system time of current transaction, if assigned',
+  proname => 'pg_system_time', provolatile => 'v', proparallel => 'r',
+  prorettype => 'timestamptz', proargtypes => '', prosrc => 'pg_system_time' },
+{ oid => '8439', descr => 'latest system time whose state is final',
+  proname => 'pg_system_time_horizon', provolatile => 'v', proparallel => 'r',
+  prorettype => 'timestamptz', proargtypes => '',
+  prosrc => 'pg_system_time_horizon' },
+
 # transaction ID and status functions
 { oid => '5059', descr => 'get current transaction ID',
   proname => 'pg_current_xact_id', provolatile => 's', proparallel => 'u',

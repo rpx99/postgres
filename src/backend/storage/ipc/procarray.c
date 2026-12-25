@@ -68,11 +68,24 @@
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
+#include "utils/timestamp.h"
 #include "utils/wait_event.h"
 
 #define UINT32_ACCESS_ONCE(var)		 ((uint32)(*((volatile uint32 *)&(var))))
 
 /* Our shared memory area */
+/*
+ * System time of a transaction that has ended, see RememberSystemTime()
+ */
+typedef struct EndedSystemTime
+{
+	Oid			databaseId;
+	TimestampTz systemTime;
+	TimestampTz endTime;		/* when it ended, or 0 if the entry is unused */
+} EndedSystemTime;
+
+#define NUM_ENDED_SYSTEM_TIMES	1024
+
 typedef struct ProcArrayStruct
 {
 	int			numProcs;		/* number of valid procs entries */
@@ -99,6 +112,14 @@ typedef struct ProcArrayStruct
 	TransactionId replication_slot_xmin;
 	/* oldest catalog xmin of any replication slot */
 	TransactionId replication_slot_catalog_xmin;
+
+	/*
+	 * System times of the transactions that have ended last, in a ring
+	 * buffer, and the latest end of those that aren't in there any more.
+	 */
+	int			nextEndedSystemTime;
+	TimestampTz endedSystemTimesLost;
+	EndedSystemTime endedSystemTimes[NUM_ENDED_SYSTEM_TIMES];
 
 	/* indexes into allProcs[], has PROCARRAY_MAXPROCS entries */
 	int			pgprocnos[FLEXIBLE_ARRAY_MEMBER];
@@ -377,6 +398,7 @@ static int	KnownAssignedXidsGetAndSetXmin(TransactionId *xarray,
 static TransactionId KnownAssignedXidsGetOldestXmin(void);
 static void KnownAssignedXidsDisplay(int trace_level);
 static void KnownAssignedXidsReset(void);
+static void RememberSystemTime(PGPROC *proc);
 static inline void ProcArrayEndTransactionInternal(PGPROC *proc, TransactionId latestXid);
 static void ProcArrayGroupClearXid(PGPROC *proc, TransactionId latestXid);
 static void MaintainLatestCompletedXid(TransactionId latestXid);
@@ -445,6 +467,9 @@ ProcArrayShmemInit(void *arg)
 	procArray->headKnownAssignedXids = 0;
 	procArray->lastOverflowedXid = InvalidTransactionId;
 	procArray->replication_slot_xmin = InvalidTransactionId;
+	procArray->nextEndedSystemTime = 0;
+	procArray->endedSystemTimesLost = 0;
+	memset(procArray->endedSystemTimes, 0, sizeof(procArray->endedSystemTimes));
 	procArray->replication_slot_catalog_xmin = InvalidTransactionId;
 	TransamVariables->xactCompletionCount = 1;
 
@@ -582,6 +607,9 @@ ProcArrayRemove(PGPROC *proc, TransactionId latestXid)
 	if (TransactionIdIsValid(latestXid))
 	{
 		Assert(TransactionIdIsValid(ProcGlobal->xids[myoff]));
+
+		if (proc->systemTime != 0)
+			RememberSystemTime(proc);
 
 		/* Advance global latestCompletedXid while holding the lock */
 		MaintainLatestCompletedXid(latestXid);
@@ -733,6 +761,12 @@ ProcArrayEndTransactionInternal(PGPROC *proc, TransactionId latestXid)
 	Assert(LWLockHeldByMeInMode(ProcArrayLock, LW_EXCLUSIVE));
 	Assert(TransactionIdIsValid(ProcGlobal->xids[pgxactoff]));
 	Assert(ProcGlobal->xids[pgxactoff] == proc->xid);
+
+	if (proc->systemTime != 0)
+	{
+		RememberSystemTime(proc);
+		proc->systemTime = 0;
+	}
 
 	ProcGlobal->xids[pgxactoff] = InvalidTransactionId;
 	proc->xid = InvalidTransactionId;
@@ -923,6 +957,7 @@ ProcArrayClearTransaction(PGPROC *proc)
 
 	proc->vxid.lxid = InvalidLocalTransactionId;
 	proc->xmin = InvalidTransactionId;
+	proc->systemTime = 0;
 
 	Assert(!(proc->statusFlags & PROC_VACUUM_STATE_MASK));
 	Assert(!proc->delayChkptFlags);
@@ -2888,6 +2923,81 @@ GetOldestActiveTransactionId(bool inCommitOnly, bool allDbs)
 	LWLockRelease(ProcArrayLock);
 
 	return oldestRunningXid;
+}
+
+/*
+ * RememberSystemTime -- note the system time of a transaction that ends
+ *
+ * This lets GetOldestSystemTime() find out about transactions that have ended
+ * recently.  The caller must hold ProcArrayLock exclusively.
+ */
+static void
+RememberSystemTime(PGPROC *proc)
+{
+	EndedSystemTime *entry;
+
+	Assert(LWLockHeldByMeInMode(ProcArrayLock, LW_EXCLUSIVE));
+
+	entry = &procArray->endedSystemTimes[procArray->nextEndedSystemTime];
+	if (entry->endTime != 0)
+		procArray->endedSystemTimesLost = Max(procArray->endedSystemTimesLost,
+											  entry->endTime);
+	entry->databaseId = proc->databaseId;
+	entry->systemTime = proc->systemTime;
+	entry->endTime = GetCurrentTimestamp();
+	procArray->nextEndedSystemTime =
+		(procArray->nextEndedSystemTime + 1) % NUM_ENDED_SYSTEM_TIMES;
+}
+
+/*
+ * GetOldestSystemTime -- oldest system time of a transaction that was running
+ *
+ * Returns the oldest system time that was advertised by a transaction of the
+ * current database that is still running, or that has ended at or after the
+ * given time.  If there is none, returns 0.  Prepared transactions count as
+ * running.
+ *
+ * If so many transactions have ended since then that we can't tell, *lost is
+ * set to true.
+ *
+ * The caller must hold SystemTimeLock exclusively, so that no system times
+ * are assigned at the same time.
+ */
+TimestampTz
+GetOldestSystemTime(TimestampTz since, bool *lost)
+{
+	ProcArrayStruct *arrayP = procArray;
+	TimestampTz result = 0;
+
+	Assert(LWLockHeldByMeInMode(SystemTimeLock, LW_EXCLUSIVE));
+
+	LWLockAcquire(ProcArrayLock, LW_SHARED);
+
+	for (int index = 0; index < arrayP->numProcs; index++)
+	{
+		PGPROC	   *proc = &allProcs[arrayP->pgprocnos[index]];
+
+		if (proc->systemTime != 0 &&
+			proc->databaseId == MyDatabaseId &&
+			(result == 0 || proc->systemTime < result))
+			result = proc->systemTime;
+	}
+
+	for (int i = 0; i < NUM_ENDED_SYSTEM_TIMES; i++)
+	{
+		EndedSystemTime *entry = &arrayP->endedSystemTimes[i];
+
+		if (entry->endTime >= since &&
+			entry->databaseId == MyDatabaseId &&
+			(result == 0 || entry->systemTime < result))
+			result = entry->systemTime;
+	}
+
+	*lost = (arrayP->endedSystemTimesLost >= since);
+
+	LWLockRelease(ProcArrayLock);
+
+	return result;
 }
 
 /*

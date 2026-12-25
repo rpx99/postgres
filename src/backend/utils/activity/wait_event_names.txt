@@ -367,6 +367,7 @@ SerialControl	"Waiting to read or update shared <filename>pg_serial</filename> s
 AioWorkerSubmissionQueue	"Waiting to access AIO worker submission queue."
 WaitLSN	"Waiting to read or update shared Wait-for-LSN state."
 LogicalDecodingControl	"Waiting to read or update logical decoding status information."
+SystemTime	"Waiting to assign the system time of a transaction or to determine the system time horizon."
 AioWorkerControl	"Waiting to update AIO worker information."
 
 #

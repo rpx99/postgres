@@ -468,6 +468,8 @@ MarkAsPreparingGuts(GlobalTransaction gxact, FullTransactionId fxid,
 	}
 	proc->xid = xid;
 	Assert(proc->xmin == InvalidTransactionId);
+	/* during recovery, systime_twophase_recover() sets this later */
+	proc->systemTime = MyProc->systemTime;
 	proc->delayChkptFlags = 0;
 	proc->statusFlags = 0;
 	proc->pid = 0;
