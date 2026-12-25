@@ -542,6 +542,7 @@ typedef struct _constraintInfo
 	bool		condeferrable;	/* true if constraint is DEFERRABLE */
 	bool		condeferred;	/* true if constraint is INITIALLY DEFERRED */
 	bool		conperiod;		/* true if the constraint is WITHOUT OVERLAPS */
+	bool		conwithoutgaps; /* true if the constraint is WITHOUT GAPS */
 	bool		conislocal;		/* true if constraint has local definition */
 	bool		separate;		/* true if must dump as separate item */
 } ConstraintInfo;

@@ -2417,6 +2417,8 @@ pg_get_constraintdef_worker(Oid constraintId, bool fullCommand,
 				keyatts = decompile_column_index_array(val, conForm->conrelid, false, &buf);
 				if (conForm->conperiod)
 					appendStringInfoString(&buf, " WITHOUT OVERLAPS");
+				if (((Form_pg_index) GETSTRUCT(indtup))->indwithoutgaps)
+					appendStringInfoString(&buf, " WITHOUT GAPS");
 
 				appendStringInfoChar(&buf, ')');
 

@@ -1,6 +1,6 @@
 --
 -- Constraints on periods: checks at the end of the statement, referential
--- actions
+-- actions, and WITHOUT GAPS
 --
 CREATE SCHEMA period_constraint;
 SET search_path = period_constraint, public;
@@ -295,3 +295,92 @@ UPDATE self FOR PORTION OF p FROM '2020-05-01' TO '2020-06-01' SET id = '[8,8]' 
 DELETE FROM self FOR PORTION OF p FROM '2020-03-01' TO '2020-04-01' WHERE id IN ('[1,1]', '[4,4]');
 SELECT id, boss, p FROM self ORDER BY id, p;
 
+--
+-- WITHOUT GAPS
+--
+CREATE TABLE wg (id int4range, d1 date, d2 date, v int, PERIOD FOR p (d1, d2),
+  CONSTRAINT wg_pk PRIMARY KEY (id, p WITHOUT OVERLAPS WITHOUT GAPS));
+CREATE TABLE wg_uniq (id int4range, p datemultirange, CONSTRAINT wg_uniq_key UNIQUE (id, p WITHOUT OVERLAPS WITHOUT GAPS));
+CREATE TABLE wg_ts (id int4range, p tstzrange, CONSTRAINT wg_ts_pk PRIMARY KEY (id, p WITHOUT OVERLAPS WITHOUT GAPS) DEFERRABLE);
+CREATE TABLE wg_like (LIKE wg INCLUDING ALL);
+CREATE TABLE wg_bad (id int4range, p daterange, PRIMARY KEY (id, p WITHOUT GAPS));  -- fail
+SELECT indrelid::regclass AS tab, indstmtend, indwithoutgaps, condeferrable, pg_get_constraintdef(c.oid)
+  FROM pg_index JOIN pg_constraint c ON conindid = indexrelid WHERE indrelid::regclass::text LIKE 'wg%' ORDER BY conname;
+\d wg
+
+INSERT INTO wg VALUES ('[1,1]', '2020-01-01', '2020-02-01', 1), ('[1,1]', '2020-02-01', '2020-03-01', 2),
+  ('[2,2]', '2020-05-01', 'infinity', 1);
+INSERT INTO wg VALUES ('[1,1]', '2020-04-01', '2020-05-01', 3);  -- fail
+INSERT INTO wg VALUES ('[1,1]', '2020-04-01', '2020-05-01', 3), ('[1,1]', '2020-03-01', '2020-04-01', 4);
+DELETE FROM wg WHERE v = 2;  -- fail
+DELETE FROM wg WHERE v = 3;
+DELETE FROM wg FOR PORTION OF p FROM '2020-01-10' TO '2020-01-20' WHERE id = '[1,1]';  -- fail
+DELETE FROM wg FOR PORTION OF p FROM NULL TO '2020-01-20' WHERE id = '[1,1]';
+UPDATE wg FOR PORTION OF p FROM '2020-02-10' TO '2020-02-20' SET v = 5 WHERE id = '[1,1]';
+UPDATE wg FOR PORTION OF p FROM '2020-02-10' TO '2020-02-20' SET id = '[3,3]' WHERE id = '[1,1]';  -- fail, for the old key
+UPDATE wg SET id = '[2,2]' WHERE id = '[1,1]';  -- fail, for the new key
+UPDATE wg SET d1 = d1 + 1 WHERE id = '[1,1]' AND v = 5;  -- fail
+UPDATE wg SET d1 = d1 + 1, d2 = d2 + 1 WHERE id = '[1,1]';
+SELECT id, v, p FROM wg ORDER BY id, p;
+
+-- a transaction can open a gap and close it again
+BEGIN;
+DELETE FROM wg WHERE v = 5;
+INSERT INTO wg VALUES ('[1,1]', '2020-02-11', '2020-02-21', 6);
+COMMIT;
+BEGIN;
+DELETE FROM wg WHERE v = 6;
+COMMIT;  -- fail
+BEGIN;
+DELETE FROM wg WHERE v = 6;
+SET CONSTRAINTS ALL IMMEDIATE;  -- fail
+ROLLBACK;
+BEGIN;
+SAVEPOINT s;
+DELETE FROM wg WHERE v = 6;
+ROLLBACK TO s;
+COMMIT;
+INSERT INTO wg VALUES ('[1,1]', '2020-01-01', '2020-06-01', 7) ON OVERLAP REPLACE;
+SELECT id, v, p FROM wg ORDER BY id, p;
+DELETE FROM wg;
+
+-- multiranges, nulls, bounds that don't belong to the range
+INSERT INTO wg_uniq VALUES ('[1,1]', '{[2020-01-01,2020-02-01),[2020-03-01,2020-04-01)}');  -- fail
+INSERT INTO wg_uniq VALUES ('[1,1]', '{[2020-01-01,2020-02-01),[2020-03-01,2020-04-01)}'), ('[1,1]', '{[2020-02-01,2020-03-01)}'),
+  (NULL, '{[2020-01-01,2020-02-01)}'), (NULL, '{[2020-03-01,2020-04-01)}'), ('[1,1]', NULL);
+INSERT INTO wg_ts VALUES ('[1,1]', '[2020-01-01,2020-02-01]'), ('[1,1]', '(2020-02-01,)');
+INSERT INTO wg_ts VALUES ('[2,2]', '[2020-01-01,2020-02-01)'), ('[2,2]', '(2020-02-01,)');  -- fail
+INSERT INTO wg_ts VALUES ('[1,1]', '[2020-03-01,2020-04-01)');  -- fail
+
+-- existing rows
+CREATE TABLE wg_add (id int4range, p daterange, v int);
+INSERT INTO wg_add VALUES ('[1,1]', '[2020-01-01,2020-02-01)'), ('[1,1]', '[2020-03-01,2020-04-01)'), ('[2,2]', '[2020-05-01,2020-06-01)');
+ALTER TABLE wg_add ADD CONSTRAINT wg_add_pk PRIMARY KEY (id, p WITHOUT OVERLAPS WITHOUT GAPS);  -- fail
+INSERT INTO wg_add VALUES ('[1,1]', '[2020-02-01,2020-03-01)');
+ALTER TABLE wg_add ADD CONSTRAINT wg_add_pk PRIMARY KEY (id, p WITHOUT OVERLAPS WITHOUT GAPS);
+ALTER TABLE wg_add ALTER COLUMN v TYPE bigint;
+REINDEX TABLE wg_add;
+DELETE FROM wg_add WHERE p @> date '2020-02-01';  -- fail
+
+-- partitions
+CREATE TABLE wg_part (LIKE wg INCLUDING ALL) PARTITION BY LIST (id);
+CREATE TABLE wg_part1 PARTITION OF wg_part FOR VALUES IN ('[1,1]');
+CREATE TABLE wg_part2 (LIKE wg, PERIOD FOR p (d1, d2), CONSTRAINT wg_part2_pk PRIMARY KEY (id, p WITHOUT OVERLAPS));
+ALTER TABLE wg_part ATTACH PARTITION wg_part2 FOR VALUES IN ('[2,2]');  -- fail
+ALTER TABLE wg_part2 DROP CONSTRAINT wg_part2_pk;
+ALTER TABLE wg_part ATTACH PARTITION wg_part2 FOR VALUES IN ('[2,2]');
+INSERT INTO wg_part VALUES ('[1,1]', '2020-01-01', '2020-02-01', 1), ('[1,1]', '2020-02-01', '2020-03-01', 2), ('[1,1]', '2020-03-01', '2020-04-01', 3);
+DELETE FROM wg_part WHERE v = 2;  -- fail
+UPDATE wg_part SET id = '[2,2]' WHERE v = 2;  -- fail
+UPDATE wg_part SET id = '[2,2]' WHERE v = 3;
+UPDATE wg_part SET id = '[2,2]' WHERE v = 1;  -- fail
+UPDATE wg_part SET id = '[2,2]' WHERE v <> 3;
+SELECT tableoid::regclass, id, v, p FROM wg_part ORDER BY p;
+
+-- keep some tables, so that pg_dump and pg_upgrade are tested with them
+CREATE TABLE keep_parent (id int4range, d1 date, d2 date, PERIOD FOR p (d1, d2),
+  PRIMARY KEY (id, p WITHOUT OVERLAPS WITHOUT GAPS));
+CREATE TABLE keep_child (id int4range, d1 date, d2 date, PERIOD FOR p (d1, d2),
+  FOREIGN KEY (id, PERIOD p) REFERENCES keep_parent (id, PERIOD p) ON DELETE SET NULL (id) ON UPDATE CASCADE);
+CREATE TABLE keep_unique (id int4range, p daterange, UNIQUE NULLS NOT DISTINCT (id, p WITHOUT OVERLAPS WITHOUT GAPS));
+INSERT INTO keep_unique VALUES (NULL, '[2020-01-01,2020-02-01)'), (NULL, '[2020-03-01,2020-04-01)');  -- fail

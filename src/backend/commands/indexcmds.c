@@ -936,6 +936,7 @@ DefineIndex(ParseState *pstate,
 							  concurrent,
 							  amissummarizing,
 							  stmt->iswithoutoverlaps);
+	indexInfo->ii_WithoutGaps = stmt->iswithoutgaps;
 
 	typeIds = palloc_array(Oid, numberOfAttributes);
 	collationIds = palloc_array(Oid, numberOfAttributes);
@@ -1268,6 +1269,8 @@ DefineIndex(ParseState *pstate,
 		constr_flags |= INDEX_CONSTR_CREATE_DEFERRABLE;
 	if (stmt->initdeferred)
 		constr_flags |= INDEX_CONSTR_CREATE_INIT_DEFERRED;
+	if (stmt->iswithoutgaps)
+		constr_flags |= INDEX_CONSTR_CREATE_WITHOUT_GAPS;
 	if (stmt->iswithoutoverlaps)
 	{
 		FormData_pg_period period;

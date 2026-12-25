@@ -536,7 +536,8 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 				OptWhereClause operator_def_arg
 %type <list>	opt_column_and_period_list
 %type <list>	rowsfrom_item rowsfrom_list opt_col_def_list
-%type <boolean> opt_ordinality opt_without_overlaps
+%type <boolean> opt_ordinality
+%type <ival>	opt_without_overlaps
 %type <list>	ExclusionConstraintList ExclusionConstraintElem
 %type <list>	func_arg_list func_arg_list_opt
 %type <node>	func_arg_expr
@@ -737,7 +738,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	FALSE_P FAMILY FETCH FILL FILTER FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
 	FORCE FOREIGN FORMAT FORWARD FREEZE FROM FULL FUNCTION FUNCTIONS
 
-	GENERATED GLOBAL GRANT GRANTED GREATEST GROUP_P GROUPING GROUPS
+	GAPS GENERATED GLOBAL GRANT GRANTED GREATEST GROUP_P GROUPING GROUPS
 
 	HANDLER HAVING HEADER_P HOLD HOUR_P
 
@@ -4385,7 +4386,8 @@ ConstraintElem:
 					n->location = @1;
 					n->nulls_not_distinct = !$2;
 					n->keys = $4;
-					n->without_overlaps = $5;
+					n->without_overlaps = ($5 >= 1);
+					n->without_gaps = ($5 == 2);
 					n->including = $7;
 					n->options = $8;
 					n->indexname = NULL;
@@ -4419,7 +4421,8 @@ ConstraintElem:
 					n->contype = CONSTR_PRIMARY;
 					n->location = @1;
 					n->keys = $4;
-					n->without_overlaps = $5;
+					n->without_overlaps = ($5 >= 1);
+					n->without_gaps = ($5 == 2);
 					n->including = $7;
 					n->options = $8;
 					n->indexname = NULL;
@@ -4558,8 +4561,9 @@ opt_no_inherit:	NO INHERIT							{  $$ = true; }
 		;
 
 opt_without_overlaps:
-			WITHOUT OVERLAPS						{ $$ = true; }
-			| /*EMPTY*/								{ $$ = false; }
+			WITHOUT OVERLAPS						{ $$ = 1; }
+			| WITHOUT OVERLAPS WITHOUT GAPS			{ $$ = 2; }
+			| /*EMPTY*/								{ $$ = 0; }
 	;
 
 opt_column_list:
@@ -18277,6 +18281,7 @@ unreserved_keyword:
 			| FORWARD
 			| FUNCTION
 			| FUNCTIONS
+			| GAPS
 			| GENERATED
 			| GLOBAL
 			| GRANTED
@@ -18874,6 +18879,7 @@ bare_label_keyword:
 			| FULL
 			| FUNCTION
 			| FUNCTIONS
+			| GAPS
 			| GENERATED
 			| GLOBAL
 			| GRANTED

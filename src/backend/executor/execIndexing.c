@@ -1231,6 +1231,214 @@ check_exclusion_constraint(Relation heap, Relation index,
 }
 
 /*
+ * Check for violation of a WITHOUT GAPS constraint
+ *
+ * The periods of all rows that have the given key must form a single
+ * contiguous range, or there must be no such rows.  The period in "values"
+ * and the row it is from don't matter.
+ *
+ * As with exclusion constraints, rows that other transactions are inserting,
+ * updating or deleting at the same time matter, so we wait for them to finish.
+ * Two transactions that change rows with the same key can't both miss the
+ * other one's changes, since each does this after its own changes.  If they
+ * wait for each other, that is a deadlock, and one of them fails.
+ */
+void
+check_without_gaps_constraint(Relation heap, Relation index,
+							  IndexInfo *indexInfo,
+							  const Datum *values, const bool *isnull,
+							  EState *estate)
+{
+	int			nkeys = IndexRelationGetNumberOfKeyAttributes(index) - 1;
+	Oid			periodtype;
+	bool		is_multirange;
+	TypeCacheEntry *typcache;
+	ScanKeyData scankeys[INDEX_MAX_KEYS];
+	SnapshotData DirtySnapshot;
+	IndexScanDesc index_scan;
+	ExprContext *econtext;
+	TupleTableSlot *existing_slot;
+	TupleTableSlot *save_scantuple;
+	MemoryContext tmpcontext;
+	MemoryContext oldcontext;
+	RangeType **ranges;
+	int			nranges;
+	int			maxranges;
+	MultirangeType *covered;
+
+	Assert(indexInfo->ii_WithoutOverlaps && nkeys > 0);
+
+	for (int i = 0; i < nkeys; i++)
+	{
+		/* Keys with nulls are all different, unless NULLS NOT DISTINCT */
+		if (isnull[i] && !indexInfo->ii_NullsNotDistinct)
+			return;
+
+		ScanKeyEntryInitialize(&scankeys[i],
+							   isnull[i] ? SK_ISNULL | SK_SEARCHNULL : 0,
+							   i + 1,
+							   indexInfo->ii_ExclusionStrats[i],
+							   InvalidOid,
+							   index->rd_indcollation[i],
+							   indexInfo->ii_ExclusionProcs[i],
+							   values[i]);
+	}
+
+	/* The index might use an opclass for any range, so look at the table */
+	periodtype = getBaseType(TupleDescAttr(RelationGetDescr(heap),
+										   indexInfo->ii_IndexAttrNumbers[nkeys] - 1)->atttypid);
+	is_multirange = type_is_multirange(periodtype);
+	typcache = lookup_type_cache(is_multirange ? periodtype :
+								 get_range_multirange(periodtype),
+								 TYPECACHE_MULTIRANGE_INFO);
+
+	tmpcontext = AllocSetContextCreate(CurrentMemoryContext,
+									   "WITHOUT GAPS check",
+									   ALLOCSET_SMALL_SIZES);
+
+	InitDirtySnapshot(DirtySnapshot);
+	existing_slot = table_slot_create(heap, NULL);
+	econtext = GetPerTupleExprContext(estate);
+	save_scantuple = econtext->ecxt_scantuple;
+	econtext->ecxt_scantuple = existing_slot;
+
+retry:
+	MemoryContextReset(tmpcontext);
+	nranges = 0;
+	maxranges = 16;
+	ranges = MemoryContextAlloc(tmpcontext, maxranges * sizeof(RangeType *));
+
+	index_scan = index_beginscan(heap, index, &DirtySnapshot, NULL, nkeys, 0,
+								 SO_NONE);
+	index_rescan(index_scan, scankeys, nkeys, NULL, 0);
+
+	while (index_getnext_slot(index_scan, ForwardScanDirection, existing_slot))
+	{
+		TransactionId xwait;
+		Datum		existing_values[INDEX_MAX_KEYS];
+		bool		existing_isnull[INDEX_MAX_KEYS];
+		Datum		period;
+		RangeType **newranges;
+		int			nnewranges;
+
+		CHECK_FOR_INTERRUPTS();
+
+		FormIndexDatum(indexInfo, existing_slot, estate,
+					   existing_values, existing_isnull);
+
+		/* If lossy indexscan, must recheck the condition */
+		if (index_scan->xs_recheck)
+		{
+			bool		matches = true;
+
+			for (int i = 0; i < nkeys && matches; i++)
+			{
+				if (isnull[i] || existing_isnull[i])
+					matches = (isnull[i] && existing_isnull[i]);
+				else
+					matches = DatumGetBool(OidFunctionCall2Coll(indexInfo->ii_ExclusionProcs[i],
+																index->rd_indcollation[i],
+																existing_values[i],
+																values[i]));
+			}
+			if (!matches)
+				continue;
+		}
+
+		/* Wait for others, as in check_exclusion_or_unique_constraint() */
+		xwait = TransactionIdIsValid(DirtySnapshot.xmin) ?
+			DirtySnapshot.xmin : DirtySnapshot.xmax;
+		if (TransactionIdIsValid(xwait))
+		{
+			index_endscan(index_scan);
+			if (DirtySnapshot.speculativeToken)
+				SpeculativeInsertionWait(DirtySnapshot.xmin,
+										 DirtySnapshot.speculativeToken);
+			else
+				XactLockTableWait(xwait, heap, &existing_slot->tts_tid,
+								  XLTW_RecheckExclusionConstr);
+			goto retry;
+		}
+
+		/* A null period, possible with UNIQUE, says nothing about the time */
+		if (existing_isnull[nkeys])
+			continue;
+
+		/* Remember the period, which might be in the slot's buffer */
+		oldcontext = MemoryContextSwitchTo(tmpcontext);
+		period = PointerGetDatum(PG_DETOAST_DATUM_COPY(existing_values[nkeys]));
+		if (is_multirange)
+			multirange_deserialize(typcache->rngtype,
+								   DatumGetMultirangeTypeP(period),
+								   &nnewranges, &newranges);
+		else
+		{
+			newranges = palloc_object(RangeType *);
+			newranges[0] = DatumGetRangeTypeP(period);
+			nnewranges = 1;
+		}
+		while (nranges + nnewranges > maxranges)
+		{
+			maxranges *= 2;
+			ranges = repalloc_array(ranges, RangeType *, maxranges);
+		}
+		for (int i = 0; i < nnewranges; i++)
+			ranges[nranges++] = newranges[i];
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	index_endscan(index_scan);
+
+	/* This merges adjacent ranges, so more than one remains if there's a gap */
+	oldcontext = MemoryContextSwitchTo(tmpcontext);
+	covered = make_multirange(typcache->type_id, typcache->rngtype,
+							  nranges, ranges);
+	if (covered->rangeCount > 1)
+	{
+		RangeBound	lower1,
+					upper1,
+					lower2,
+					upper2;
+		RangeType  *gap;
+		Datum		gap_values[INDEX_MAX_KEYS];
+		bool		gap_isnull[INDEX_MAX_KEYS];
+		char	   *error_gap;
+
+		/* Report the first gap */
+		multirange_get_bounds(typcache->rngtype, covered, 0, &lower1, &upper1);
+		multirange_get_bounds(typcache->rngtype, covered, 1, &lower2, &upper2);
+		upper1.inclusive = !upper1.inclusive;
+		upper1.lower = true;
+		lower2.inclusive = !lower2.inclusive;
+		lower2.lower = false;
+		gap = make_range(typcache->rngtype, &upper1, &lower2, false, NULL);
+
+		memcpy(gap_values, values, nkeys * sizeof(Datum));
+		memcpy(gap_isnull, isnull, nkeys * sizeof(bool));
+		gap_values[nkeys] = is_multirange ?
+			MultirangeTypePGetDatum(make_multirange(typcache->type_id,
+													typcache->rngtype, 1, &gap)) :
+			RangeTypePGetDatum(gap);
+		gap_isnull[nkeys] = false;
+		error_gap = BuildIndexValueDescription(index, gap_values, gap_isnull);
+
+		ereport(ERROR,
+				(errcode(ERRCODE_CHECK_VIOLATION),
+				 errmsg("gap between rows of table \"%s\" violates constraint \"%s\"",
+						RelationGetRelationName(heap),
+						RelationGetRelationName(index)),
+				 error_gap ?
+				 errdetail("No row covers key %s.", error_gap) : 0,
+				 errtableconstraint(heap, RelationGetRelationName(index))));
+	}
+	MemoryContextSwitchTo(oldcontext);
+	MemoryContextDelete(tmpcontext);
+
+	econtext->ecxt_scantuple = save_scantuple;
+	ExecDropSingleTupleTableSlot(existing_slot);
+}
+
+/*
  * Check existing tuple's index values to see if it really matches the
  * exclusion condition against the new_values.  Returns true if conflict.
  */

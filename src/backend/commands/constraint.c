@@ -18,8 +18,13 @@
 #include "catalog/index.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "utils/datum.h"
 #include "utils/fmgrprotos.h"
+#include "utils/rel.h"
 #include "utils/snapmgr.h"
+
+static bool index_attrs_changed(Relation indexRel, TupleTableSlot *slot1,
+								TupleTableSlot *slot2, int nattrs);
 
 
 /*
@@ -204,4 +209,121 @@ unique_key_recheck(PG_FUNCTION_ARGS)
 	index_close(indexRel, RowExclusiveLock);
 
 	return PointerGetDatum(NULL);
+}
+
+/*
+ * without_gaps_check - trigger function to check a WITHOUT GAPS constraint.
+ *
+ * This is invoked as an AFTER ROW trigger for INSERT, UPDATE and DELETE,
+ * normally at the end of the transaction.
+ */
+Datum
+without_gaps_check(PG_FUNCTION_ARGS)
+{
+	TriggerData *trigdata = (TriggerData *) fcinfo->context;
+	const char *funcname = "without_gaps_check";
+	Relation	indexRel;
+	IndexInfo  *indexInfo;
+	EState	   *estate;
+	Datum		values[INDEX_MAX_KEYS];
+	bool		isnull[INDEX_MAX_KEYS];
+	TupleTableSlot *slots[2];
+	int			nslots = 0;
+
+	/* translatable error strings are shared with unique_key_recheck() */
+	if (!CALLED_AS_TRIGGER(fcinfo))
+		ereport(ERROR,
+				(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+				 errmsg("function \"%s\" was not called by trigger manager",
+						funcname)));
+
+	if (!TRIGGER_FIRED_AFTER(trigdata->tg_event) ||
+		!TRIGGER_FIRED_FOR_ROW(trigdata->tg_event))
+		ereport(ERROR,
+				(errcode(ERRCODE_E_R_I_E_TRIGGER_PROTOCOL_VIOLATED),
+				 errmsg("function \"%s\" must be fired AFTER ROW",
+						funcname)));
+
+	/* An update can open a gap for the old key, and one for the new key. */
+	slots[nslots++] = trigdata->tg_trigslot;
+	if (TRIGGER_FIRED_BY_UPDATE(trigdata->tg_event))
+		slots[nslots++] = trigdata->tg_newslot;
+
+	indexRel = index_open(trigdata->tg_trigger->tgconstrindid,
+						  RowExclusiveLock);
+	indexInfo = BuildIndexInfo(indexRel);
+	estate = CreateExecutorState();
+
+	/*
+	 * The row itself might have been changed again since, but all that
+	 * matters is that we check the current state for its key.
+	 */
+	for (int i = 0; i < nslots; i++)
+	{
+		if (i == 1 &&
+			!index_attrs_changed(indexRel, slots[0], slots[1],
+								 IndexRelationGetNumberOfKeyAttributes(indexRel) - 1))
+			continue;
+
+		GetPerTupleExprContext(estate)->ecxt_scantuple = slots[i];
+		FormIndexDatum(indexInfo, slots[i], estate, values, isnull);
+		check_without_gaps_constraint(trigdata->tg_relation, indexRel,
+									  indexInfo, values, isnull, estate);
+	}
+
+	FreeExecutorState(estate);
+	index_close(indexRel, RowExclusiveLock);
+
+	return PointerGetDatum(NULL);
+}
+
+/*
+ * without_gaps_check_required - can an update open a gap?
+ *
+ * This is called when the trigger event is about to be queued.
+ */
+bool
+without_gaps_check_required(Trigger *trigger, Relation rel,
+							TupleTableSlot *oldslot, TupleTableSlot *newslot)
+{
+	Relation	indexRel;
+	bool		result;
+
+	/* the executor has locked the index already */
+	indexRel = index_open(trigger->tgconstrindid, NoLock);
+	result = index_attrs_changed(indexRel, oldslot, newslot,
+								 IndexRelationGetNumberOfKeyAttributes(indexRel));
+	index_close(indexRel, NoLock);
+
+	return result;
+}
+
+/*
+ * Do the values of any of the first nattrs index columns differ between the
+ * two table rows?  This is only for indexes without expressions.
+ */
+static bool
+index_attrs_changed(Relation indexRel, TupleTableSlot *slot1,
+					TupleTableSlot *slot2, int nattrs)
+{
+	for (int i = 0; i < nattrs; i++)
+	{
+		AttrNumber	attnum = indexRel->rd_index->indkey.values[i];
+		CompactAttribute *att = TupleDescCompactAttr(slot1->tts_tupleDescriptor, attnum - 1);
+		Datum		value1,
+					value2;
+		bool		isnull1,
+					isnull2;
+
+		value1 = slot_getattr(slot1, attnum, &isnull1);
+		value2 = slot_getattr(slot2, attnum, &isnull2);
+
+		if (isnull1 != isnull2)
+			return true;
+		if (!isnull1 &&
+			!datum_image_eq(value1, value2, att->attbyval, att->attlen))
+			return true;
+	}
+
+	return false;
 }

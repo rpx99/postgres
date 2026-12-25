@@ -355,6 +355,8 @@ static void getTableData(DumpOptions *dopt, TableInfo *tblinfo, int numTables, c
 static void makeTableDataInfo(DumpOptions *dopt, TableInfo *tbinfo);
 static void buildMatViewRefreshDependencies(Archive *fout);
 static void getTableDataFKConstraints(void);
+static bool serverHasColumn(Archive *fout, const char *catalog,
+							const char *column);
 static void getPeriods(Archive *fout, TableInfo *tblinfo, int numTables,
 					   const char *tbloids);
 static void appendPeriodDefinition(PQExpBuffer buf, const TableInfo *tbinfo);
@@ -7967,6 +7969,37 @@ getPartitioningInfo(Archive *fout)
 }
 
 /*
+ * serverHasColumn
+ *	  does this system catalog have this column?
+ *
+ * Servers of the same major version might lack the features that we need to
+ * know about, so the version number isn't always sufficient.
+ */
+static bool
+serverHasColumn(Archive *fout, const char *catalog, const char *column)
+{
+	PQExpBuffer query;
+	PGresult   *res;
+	bool		result;
+
+	if (fout->remoteVersion < 190000)
+		return false;
+
+	query = createPQExpBuffer();
+	appendPQExpBuffer(query,
+					  "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
+					  "WHERE attrelid = 'pg_catalog.%s'::pg_catalog.regclass "
+					  "AND attname = '%s')",
+					  catalog, column);
+	res = ExecuteSqlQueryForSingleRow(fout, query->data);
+	result = (PQgetvalue(res, 0, 0)[0] == 't');
+	PQclear(res);
+	destroyPQExpBuffer(query);
+
+	return result;
+}
+
+/*
  * getIndexes
  *	  get information about every index on a dumpable table
  *
@@ -8003,6 +8036,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 				i_condeferrable,
 				i_condeferred,
 				i_conperiod,
+				i_indwithoutgaps,
 				i_contableoid,
 				i_conoid,
 				i_condef,
@@ -8105,10 +8139,17 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 
 	if (fout->remoteVersion >= 180000)
 		appendPQExpBufferStr(query,
-							 "c.conperiod ");
+							 "c.conperiod, ");
 	else
 		appendPQExpBufferStr(query,
-							 "NULL AS conperiod ");
+							 "NULL AS conperiod, ");
+
+	if (serverHasColumn(fout, "pg_index", "indwithoutgaps"))
+		appendPQExpBufferStr(query,
+							 "i.indwithoutgaps ");
+	else
+		appendPQExpBufferStr(query,
+							 "false AS indwithoutgaps ");
 
 	/*
 	 * The point of the messy-looking outer join is to find a constraint that
@@ -8181,6 +8222,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 	i_condeferrable = PQfnumber(res, "condeferrable");
 	i_condeferred = PQfnumber(res, "condeferred");
 	i_conperiod = PQfnumber(res, "conperiod");
+	i_indwithoutgaps = PQfnumber(res, "indwithoutgaps");
 	i_contableoid = PQfnumber(res, "contableoid");
 	i_conoid = PQfnumber(res, "conoid");
 	i_condef = PQfnumber(res, "condef");
@@ -8313,6 +8355,7 @@ getIndexes(Archive *fout, TableInfo tblinfo[], int numTables)
 				constrinfo->condeferrable = *(PQgetvalue(res, j, i_condeferrable)) == 't';
 				constrinfo->condeferred = *(PQgetvalue(res, j, i_condeferred)) == 't';
 				constrinfo->conperiod = *(PQgetvalue(res, j, i_conperiod)) == 't';
+				constrinfo->conwithoutgaps = *(PQgetvalue(res, j, i_indwithoutgaps)) == 't';
 				constrinfo->conislocal = true;
 				constrinfo->separate = true;
 
@@ -9455,19 +9498,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 	int			i_atthasdef;
 	bool		has_periods = false;
 
-	/*
-	 * Servers of the same major version might lack INVISIBLE columns and
-	 * periods, so the version number isn't sufficient to know.
-	 */
-	if (fout->remoteVersion >= 190000)
-	{
-		res = ExecuteSqlQueryForSingleRow(fout,
-										  "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute "
-										  "WHERE attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass "
-										  "AND attname = 'attinvisible')");
-		has_periods = (PQgetvalue(res, 0, 0)[0] == 't');
-		PQclear(res);
-	}
+	/* INVISIBLE columns and periods were added at the same time */
+	has_periods = serverHasColumn(fout, "pg_attribute", "attinvisible");
 
 	/*
 	 * We want to perform just one query against pg_attribute, and then just
@@ -19386,6 +19418,8 @@ dumpConstraint(Archive *fout, const ConstraintInfo *coninfo)
 			}
 			if (coninfo->conperiod)
 				appendPQExpBufferStr(q, " WITHOUT OVERLAPS");
+			if (coninfo->conwithoutgaps)
+				appendPQExpBufferStr(q, " WITHOUT GAPS");
 
 			if (indxinfo->indnkeyattrs < indxinfo->indnattrs)
 				appendPQExpBufferStr(q, ") INCLUDE (");

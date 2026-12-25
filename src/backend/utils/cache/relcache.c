@@ -2403,6 +2403,7 @@ RelationReloadIndexInfo(Relation relation)
 		relation->rd_index->indisexclusion = index->indisexclusion;
 		relation->rd_index->indimmediate = index->indimmediate;
 		relation->rd_index->indstmtend = index->indstmtend;
+		relation->rd_index->indwithoutgaps = index->indwithoutgaps;
 		relation->rd_index->indisclustered = index->indisclustered;
 		relation->rd_index->indisvalid = index->indisvalid;
 		relation->rd_index->indcheckxmin = index->indcheckxmin;

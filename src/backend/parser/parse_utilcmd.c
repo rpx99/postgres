@@ -2155,6 +2155,7 @@ generateClonedIndexStmt(RangeVar *heapRel, Relation source_idx,
 	index->nulls_not_distinct = idxrec->indnullsnotdistinct;
 	index->primary = idxrec->indisprimary;
 	index->iswithoutoverlaps = (idxrec->indisprimary || idxrec->indisunique) && idxrec->indisexclusion;
+	index->iswithoutgaps = idxrec->indwithoutgaps;
 	index->transformed = true;	/* don't need transformIndexStmt */
 	index->concurrent = false;
 	index->if_not_exists = false;
@@ -2763,6 +2764,7 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 	index->nulls_not_distinct = constraint->nulls_not_distinct;
 	index->isconstraint = true;
 	index->iswithoutoverlaps = constraint->without_overlaps;
+	index->iswithoutgaps = constraint->without_gaps;
 	index->deferrable = constraint->deferrable;
 	index->initdeferred = constraint->initdeferred;
 

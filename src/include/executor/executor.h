@@ -791,6 +791,10 @@ extern bool ExecCheckIndexConstraints(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer conflictTid,
 									  const ItemPointerData *tupleid,
 									  List *arbiterIndexes);
+extern void check_without_gaps_constraint(Relation heap, Relation index,
+										  IndexInfo *indexInfo,
+										  const Datum *values, const bool *isnull,
+										  EState *estate);
 extern void check_exclusion_constraint(Relation heap, Relation index,
 									   IndexInfo *indexInfo,
 									   const ItemPointerData *tupleid,

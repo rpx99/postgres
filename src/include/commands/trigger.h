@@ -289,6 +289,13 @@ extern void RI_PartitionRemove_Check(Trigger *trigger, Relation fk_rel,
 
 extern int	RI_FKey_trigger_type(Oid tgfoid);
 
+/*
+ * in commands/constraint.c
+ */
+extern bool without_gaps_check_required(Trigger *trigger, Relation rel,
+										TupleTableSlot *oldslot,
+										TupleTableSlot *newslot);
+
 extern void AtEOXact_RI(bool isCommit);
 
 #endif							/* TRIGGER_H */

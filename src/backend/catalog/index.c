@@ -647,6 +647,7 @@ UpdateIndexRelation(Oid indexoid,
 	values[Anum_pg_index_indisexclusion - 1] = BoolGetDatum(isexclusion);
 	values[Anum_pg_index_indimmediate - 1] = BoolGetDatum(immediate);
 	values[Anum_pg_index_indstmtend - 1] = BoolGetDatum(stmtend);
+	values[Anum_pg_index_indwithoutgaps - 1] = BoolGetDatum(indexInfo->ii_WithoutGaps);
 	values[Anum_pg_index_indisclustered - 1] = BoolGetDatum(false);
 	values[Anum_pg_index_indisvalid - 1] = BoolGetDatum(isvalid);
 	values[Anum_pg_index_indcheckxmin - 1] = BoolGetDatum(false);
@@ -1670,6 +1671,8 @@ index_concurrently_swap(Oid newIndexId, Oid oldIndexId, const char *oldName)
 	oldIndexForm->indimmediate = true;
 	newIndexForm->indstmtend = oldIndexForm->indstmtend;
 	oldIndexForm->indstmtend = false;
+	newIndexForm->indwithoutgaps = oldIndexForm->indwithoutgaps;
+	oldIndexForm->indwithoutgaps = false;
 
 	/* Preserve indisreplident in the new index */
 	newIndexForm->indisreplident = oldIndexForm->indisreplident;
@@ -1919,6 +1922,7 @@ index_concurrently_set_dead(Oid heapId, Oid indexId)
  *		INDEX_CONSTR_CREATE_WITHOUT_OVERLAPS: constraint uses WITHOUT OVERLAPS
  *		INDEX_CONSTR_CREATE_STATEMENT_END: constraint is checked at the end of
  *			each statement; it is not DEFERRABLE
+ *		INDEX_CONSTR_CREATE_WITHOUT_GAPS: constraint uses WITHOUT GAPS
  * allow_system_table_mods: allow table to be a system catalog
  * is_internal: index is constructed due to internal process
  */
@@ -2084,6 +2088,35 @@ index_constraint_create(Relation heapRelation,
 		trigger->transitionRels = NIL;
 		trigger->deferrable = deferrable;
 		trigger->initdeferred = initdeferred;
+		trigger->constrrel = NULL;
+
+		(void) CreateTrigger(trigger, NULL, RelationGetRelid(heapRelation),
+							 InvalidOid, conOid, indexRelationId, InvalidOid,
+							 InvalidOid, NULL, true, false);
+	}
+
+	/*
+	 * WITHOUT GAPS is checked by another trigger at the end of the
+	 * transaction, no matter when the rest of the constraint is checked.
+	 */
+	if (constr_flags & INDEX_CONSTR_CREATE_WITHOUT_GAPS)
+	{
+		CreateTrigStmt *trigger = makeNode(CreateTrigStmt);
+
+		trigger->replace = false;
+		trigger->isconstraint = true;
+		trigger->trigname = "WithoutGaps_ConstraintTrigger";
+		trigger->relation = NULL;
+		trigger->funcname = SystemFuncName("without_gaps_check");
+		trigger->args = NIL;
+		trigger->row = true;
+		trigger->timing = TRIGGER_TYPE_AFTER;
+		trigger->events = TRIGGER_TYPE_INSERT | TRIGGER_TYPE_UPDATE | TRIGGER_TYPE_DELETE;
+		trigger->columns = NIL;
+		trigger->whenClause = NULL;
+		trigger->transitionRels = NIL;
+		trigger->deferrable = true;
+		trigger->initdeferred = true;
 		trigger->constrrel = NULL;
 
 		(void) CreateTrigger(trigger, NULL, RelationGetRelid(heapRelation),
@@ -2500,6 +2533,8 @@ BuildIndexInfo(Relation index)
 					   index->rd_indam->amsummarizing,
 					   indexStruct->indisexclusion && indexStruct->indisunique);
 
+	ii->ii_WithoutGaps = indexStruct->indwithoutgaps;
+
 	/* fill in attribute numbers */
 	for (i = 0; i < numAtts; i++)
 		ii->ii_IndexAttrNumbers[i] = indexStruct->indkey.values[i];
@@ -2591,6 +2626,9 @@ CompareIndexInfo(const IndexInfo *info1, const IndexInfo *info2,
 		return false;
 
 	if (info1->ii_NullsNotDistinct != info2->ii_NullsNotDistinct)
+		return false;
+
+	if (info1->ii_WithoutGaps != info2->ii_WithoutGaps)
 		return false;
 
 	/* indexes are only equivalent if they have the same access method */
@@ -3402,6 +3440,13 @@ IndexCheckExclusion(Relation heapRelation,
 								   indexRelation, indexInfo,
 								   &(slot->tts_tid), values, isnull,
 								   estate, true);
+
+		/* The same for gaps between this key's rows. */
+		if (indexInfo->ii_WithoutGaps)
+			check_without_gaps_constraint(heapRelation,
+										  indexRelation, indexInfo,
+										  values, isnull,
+										  estate);
 
 		MemoryContextReset(econtext->ecxt_per_tuple_memory);
 	}

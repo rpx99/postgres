@@ -227,6 +227,8 @@ typedef struct IndexInfo
 	bool		ii_Summarizing;
 	/* is it a WITHOUT OVERLAPS index? */
 	bool		ii_WithoutOverlaps;
+	/* is it a WITHOUT GAPS index? */
+	bool		ii_WithoutGaps;
 	/* # of workers requested (excludes leader) */
 	int			ii_ParallelWorkers;
 

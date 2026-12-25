@@ -1228,6 +1228,50 @@ my %tests = (
 		},
 	},
 
+	'CONSTRAINT UNIQUE / WITHOUT OVERLAPS WITHOUT GAPS' => {
+		create_order => 4,
+		create_sql => 'CREATE TABLE dump_test.test_table_gaps (
+							col1 int4range,
+							valid_from date,
+							valid_to date,
+							PERIOD FOR valid_at (valid_from, valid_to),
+							CONSTRAINT test_table_gaps_uq UNIQUE (col1, valid_at WITHOUT OVERLAPS WITHOUT GAPS));',
+		regexp => qr/^
+			\QALTER TABLE ONLY dump_test.test_table_gaps\E \n^\s+
+			\QADD CONSTRAINT test_table_gaps_uq UNIQUE (col1, valid_at WITHOUT OVERLAPS WITHOUT GAPS);\E
+			/xm,
+		like => {
+			%full_runs, %dump_test_schema_runs, section_post_data => 1,
+		},
+		unlike => {
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
+	'CONSTRAINT FOREIGN KEY / PERIOD with actions' => {
+		create_order => 5,
+		create_sql => 'CREATE TABLE dump_test.test_table_gaps_fk (
+							col1 int4range,
+							valid_from date,
+							valid_to date,
+							PERIOD FOR valid_at (valid_from, valid_to),
+							CONSTRAINT test_table_gaps_fk_fkey FOREIGN KEY (col1, PERIOD valid_at)
+							REFERENCES dump_test.test_table_gaps (col1, PERIOD valid_at)
+							ON UPDATE CASCADE ON DELETE SET NULL (col1));',
+		regexp => qr/^
+			\QALTER TABLE ONLY dump_test.test_table_gaps_fk\E \n^\s+
+			\QADD CONSTRAINT test_table_gaps_fk_fkey FOREIGN KEY (col1, PERIOD valid_at) REFERENCES dump_test.test_table_gaps(col1, PERIOD valid_at) ON UPDATE CASCADE ON DELETE SET NULL (col1);\E
+			/xm,
+		like => {
+			%full_runs, %dump_test_schema_runs, section_post_data => 1,
+		},
+		unlike => {
+			exclude_dump_test_schema => 1,
+			only_dump_measurement => 1,
+		},
+	},
+
 	'ALTER TABLE (partitioned) ADD CONSTRAINT ... FOREIGN KEY' => {
 		create_order => 4,
 		create_sql => 'CREATE TABLE dump_test.test_table_fk (

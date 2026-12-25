@@ -6563,6 +6563,15 @@ AfterTriggerSaveEvent(EState *estate, ResultRelInfo *relinfo,
 		}
 
 		/*
+		 * If the trigger checks a WITHOUT GAPS constraint, skip updates that
+		 * don't change the constraint's columns.
+		 */
+		if (trigger->tgfoid == F_WITHOUT_GAPS_CHECK &&
+			TRIGGER_FIRED_BY_UPDATE(event) &&
+			!without_gaps_check_required(trigger, rel, oldslot, newslot))
+			continue;
+
+		/*
 		 * Fill in event structure and add it to the current query's queue.
 		 * Note we set ats_table to NULL whenever this trigger doesn't use
 		 * transition tables, to improve sharability of the shared event data.
