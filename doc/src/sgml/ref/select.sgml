@@ -60,6 +60,7 @@ SELECT [ ALL | DISTINCT [ ON ( <replaceable class="parameter">expression</replac
     [ LATERAL ] ROWS FROM( <replaceable class="parameter">function_name</replaceable> ( [ <replaceable class="parameter">argument</replaceable> [, ...] ] ) [ AS ( <replaceable class="parameter">column_definition</replaceable> [, ...] ) ] [, ...] )
                 [ WITH ORDINALITY ] [ [ AS ] <replaceable class="parameter">alias</replaceable> [ ( <replaceable class="parameter">column_alias</replaceable> [, ...] ) ] ]
     <replaceable class="parameter">from_item</replaceable> <replaceable class="parameter">join_type</replaceable> <replaceable class="parameter">from_item</replaceable> { ON <replaceable class="parameter">join_condition</replaceable> | USING ( <replaceable class="parameter">join_column</replaceable> [, ...] ) [ AS <replaceable class="parameter">join_using_alias</replaceable> ] }
+                [ OVERLAPPING PERIOD ( <replaceable class="parameter">range_or_period_name</replaceable>, <replaceable class="parameter">range_or_period_name</replaceable> ) AS <replaceable class="parameter">common_period</replaceable> ]
     <replaceable class="parameter">from_item</replaceable> NATURAL <replaceable class="parameter">join_type</replaceable> <replaceable class="parameter">from_item</replaceable>
     <replaceable class="parameter">from_item</replaceable> CROSS JOIN <replaceable class="parameter">from_item</replaceable>
 
@@ -80,6 +81,7 @@ SELECT [ ALL | DISTINCT [ ON ( <replaceable class="parameter">expression</replac
     ROLLUP ( { <replaceable class="parameter">expression</replaceable> | ( <replaceable class="parameter">expression</replaceable> [, ...] ) } [, ...] )
     CUBE ( { <replaceable class="parameter">expression</replaceable> | ( <replaceable class="parameter">expression</replaceable> [, ...] ) } [, ...] )
     GROUPING SETS ( <replaceable class="parameter">grouping_element</replaceable> [, ...] )
+    OVERLAPPING PERIOD <replaceable class="parameter">range_or_period_name</replaceable> AS <replaceable class="parameter">section_name</replaceable>
 
 <phrase>and <replaceable class="parameter">with_query</replaceable> is:</phrase>
 
@@ -737,6 +739,12 @@ TABLE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
          <listitem>
           <para><literal>FULL [ OUTER ] JOIN</literal></para>
          </listitem>
+         <listitem>
+          <para><literal>LEFT SEMI JOIN</literal></para>
+         </listitem>
+         <listitem>
+          <para><literal>LEFT ANTI JOIN</literal></para>
+         </listitem>
         </itemizedlist>
 
         For the <literal>INNER</literal> and <literal>OUTER</literal> join types, a
@@ -785,6 +793,14 @@ TABLE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
         on the right), plus one row for each unmatched right-hand row
         (extended with nulls on the left).
        </para>
+
+       <para>
+        <literal>LEFT SEMI JOIN</literal> and <literal>LEFT ANTI JOIN</literal>
+        are only supported together with <literal>OVERLAPPING PERIOD</literal>,
+        see below.  They return the times in which there is at least one
+        matching right-hand row, or none at all, for each left-hand row.  The
+        columns of the right-hand table aren't part of the result.
+       </para>
       </listitem>
      </varlistentry>
 
@@ -822,6 +838,45 @@ TABLE [ ONLY ] <replaceable class="parameter">table_name</replaceable> [ * ]
         <replaceable class="parameter">alias</replaceable>, you cannot write a
         column alias list &mdash; the output names of the join columns are the
         same as they appear in the <literal>USING</literal> list.
+       </para>
+      </listitem>
+     </varlistentry>
+
+     <varlistentry id="sql-select-overlapping-period">
+      <term><literal>OVERLAPPING PERIOD ( <replaceable class="parameter">range_or_period_name</replaceable>, <replaceable class="parameter">range_or_period_name</replaceable> ) AS <replaceable class="parameter">common_period</replaceable></literal></term>
+      <listitem>
+       <para>
+        This makes a <firstterm>temporal join</firstterm>: its result at each
+        point in time is that of the ordinary join between the rows that are
+        valid at that time.  See <xref linkend="queries-temporal"/> for examples.
+       </para>
+
+       <para>
+        In parentheses, there is one <link linkend="ddl-periods">period</link>
+        or range column of each side of the join, in any order.  Both must have
+        the same range type.  <literal>system_time</literal> stands for the
+        system time of a table with <link linkend="ddl-system-versioning">system
+        versioning</link>.  <replaceable
+        class="parameter">common_period</replaceable> is the name of an additional
+        column, which follows those of both tables.  It contains the time for
+        which the row of the result is valid.  The columns of the tables
+        themselves are unchanged, including their periods.
+       </para>
+
+       <para>
+        In an inner join, that's the common part of both periods, and only rows
+        with overlapping periods match.  An outer join returns additional rows,
+        extended with nulls, for each part of the period without a match.  A row
+        whose period is empty or null isn't valid at any time, so it doesn't
+        appear in the result, not even in that of an outer join.
+       </para>
+
+       <para>
+        The join condition can't contain volatile functions.  A locking clause
+        such as <literal>FOR UPDATE</literal> can't be applied to a table on the
+        nullable side of a temporal outer join, and it doesn't affect the right
+        side of a semi or anti join.  <literal>OVERLAPPING PERIOD</literal> can't
+        be used with <literal>NATURAL</literal> or <literal>CROSS JOIN</literal>.
        </para>
       </listitem>
      </varlistentry>
@@ -959,6 +1014,26 @@ GROUP BY [ ALL | DISTINCT ] <replaceable class="parameter">grouping_element</rep
     a <literal>UNION DISTINCT</literal>.
     For further details on the handling
     of grouping sets see <xref linkend="queries-grouping-sets"/>.
+   </para>
+
+   <para>
+    <literal>OVERLAPPING PERIOD</literal> makes a <firstterm>temporal
+    aggregation</firstterm>.  Its argument is a <link
+    linkend="ddl-periods">period</link>, a range column, or
+    <literal>system_time</literal>.  The time is divided into sections, at each
+    point where the period of some row of the group begins or ends.  A row
+    belongs to all sections that its period contains.  <replaceable
+    class="parameter">section_name</replaceable> is the name of a column with the
+    section, which can be used like any grouped column in
+    the <command>SELECT</command> list, <literal>HAVING</literal>, and
+    <literal>ORDER BY</literal>, but not in <literal>WHERE</literal>.
+    <literal>*</literal> doesn't include it.  If it is
+    the only grouping element, the result also contains the sections between the
+    first and the last boundary in which there is no row, as if there were an
+    ordinary aggregation without <literal>GROUP BY</literal> at that time.
+    <literal>OVERLAPPING PERIOD</literal> can appear only once, and can't be
+    combined with grouping sets.  All grouped columns need a data type that can
+    be sorted.  See <xref linkend="queries-temporal"/> for examples.
    </para>
 
    <para>
@@ -2223,6 +2298,16 @@ SELECT 2+2;
     <literal>CONTAINED IN</literal> and <literal>ALL</literal>.  These, as well
     as the clauses for other periods and range columns, and period clauses for
     views, are <productname>PostgreSQL</productname> extensions.
+   </para>
+  </refsect2>
+
+  <refsect2>
+   <title>Temporal Joins and Aggregation</title>
+
+   <para>
+    <literal>OVERLAPPING PERIOD</literal>, <literal>LEFT SEMI JOIN</literal>, and
+    <literal>LEFT ANTI JOIN</literal> are
+    <productname>PostgreSQL</productname> extensions.
    </para>
   </refsect2>
 

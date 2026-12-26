@@ -1442,6 +1442,128 @@ GROUP BY GROUPING SETS (
   </note>
   </sect2>
 
+  <sect2 id="queries-temporal">
+   <title>Temporal Joins and Aggregation</title>
+
+   <indexterm zone="queries-temporal">
+    <primary>temporal join</primary>
+   </indexterm>
+   <indexterm zone="queries-temporal">
+    <primary>temporal aggregation</primary>
+   </indexterm>
+   <indexterm zone="queries-temporal">
+    <primary>OVERLAPPING PERIOD</primary>
+   </indexterm>
+
+   <para>
+    In a <link linkend="ddl-temporal-tables">temporal table</link>, each row is
+    valid for a certain time.  With <literal>OVERLAPPING PERIOD</literal>, a join
+    or an aggregation takes that into account.  Its result at each point in time
+    is the same as that of the ordinary join or aggregation for the rows that are
+    valid at that time.  Suppose we have these tables:
+<programlisting>
+CREATE TABLE contracts (customer text, plan text, valid_at daterange);
+INSERT INTO contracts VALUES
+    ('alice', 'basic', '[2024-01-01,2024-07-01)'),
+    ('alice', 'premium', '[2024-07-01,2025-01-01)'),
+    ('bob', 'basic', '[2024-03-01,2024-06-01)'),
+    ('bob', 'basic', '[2025-03-01,2025-06-01)');
+
+CREATE TABLE discounts (customer text, percent int, valid_at daterange);
+INSERT INTO discounts VALUES
+    ('alice', 10, '[2024-05-01,2024-09-01)');
+</programlisting>
+   </para>
+
+   <para>
+    In a join, <literal>OVERLAPPING PERIOD</literal> follows the join condition.
+    It names the periods of both tables, and a column for the time in which the
+    row of the result is valid:
+<screen>
+<prompt>=&gt;</prompt> <userinput>SELECT c.customer, c.plan, d.percent, during
+   FROM contracts c LEFT JOIN discounts d ON c.customer = d.customer
+        OVERLAPPING PERIOD (c.valid_at, d.valid_at) AS during
+   ORDER BY c.customer, during;</userinput>
+ customer |  plan   | percent |         during
+----------+---------+---------+-------------------------
+ alice    | basic   |         | [2024-01-01,2024-05-01)
+ alice    | basic   |      10 | [2024-05-01,2024-07-01)
+ alice    | premium |      10 | [2024-07-01,2024-09-01)
+ alice    | premium |         | [2024-09-01,2025-01-01)
+ bob      | basic   |         | [2024-03-01,2024-06-01)
+ bob      | basic   |         | [2025-03-01,2025-06-01)
+(6 rows)
+</screen>
+    Inner, right, and full joins work in the same way.  To find out
+    when a contract had no discount, use <literal>LEFT ANTI JOIN</literal>:
+<screen>
+<prompt>=&gt;</prompt> <userinput>SELECT c.customer, c.plan, during
+   FROM contracts c LEFT ANTI JOIN discounts d ON c.customer = d.customer
+        OVERLAPPING PERIOD (c.valid_at, d.valid_at) AS during
+   ORDER BY c.customer, during;</userinput>
+ customer |  plan   |         during
+----------+---------+-------------------------
+ alice    | basic   | [2024-01-01,2024-05-01)
+ alice    | premium | [2024-09-01,2025-01-01)
+ bob      | basic   | [2024-03-01,2024-06-01)
+ bob      | basic   | [2025-03-01,2025-06-01)
+(4 rows)
+</screen>
+    Conversely, <literal>LEFT SEMI JOIN</literal> returns the times in which there
+    was at least one, without repeating those with several of them.  Outside of
+    temporal joins, these two join types don't exist; use
+    <literal>EXISTS</literal> and <literal>NOT EXISTS</literal> instead.
+   </para>
+
+   <para>
+    In <literal>GROUP BY</literal>, <literal>OVERLAPPING PERIOD</literal> divides
+    the time into sections in which the set of valid rows doesn't change:
+<screen>
+<prompt>=&gt;</prompt> <userinput>SELECT during, count(*)
+   FROM contracts
+   GROUP BY OVERLAPPING PERIOD valid_at AS during
+   ORDER BY during;</userinput>
+         during          | count
+-------------------------+-------
+ [2024-01-01,2024-03-01) |     1
+ [2024-03-01,2024-06-01) |     2
+ [2024-06-01,2024-07-01) |     1
+ [2024-07-01,2025-01-01) |     1
+ [2025-01-01,2025-03-01) |     0
+ [2025-03-01,2025-06-01) |     1
+(6 rows)
+</screen>
+    As you can see, neighboring sections aren't merged if the result happens to
+    be the same for both.  And just like an ordinary aggregation without
+    <literal>GROUP BY</literal>, this one has a result even when no row is valid,
+    but only between the first and the last boundary.  With other
+    grouping elements, every group has sections of its own, and there are none
+    without a row:
+<screen>
+<prompt>=&gt;</prompt> <userinput>SELECT plan, during, count(*)
+   FROM contracts
+   GROUP BY plan, OVERLAPPING PERIOD valid_at AS during
+   ORDER BY plan, during;</userinput>
+  plan   |         during          | count
+---------+-------------------------+-------
+ basic   | [2024-01-01,2024-03-01) |     1
+ basic   | [2024-03-01,2024-06-01) |     2
+ basic   | [2024-06-01,2024-07-01) |     1
+ basic   | [2025-03-01,2025-06-01) |     1
+ premium | [2024-07-01,2025-01-01) |     1
+(5 rows)
+</screen>
+   </para>
+
+   <para>
+    Internally, these queries are rewritten into ordinary joins and subqueries,
+    which is what <xref linkend="sql-explain"/> shows.  A temporal outer, semi,
+    or anti join looks up the matching rows for each row separately.  So for
+    large tables, there should be an index on the join columns of the other table,
+    such as a GiST index that also includes the period.
+   </para>
+  </sect2>
+
   <sect2 id="queries-window">
    <title>Window Function Processing</title>
 

@@ -1699,7 +1699,8 @@ CREATE TABLE circles (
    history of a thing out in the world, and <firstterm>system time</firstterm>
    tracks the history of the database itself.  (A database that does both is
    also called <firstterm>bitemporal</firstterm>.)  This section describes how
-   to express and manage such histories in temporal tables.
+   to express and manage such histories in temporal tables.  For joins and
+   aggregation of temporal tables, see <xref linkend="queries-temporal"/>.
   </para>
 
   <sect2 id="ddl-application-time">
