@@ -192,6 +192,91 @@ SELECT * FROM published;
 (2 rows)
 
 DROP PUBLICATION svpub_schema;
+-- the history has the replica identity FULL if the table has it, so that a row
+-- filter can use any column
+CREATE VIEW identity AS
+  SELECT relname, relreplident,
+         (SELECT array_agg(indexrelid::regclass) FROM pg_index WHERE indrelid = c.oid AND indisreplident) AS index
+    FROM pg_class c WHERE relname IN ('full_history', 'full_part_history') ORDER BY relname COLLATE "C";
+CREATE TABLE "full" (id int PRIMARY KEY, tag text, secret text)
+  WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '1 microsecond');
+CREATE TABLE full_part (id int PRIMARY KEY, tag text) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+CREATE TABLE full_part1 PARTITION OF full_part FOR VALUES IN (1);
+CREATE TABLE full_part2 PARTITION OF full_part FOR VALUES IN (2);
+SELECT * FROM identity;
+      relname      | relreplident |               index                
+-------------------+--------------+------------------------------------
+ full_history      | i            | {full_history_id_sys_end_idx}
+ full_part_history | i            | {full_part_history_id_sys_end_idx}
+(2 rows)
+
+ALTER TABLE "full" REPLICA IDENTITY FULL;
+ALTER TABLE full_part1 REPLICA IDENTITY FULL;
+SELECT * FROM identity;
+      relname      | relreplident | index 
+-------------------+--------------+-------
+ full_history      | f            | 
+ full_part_history | f            | 
+(2 rows)
+
+CREATE PUBLICATION svpub_full FOR TABLE "full" WHERE (tag = 'x');
+INSERT INTO "full" VALUES (1, 'x', 'a'), (2, 'y', 'a');
+UPDATE "full" SET secret = 'b';
+UPDATE "full" SET secret = 'c';
+REDACT HISTORY "full" (secret) WHERE id = 1;
+DELETE HISTORY FROM "full" WHERE id = 1;
+ERASE FROM "full" WHERE id = 1;
+SELECT pg_sleep(0.01);
+ pg_sleep 
+----------
+ 
+(1 row)
+
+SELECT pg_maintain_history('full');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT count(*) FROM full_history;
+ count 
+-------
+     0
+(1 row)
+
+-- and back
+ALTER TABLE "full" REPLICA IDENTITY DEFAULT;
+ALTER TABLE full_part1 REPLICA IDENTITY DEFAULT;
+SELECT * FROM identity;
+      relname      | relreplident |               index                
+-------------------+--------------+------------------------------------
+ full_history      | i            | {full_history_id_sys_end_idx}
+ full_part_history | i            | {full_part_history_id_sys_end_idx}
+(2 rows)
+
+UPDATE "full" SET secret = 'd';
+ERROR:  cannot update table "full"
+DETAIL:  Column used in the publication WHERE expression is not part of the replica identity.
+DELETE HISTORY FROM "full";
+ERROR:  cannot delete from table "full_history"
+DETAIL:  Column used in the publication WHERE expression is not part of the replica identity.
+-- a new key doesn't change that, nor does a new partition
+ALTER TABLE "full" REPLICA IDENTITY FULL;
+ALTER TABLE "full" DROP CONSTRAINT full_pkey;
+ALTER TABLE "full" ADD PRIMARY KEY (id);
+CREATE TABLE full_part3 (id int PRIMARY KEY, tag text) WITH SYSTEM VERSIONING;
+ALTER TABLE full_part3 REPLICA IDENTITY FULL;
+ALTER TABLE full_part ATTACH PARTITION full_part3 FOR VALUES IN (3);
+SELECT * FROM identity;
+      relname      | relreplident | index 
+-------------------+--------------+-------
+ full_history      | f            | 
+ full_part_history | f            | 
+(2 rows)
+
+DROP PUBLICATION svpub_full;
+DROP VIEW identity;
+DROP TABLE "full", full_part;
 -- all tables
 CREATE PUBLICATION svpub_all FOR ALL TABLES EXCEPT (TABLE cust);
 SELECT * FROM published;

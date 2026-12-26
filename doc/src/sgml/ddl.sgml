@@ -2182,7 +2182,7 @@ CREATE TABLE prices (
      belong to.  They cost time and disk space for every old version of a row.
      The one for the primary key is unique, and serves as the <link
      linkend="sql-altertable-replica-identity">replica identity</link> of the
-     history table.
+     history table, unless that of the table is <literal>FULL</literal>.
     </para>
 
     <para>
@@ -2798,6 +2798,12 @@ CREATE TABLE measurements (
      moves those old versions there that match the partition bounds.  Which
      partition a version has been in at its time doesn't matter.  Both commands
      can take a while if the history is large.
+    </para>
+
+    <para>
+     Partitions of a table with system versioning can't be <link
+     linkend="sql-createtable-unlogged">unlogged</link>.  They would be empty
+     after a crash, while the common history table isn't.
     </para>
 
     <para>
