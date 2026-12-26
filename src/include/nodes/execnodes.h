@@ -1574,6 +1574,9 @@ typedef struct ModifyTableState
 	 */
 	struct TransitionCaptureState *mt_oc_transition_capture;
 
+	/* Are there volatile functions in RETURNING? */
+	bool		mt_volatileReturning;
+
 	/* For INSERT ... ON OVERLAP { REPLACE | FILL } */
 	OnOverlapState *mt_onOverlap;
 

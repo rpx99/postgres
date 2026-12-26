@@ -39,12 +39,14 @@ typedef struct HistoryChangeCounts
 
 extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
+extern void ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo,
+										EState *estate, ItemPointer tupleid);
+extern TimestampTz ExecVersioningChangeTime(ResultRelInfo *resultRelInfo);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
 									 EState *estate);
 extern void ExecVersioningDeletePartitions(EState *estate,
 										   HistoryChange *change);
-extern void ExecVersioningBeginReplace(ResultRelInfo *resultRelInfo,
-									   EState *estate);
+extern void ExecVersioningBeginReplace(EState *estate, TimestampTz start);
 extern void ExecVersioningEndReplace(EState *estate);
 extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,

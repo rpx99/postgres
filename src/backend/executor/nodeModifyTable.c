@@ -55,6 +55,7 @@
 
 #include "access/htup_details.h"
 #include "access/sysattr.h"
+#include "access/systime.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
 #include "access/xact.h"
@@ -164,6 +165,8 @@ typedef struct ReplacedRow
 	ChangedRowKey key;			/* hash key; must be first */
 	ResultRelInfo *relinfo;
 	List	   *remaining;		/* list of range Datums */
+	TimestampTz start;			/* start of system time for them, if the table
+								 * has system versioning */
 } ReplacedRow;
 
 /*
@@ -471,6 +474,10 @@ ExecProcessReturning(ModifyTableContext *context,
 		projectReturning->pi_state.flags |= EEO_FLAG_NEW_IS_NULL;
 	else
 		projectReturning->pi_state.flags &= ~EEO_FLAG_NEW_IS_NULL;
+
+	/* Functions in there can look at the history, too */
+	if (context->mtstate->mt_volatileReturning)
+		ExecVersioningFlush(estate);
 
 	/* Compute the RETURNING expressions */
 	return ExecProject(projectReturning);
@@ -1111,6 +1118,9 @@ ExecInsert(ModifyTableContext *context,
 		if (estate->es_insert_pending_result_relations != NIL)
 			ExecPendingInserts(estate);
 
+		/* The same goes for the old versions of rows we have changed */
+		ExecVersioningFlush(estate);
+
 		if (!ExecBRInsertTriggers(estate, resultRelInfo, slot))
 		{
 			/*
@@ -1365,8 +1375,29 @@ ExecInsert(ModifyTableContext *context,
 			CHECK_FOR_INTERRUPTS();
 			if (onconflict == ONCONFLICT_OVERLAP_REPLACE)
 			{
+				TimestampTz systemtime = 0;
+
+				if (RelationIsSystemVersioned(resultRelationDesc))
+					systemtime = GetSystemTime();
+
 				/* Get the existing rows out of the way, or fail */
 				ExecReplaceOverlaps(context, resultRelInfo, slot);
+
+				/*
+				 * If that has adjusted the system time, the new row must not
+				 * start before the old ones have ended.
+				 */
+				if (RelationIsSystemVersioned(resultRelationDesc) &&
+					systemtime != GetSystemTime() &&
+					ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
+				{
+					ExecComputeStoredGenerated(resultRelInfo, estate, slot,
+											   CMD_INSERT);
+					if (resultRelInfo->ri_WithCheckOptions != NIL)
+						ExecWithCheckOptions(wco_kind, resultRelInfo, slot,
+											 estate);
+					ExecConstraints(resultRelInfo, slot, estate);
+				}
 			}
 			else if (onconflict == ONCONFLICT_OVERLAP_FILL)
 			{
@@ -1783,7 +1814,8 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 
 		if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
 		{
-			ExecVersioningBeginReplace(resultRelInfo, context->estate);
+			ExecVersioningBeginReplace(context->estate,
+									   ExecVersioningChangeTime(resultRelInfo));
 			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
 			ExecVersioningEndReplace(context->estate);
 		}
@@ -2080,6 +2112,23 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 * includes those we have deleted on behalf of another source row.
 	 */
 	tids = ExecFindOverlaps(resultRelInfo, slot, estate, estate->es_snapshot);
+
+	/*
+	 * All of them have to end at the same system time, the one when the new
+	 * row starts.  So if it has to be adjusted for any of them, do it now.
+	 */
+	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+	{
+		foreach_ptr(ItemPointerData, tid, tids)
+		{
+			ChangedRowKey key;
+
+			InitChangedRowKey(&key, resultRelInfo, tid);
+			if (hash_search(overlap->oo_replacedHash, &key, HASH_FIND, NULL) == NULL)
+				ExecVersioningPrepareChange(resultRelInfo, estate, tid);
+		}
+	}
+
 	foreach_ptr(ItemPointerData, tid, tids)
 	{
 		ChangedRowKey key;
@@ -2123,6 +2172,9 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 
 			row = hash_search(overlap->oo_replacedHash, &key, HASH_ENTER, NULL);
 			row->relinfo = resultRelInfo;
+			row->start = 0;
+			if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+				row->start = ExecVersioningChangeTime(resultRelInfo);
 
 			oldRange = slot_getattr(existing, fpoState->fp_rangeAttno, &isnull);
 			Assert(!isnull);
@@ -2190,7 +2242,13 @@ ExecInsertReplaceLeftovers(ModifyTableContext *context)
 			if (OidIsValid(overlap->oo_rangeDomain))
 				domain_check(leftover, false, overlap->oo_rangeDomain, NULL, NULL);
 
+			/*
+			 * The system time can have been adjusted since we deleted the
+			 * row, but what is left of it must go on without a gap.
+			 */
+			ExecVersioningBeginReplace(context->estate, row->start);
 			ExecInsertLeftover(context, resultRelInfo, existing, leftover);
+			ExecVersioningEndReplace(context->estate);
 		}
 	}
 
@@ -2567,6 +2625,9 @@ ExecDeletePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		/* Flush any pending inserts, so rows are visible to the triggers */
 		if (context->estate->es_insert_pending_result_relations != NIL)
 			ExecPendingInserts(context->estate);
+
+		/* The same goes for the old versions of rows we have changed */
+		ExecVersioningFlush(context->estate);
 
 		return ExecBRDeleteTriggers(context->estate, context->epqstate,
 									resultRelInfo, tupleid, oldtuple,
@@ -3223,7 +3284,8 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 
 	/* Tuple routing starts from the root table. */
 	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-		ExecVersioningBeginReplace(resultRelInfo, estate);
+		ExecVersioningBeginReplace(estate,
+								   ExecVersioningChangeTime(resultRelInfo));
 	context->cpUpdateReturningSlot =
 		ExecInsert(context, mtstate->rootResultRelInfo, slot, canSetTag,
 				   inserted_tuple, insert_destrel);
@@ -3279,6 +3341,9 @@ ExecUpdatePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		/* Flush any pending inserts, so rows are visible to the triggers */
 		if (context->estate->es_insert_pending_result_relations != NIL)
 			ExecPendingInserts(context->estate);
+
+		/* The same goes for the old versions of rows we have changed */
+		ExecVersioningFlush(context->estate);
 
 		return ExecBRUpdateTriggers(context->estate, context->epqstate,
 									resultRelInfo, tupleid, oldtuple, slot,
@@ -6589,6 +6654,9 @@ ExecInitModifyTable(ModifyTable *node, EState *estate, int eflags)
 		if (mtstate->ps.ps_ExprContext == NULL)
 			ExecAssignExprContext(estate, &mtstate->ps);
 		econtext = mtstate->ps.ps_ExprContext;
+
+		mtstate->mt_volatileReturning =
+			contain_volatile_functions((Node *) returningLists);
 
 		/*
 		 * Build a projection for each result rel.
