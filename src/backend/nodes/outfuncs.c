@@ -523,6 +523,7 @@ _outRangeTblEntry(StringInfo str, const RangeTblEntry *node)
 		case RTE_SUBQUERY:
 			WRITE_NODE_FIELD(subquery);
 			WRITE_BOOL_FIELD(security_barrier);
+			WRITE_ENUM_FIELD(periodKind, RTEPeriodKind);
 			/* we re-use these RELATION fields, too: */
 			WRITE_OID_FIELD(relid);
 			WRITE_BOOL_FIELD(inh);

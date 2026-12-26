@@ -1735,6 +1735,9 @@ exprLocation(const Node *expr)
 		case T_RangeTableSample:
 			loc = ((const RangeTableSample *) expr)->location;
 			break;
+		case T_OverlappingPeriod:
+			loc = ((const OverlappingPeriod *) expr)->location;
+			break;
 		case T_RangeForPeriod:
 			loc = exprLocation(((const RangeForPeriod *) expr)->relation);
 			break;
@@ -4304,6 +4307,8 @@ raw_expression_tree_walker_impl(Node *node,
 					return true;
 				if (WALK(join->alias))
 					return true;
+				if (WALK(join->overlapping))
+					return true;
 				/* using list is deemed uninteresting */
 			}
 			break;
@@ -4619,6 +4624,16 @@ raw_expression_tree_walker_impl(Node *node,
 				if (WALK(rts->args))
 					return true;
 				if (WALK(rts->repeatable))
+					return true;
+			}
+			break;
+		case T_OverlappingPeriod:
+			{
+				OverlappingPeriod *op = (OverlappingPeriod *) node;
+
+				if (WALK(op->left))
+					return true;
+				if (WALK(op->right))
 					return true;
 			}
 			break;

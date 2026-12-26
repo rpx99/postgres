@@ -3879,6 +3879,9 @@ transformLockingClause(ParseState *pstate, Query *qry, LockingClause *lc,
 			++i;
 			if (!rte->inFromCl)
 				continue;
+			/* The result of OVERLAPPING PERIOD contains no table */
+			if (rte->periodKind != RTE_PERIOD_NONE)
+				continue;
 			switch (rte->rtekind)
 			{
 				case RTE_RELATION:

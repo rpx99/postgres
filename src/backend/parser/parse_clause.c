@@ -42,10 +42,12 @@
 #include "parser/parse_target.h"
 #include "parser/parse_type.h"
 #include "parser/parser.h"
+#include "parser/parsetree.h"
 #include "rewrite/rewriteManip.h"
 #include "rewrite/rewritePeriod.h"
 #include "utils/builtins.h"
 #include "utils/catcache.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/syscache.h"
@@ -59,6 +61,13 @@ static int	extractRemainingColumns(ParseState *pstate,
 									ParseNamespaceColumn *res_nscolumns);
 static Node *transformJoinUsingClause(ParseState *pstate,
 									  List *leftVars, List *rightVars);
+static Node *transformSystemTimeRef(ParseState *pstate, ColumnRef *cref);
+static Node *transformOverlappingRef(ParseState *pstate, Node *ref,
+									 ParseExprKind exprKind, int *varno);
+static Node *transformOverlappingJoin(ParseState *pstate,
+									  OverlappingPeriod *op, JoinExpr *j);
+static ParseNamespaceItem *addPeriodResult(ParseState *pstate, Node *expr,
+										   char *name, RTEPeriodKind kind);
 static Node *transformJoinOnClause(ParseState *pstate, JoinExpr *j,
 								   List *namespace);
 static ParseNamespaceItem *transformTableEntry(ParseState *pstate, RangeVar *r);
@@ -393,6 +402,235 @@ transformJoinOnClause(ParseState *pstate, JoinExpr *j, List *namespace)
 	pstate->p_namespace = save_namespace;
 
 	return result;
+}
+
+/*
+ * joinTreeContainsRel()
+ *	  Is this RT index one of the relations or joins in a FROM item?
+ */
+static bool
+joinTreeContainsRel(Node *n, int varno)
+{
+	if (IsA(n, RangeTblRef))
+		return ((RangeTblRef *) n)->rtindex == varno;
+	else
+	{
+		/* Note: we can't see FromExpr here */
+		JoinExpr   *j = castNode(JoinExpr, n);
+
+		return j->rtindex == varno ||
+			joinTreeContainsRel(j->larg, varno) ||
+			joinTreeContainsRel(j->rarg, varno);
+	}
+}
+
+/*
+ * transformSystemTimeRef()
+ *	  If a period is the system time of a table, make a range of it.
+ *
+ * Unlike other periods, this one has no range column.  The result is NULL if
+ * the name refers to something else, such as a column named system_time.
+ */
+static Node *
+transformSystemTimeRef(ParseState *pstate, ColumnRef *cref)
+{
+	ParseNamespaceItem *nsitem = NULL;
+	FormData_pg_period period;
+	Var		   *bounds[2];
+	int			nfields = list_length(cref->fields);
+
+	if (nfields > 3 || !IsA(llast(cref->fields), String) ||
+		strcmp(strVal(llast(cref->fields)), SYSTEM_PERIOD_NAME) != 0)
+		return NULL;
+
+	if (nfields == 1)
+	{
+		if (colNameToVar(pstate, SYSTEM_PERIOD_NAME, true,
+						 cref->location) != NULL)
+			return NULL;
+		foreach_ptr(ParseNamespaceItem, item, pstate->p_namespace)
+		{
+			if (item->p_rte->rtekind != RTE_RELATION ||
+				!GetSystemPeriod(item->p_rte->relid, &period))
+				continue;
+			if (nsitem != NULL)
+				ereport(ERROR,
+						(errcode(ERRCODE_AMBIGUOUS_COLUMN),
+						 errmsg("reference to period \"%s\" is ambiguous",
+								SYSTEM_PERIOD_NAME),
+						 parser_errposition(pstate, cref->location)));
+			nsitem = item;
+		}
+	}
+	else
+	{
+		int			sublevels_up;
+
+		nsitem = refnameNamespaceItem(pstate,
+									  nfields == 3 ?
+									  strVal(linitial(cref->fields)) : NULL,
+									  strVal(list_nth(cref->fields, nfields - 2)),
+									  cref->location, &sublevels_up);
+		if (nsitem == NULL || sublevels_up != 0 ||
+			nsitem->p_rte->rtekind != RTE_RELATION ||
+			scanNSItemForColumn(pstate, nsitem, 0, SYSTEM_PERIOD_NAME,
+								cref->location) != NULL)
+			return NULL;
+	}
+
+	if (nsitem == NULL || !GetSystemPeriod(nsitem->p_rte->relid, &period))
+		return NULL;
+
+	bounds[0] = buildVarFromNSColumn(pstate,
+									 nsitem->p_nscolumns + period.perstart - 1);
+	bounds[1] = buildVarFromNSColumn(pstate,
+									 nsitem->p_nscolumns + period.perend - 1);
+	for (int i = 0; i < 2; i++)
+	{
+		bounds[i]->location = cref->location;
+		markVarForSelectPriv(pstate, bounds[i]);
+	}
+
+	return (Node *) makeFuncExpr(F_TSTZRANGE_TIMESTAMPTZ_TIMESTAMPTZ,
+								 TSTZRANGEOID,
+								 list_make2(bounds[0], bounds[1]),
+								 InvalidOid, InvalidOid,
+								 COERCE_EXPLICIT_CALL);
+}
+
+/*
+ * transformOverlappingRef()
+ *	  Transform the name of a period in OVERLAPPING PERIOD.
+ *
+ * The result is an expression with a range type.  *varno is set to the relation
+ * that the period belongs to.
+ */
+static Node *
+transformOverlappingRef(ParseState *pstate, Node *ref, ParseExprKind exprKind,
+						int *varno)
+{
+	Node	   *result;
+	Var		   *var;
+	Oid			basetype;
+
+	result = transformSystemTimeRef(pstate, castNode(ColumnRef, ref));
+	if (result != NULL)
+	{
+		var = linitial_node(Var, ((FuncExpr *) result)->args);
+		*varno = var->varno;
+		return result;
+	}
+
+	result = transformExpr(pstate, ref, exprKind);
+	if (!IsA(result, Var) || ((Var *) result)->varlevelsup != 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+				 errmsg("OVERLAPPING PERIOD needs a period or range column of a table in the same FROM clause"),
+				 parser_errposition(pstate, exprLocation(ref))));
+	var = (Var *) result;
+	*varno = var->varno;
+
+	basetype = getBaseType(var->vartype);
+	if (!type_is_range(basetype))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("OVERLAPPING PERIOD needs a period or range column, not type %s",
+						format_type_be(var->vartype)),
+				 parser_errposition(pstate, exprLocation(ref))));
+
+	/* Look through a domain */
+	if (basetype != var->vartype)
+		result = coerce_type(pstate, result, var->vartype, basetype, -1,
+							 COERCION_IMPLICIT, COERCE_IMPLICIT_CAST, -1);
+
+	return result;
+}
+
+/*
+ * transformOverlappingJoin()
+ *	  Transform the two periods of a temporal join.
+ *
+ * Returns the expression for their common part.  This must be called while
+ * p_namespace is that of the join's ON clause.
+ */
+static Node *
+transformOverlappingJoin(ParseState *pstate, OverlappingPeriod *op,
+						 JoinExpr *j)
+{
+	Node	   *left,
+			   *right;
+	int			lvarno,
+				rvarno;
+	FuncExpr   *result;
+
+	/* The rewriter can duplicate the condition */
+	if (contain_volatile_functions(j->quals))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the condition of a temporal join cannot contain volatile functions"),
+				 parser_errposition(pstate, exprLocation(j->quals))));
+
+	left = transformOverlappingRef(pstate, op->left, EXPR_KIND_JOIN_ON,
+								   &lvarno);
+	right = transformOverlappingRef(pstate, op->right, EXPR_KIND_JOIN_ON,
+									&rvarno);
+
+	/* As in ON, the user need not care about which side is which */
+	if (joinTreeContainsRel(j->rarg, lvarno) &&
+		joinTreeContainsRel(j->larg, rvarno))
+	{
+		Node	   *tmp = left;
+
+		left = right;
+		right = tmp;
+	}
+	else if (!joinTreeContainsRel(j->larg, lvarno) ||
+			 !joinTreeContainsRel(j->rarg, rvarno))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+				 errmsg("OVERLAPPING PERIOD needs one period of each side of the join"),
+				 parser_errposition(pstate, op->location)));
+
+	if (exprType(left) != exprType(right))
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("OVERLAPPING PERIOD needs periods of the same type, not %s and %s",
+						format_type_be(exprType(left)),
+						format_type_be(exprType(right))),
+				 parser_errposition(pstate, op->location)));
+
+	result = makeFuncExpr(F_RANGE_INTERSECT, exprType(left),
+						  list_make2(left, right),
+						  InvalidOid, InvalidOid, COERCE_EXPLICIT_CALL);
+
+	return (Node *) result;
+}
+
+/*
+ * addPeriodResult()
+ *	  Make the RTE that provides the result of OVERLAPPING PERIOD.
+ *
+ * See RTEPeriodKind.
+ */
+static ParseNamespaceItem *
+addPeriodResult(ParseState *pstate, Node *expr, char *name, RTEPeriodKind kind)
+{
+	ParseNamespaceItem *nsitem;
+	Query	   *subquery = makeNode(Query);
+
+	IncrementVarSublevelsUp(expr, 1, 0);
+
+	subquery->commandType = CMD_SELECT;
+	subquery->querySource = QSRC_ORIGINAL;
+	subquery->canSetTag = true;
+	subquery->targetList = list_make1(makeTargetEntry((Expr *) expr, 1, name,
+													  false));
+	subquery->jointree = makeFromExpr(NIL, NULL);
+
+	nsitem = addRangeTableEntryForSubquery(pstate, subquery, NULL, true, true);
+	nsitem->p_rte->periodKind = kind;
+
+	return nsitem;
 }
 
 /*
@@ -1329,9 +1567,37 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 				   *r_nscolumns,
 				   *res_nscolumns;
 		int			res_colindex;
+		OverlappingPeriod *overlapping = j->overlapping;
+		Alias	   *outer_alias = j->alias;
+		Node	   *common_period = NULL;
+		bool		left_only = (j->jointype == JOIN_SEMI ||
+								 j->jointype == JOIN_ANTI);
 		bool		lateral_ok;
 		int			sv_namespace_length;
+		int			l_namespace_length;
+		int			r_first_rtindex;
 		int			k;
+
+		if (left_only && overlapping == NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			/*------
+			  translator: %s is LEFT SEMI JOIN or LEFT ANTI JOIN */
+					 errmsg("%s is only supported with OVERLAPPING PERIOD",
+							j->jointype == JOIN_SEMI ?
+							"LEFT SEMI JOIN" : "LEFT ANTI JOIN"),
+					 errhint("Use EXISTS or NOT EXISTS instead."),
+					 parser_errposition(pstate, exprLocation(j->rarg))));
+
+		/*
+		 * A temporal join becomes two joins, see RTEPeriodKind.  This is the
+		 * inner one, so that an alias belongs to the other one.
+		 */
+		if (overlapping != NULL)
+		{
+			j->overlapping = NULL;
+			j->alias = NULL;
+		}
 
 		/*
 		 * Recursively process the left subtree, then the right.  We must do
@@ -1353,13 +1619,15 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 		 * Notice that we don't require the merged namespace list to be
 		 * conflict-free.  See the comments for scanNameSpaceForRefname().
 		 */
-		lateral_ok = (j->jointype == JOIN_INNER || j->jointype == JOIN_LEFT);
+		lateral_ok = (j->jointype == JOIN_INNER || j->jointype == JOIN_LEFT ||
+					  left_only);
 		setNamespaceLateralState(l_namespace, true, lateral_ok);
 
 		sv_namespace_length = list_length(pstate->p_namespace);
 		pstate->p_namespace = list_concat(pstate->p_namespace, l_namespace);
 
 		/* And now we can process the RHS */
+		r_first_rtindex = list_length(pstate->p_rtable) + 1;
 		j->rarg = transformFromClauseItem(pstate, j->rarg,
 										  &r_nsitem,
 										  &r_namespace);
@@ -1378,6 +1646,7 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 		/*
 		 * Generate combined namespace info for possible use below.
 		 */
+		l_namespace_length = list_length(l_namespace);
 		my_namespace = list_concat(l_namespace, r_namespace);
 
 		/*
@@ -1576,6 +1845,28 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 			/* CROSS JOIN: no quals */
 		}
 
+		/* Transform the periods, which see the same names as an ON clause */
+		if (overlapping != NULL)
+		{
+			List	   *save_namespace = pstate->p_namespace;
+
+			setNamespaceLateralState(my_namespace, false, true);
+			pstate->p_namespace = my_namespace;
+			common_period = transformOverlappingJoin(pstate, overlapping, j);
+			pstate->p_namespace = save_namespace;
+		}
+
+		/*
+		 * Nobody else sees the right side of a semi or anti join.  As in the
+		 * case of EXISTS, a locking clause doesn't apply to it either.
+		 */
+		if (left_only)
+		{
+			my_namespace = list_truncate(my_namespace, l_namespace_length);
+			for (int i = r_first_rtindex; i <= list_length(pstate->p_rtable); i++)
+				rt_fetch(i, pstate->p_rtable)->inFromCl = false;
+		}
+
 		/*
 		 * If this is an outer join, now mark the appropriate child RTEs as
 		 * being nulled by this join.  We have finished processing the child
@@ -1597,6 +1888,8 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 		switch (j->jointype)
 		{
 			case JOIN_INNER:
+			case JOIN_SEMI:
+			case JOIN_ANTI:
 				break;
 			case JOIN_LEFT:
 				markRelsAsNulledBy(pstate, j->rarg, j->rtindex);
@@ -1696,11 +1989,12 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 									l_nscolumns, l_colnames, &l_colnos,
 									&res_colnames, &res_colvars,
 									res_nscolumns + res_colindex);
-		res_colindex +=
-			extractRemainingColumns(pstate,
-									r_nscolumns, r_colnames, &r_colnos,
-									&res_colnames, &res_colvars,
-									res_nscolumns + res_colindex);
+		if (!left_only)
+			res_colindex +=
+				extractRemainingColumns(pstate,
+										r_nscolumns, r_colnames, &r_colnos,
+										&res_colnames, &res_colvars,
+										res_nscolumns + res_colindex);
 
 		/* If join has an alias, it syntactically hides all inputs */
 		if (j->alias)
@@ -1768,6 +2062,77 @@ transformFromClauseItem(ParseState *pstate, Node *n,
 			/* Per SQL, we must check for alias conflicts */
 			checkNameSpaceConflicts(pstate, list_make1(jnsitem), my_namespace);
 			my_namespace = lappend(my_namespace, jnsitem);
+		}
+
+		/*
+		 * If it's a temporal join, make the outer join of the two, which adds
+		 * the common period as the last column.
+		 */
+		if (overlapping != NULL)
+		{
+			ParseNamespaceItem *pnsitem;
+			RangeTblRef *rtr;
+			JoinExpr   *inner = j;
+
+			setNamespaceColumnVisibility(my_namespace, false);
+
+			pnsitem = addPeriodResult(pstate, common_period,
+									  overlapping->name, RTE_PERIOD_JOIN);
+			rtr = makeNode(RangeTblRef);
+			rtr->rtindex = pnsitem->p_rtindex;
+
+			j = makeNode(JoinExpr);
+			j->jointype = JOIN_INNER;
+			j->larg = (Node *) inner;
+			j->rarg = (Node *) rtr;
+			j->alias = outer_alias;
+			j->rtindex = list_length(pstate->p_rtable) + 1;
+
+			l_colnos = NIL;
+			r_colnos = NIL;
+			res_colnames = NIL;
+			res_colvars = NIL;
+			res_nscolumns = (ParseNamespaceColumn *)
+				palloc0((list_length(nsitem->p_names->colnames) + 1) *
+						sizeof(ParseNamespaceColumn));
+			res_colindex =
+				extractRemainingColumns(pstate,
+										nsitem->p_nscolumns,
+										nsitem->p_names->colnames, &l_colnos,
+										&res_colnames, &res_colvars,
+										res_nscolumns);
+			res_colindex +=
+				extractRemainingColumns(pstate,
+										pnsitem->p_nscolumns,
+										pnsitem->p_names->colnames, &r_colnos,
+										&res_colnames, &res_colvars,
+										res_nscolumns + res_colindex);
+			if (j->alias)
+			{
+				for (k = 0; k < res_colindex; k++)
+				{
+					res_nscolumns[k].p_varnosyn = j->rtindex;
+					res_nscolumns[k].p_varattnosyn = k + 1;
+				}
+			}
+
+			nsitem = addRangeTableEntryForJoin(pstate,
+											   res_colnames,
+											   res_nscolumns,
+											   j->jointype,
+											   0,
+											   res_colvars,
+											   l_colnos,
+											   r_colnos,
+											   NULL,
+											   j->alias,
+											   true);
+			Assert(j->rtindex == nsitem->p_rtindex);
+
+			/* Fill in p_joinexprs up to the new join, as above */
+			for (k = list_length(pstate->p_joinexprs) + 1; k < j->rtindex; k++)
+				pstate->p_joinexprs = lappend(pstate->p_joinexprs, NULL);
+			pstate->p_joinexprs = lappend(pstate->p_joinexprs, j);
 		}
 
 		/*
@@ -1895,6 +2260,8 @@ buildMergedJoinVar(ParseState *pstate, JoinType jointype,
 	switch (jointype)
 	{
 		case JOIN_INNER:
+		case JOIN_SEMI:
+		case JOIN_ANTI:
 
 			/*
 			 * We can use either var; prefer non-coerced one if available.

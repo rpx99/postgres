@@ -1792,6 +1792,7 @@ ModifyTablePath
 ModifyTableState
 MonotonicFunction
 MorphOpaque
+MovedInput
 MultiAssignRef
 MultiSortSupport
 MultiSortSupportData
@@ -1919,6 +1920,7 @@ OuterJoinClauseInfo
 OutputPluginCallbacks
 OutputPluginOptions
 OutputPluginOutputType
+OverlappingPeriod
 OverridingKind
 PACE_HEADER
 PACL
@@ -2511,6 +2513,7 @@ QuerySource
 QueueBackendStatus
 QueuePosition
 QuitSignalReason
+RTEPeriodKind
 RangeForPeriod
 RBTNode
 RBTOrderControl
@@ -3693,6 +3696,7 @@ cmpEntriesArg
 codes_t
 collation_cache_entry
 collation_cache_hash
+collect_vars_context
 color
 colormaprange
 compare_context
@@ -4264,10 +4268,12 @@ remoteConnHashEnt
 remoteDep
 remove_nulling_relids_context
 rendezvousHashEntry
+renumber_context
 rep
 replace_for_portion_of_context
 replace_rte_variables_callback
 replace_rte_variables_context
+replace_vars_context
 report_error_fn
 ret_type
 rewind_source

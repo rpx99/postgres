@@ -39,6 +39,7 @@
 #include "rewrite/rewriteDefine.h"
 #include "rewrite/rewriteHandler.h"
 #include "rewrite/rewriteManip.h"
+#include "rewrite/rewriteOverlapping.h"
 #include "rewrite/rewritePeriod.h"
 #include "rewrite/rewriteSearchCycle.h"
 #include "rewrite/rowsecurity.h"
@@ -2528,6 +2529,13 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 
 		table_close(rel, NoLock);
 	}
+
+	/*
+	 * Finally, expand temporal joins.  This moves tables into
+	 * subqueries and can duplicate them, so it's best to have done everything
+	 * else about them before.
+	 */
+	RewriteOverlapping(parsetree);
 
 	return parsetree;
 }

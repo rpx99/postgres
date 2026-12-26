@@ -769,6 +769,21 @@ typedef struct PeriodSelection
 } PeriodSelection;
 
 /*
+ * OverlappingPeriod - OVERLAPPING PERIOD appearing in a raw parse tree
+ *
+ * In a JoinExpr, this makes a temporal join.  Parse analysis replaces it by a
+ * subquery in FROM, see RTEPeriodKind.
+ */
+typedef struct OverlappingPeriod
+{
+	NodeTag		type;
+	Node	   *left;			/* ColumnRef for the period of the left side */
+	Node	   *right;			/* ditto for the right side */
+	char	   *name;			/* name of the resulting period */
+	ParseLoc	location;		/* token location, or -1 if unknown */
+} OverlappingPeriod;
+
+/*
  * RangeForPeriod - period clauses appearing in a raw FROM clause
  *
  * This node, appearing only in raw parse trees, is wrapped around the node
@@ -1154,6 +1169,22 @@ typedef enum RTEKind
 	RTE_GROUP,					/* the grouping step */
 } RTEKind;
 
+/*
+ * RTEPeriodKind -
+ *	  tells whether a subquery RTE stands for the result of OVERLAPPING PERIOD
+ *
+ * The subquery is LATERAL, has no FROM, and has a single output column.  The
+ * RTE is the right side of an inner join without quals, whose left side is the
+ * JoinExpr of the temporal join itself.  Its column is a call of
+ * range_intersect() with the periods of both sides.  That's not what a user
+ * gets to see: the rewriter replaces all this, see rewriteOverlapping.c.
+ */
+typedef enum RTEPeriodKind
+{
+	RTE_PERIOD_NONE,			/* an ordinary RTE */
+	RTE_PERIOD_JOIN,			/* common period of a temporal join */
+} RTEPeriodKind;
+
 typedef struct RangeTblEntry
 {
 	pg_node_attr(custom_read_write)
@@ -1245,6 +1276,8 @@ typedef struct RangeTblEntry
 	Query	   *subquery;
 	/* is from security_barrier view? */
 	bool		security_barrier pg_node_attr(query_jumble_ignore);
+	/* is it the result of OVERLAPPING PERIOD?  (until the rewriter) */
+	RTEPeriodKind periodKind;
 
 	/*
 	 * Fields valid for a join RTE (else NULL/zero):

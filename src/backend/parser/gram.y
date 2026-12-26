@@ -277,6 +277,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	struct SelectLimit *selectlimit;
 	SetQuantifier setquantifier;
 	struct GroupClause *groupclause;
+	struct OverlappingPeriod *overlapping;
 	MergeMatchKind mergematch;
 	MergeWhenClause *mergewhen;
 	struct KeyActions *keyactions;
@@ -569,6 +570,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <selem>	stats_param
 %type <node>	table_ref
 %type <jexpr>	joined_table
+%type <overlapping> opt_overlapping_period
 %type <range>	relation_expr
 %type <range>	extended_relation_expr
 %type <range>	relation_expr_opt_alias
@@ -731,7 +733,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 /* ordinary key words in alphabetical order */
 %token <keyword> ABORT_P ABSENT ABSOLUTE_P ACCESS ACTION ADD_P ADMIN AFTER
-	AGGREGATE ALL ALSO ALTER ALWAYS ANALYSE ANALYZE AND ANY ARRAY AS ASC
+	AGGREGATE ALL ALSO ALTER ALWAYS ANALYSE ANALYZE AND ANTI ANY ARRAY AS ASC
 	ASENSITIVE ASSERTION ASSIGNMENT ASYMMETRIC ATOMIC AT ATTACH ATTRIBUTE AUTHORIZATION
 
 	BACKWARD BEFORE BEGIN_P BETWEEN BIGINT BINARY BIT
@@ -786,7 +788,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLY OPERATOR OPTION OPTIONS OR
 	ORDER ORDINALITY OTHERS OUT_P OUTER_P
-	OVER OVERLAP OVERLAPS OVERLAY OVERRIDING OWNED OWNER
+	OVER OVERLAP OVERLAPPING OVERLAPS OVERLAY OVERRIDING OWNED OWNER
 
 	PARALLEL PARAMETER PARSER PARTIAL PARTITION PASSING PASSWORD PATH
 	PERIOD PLACING PLAN PLANS POLICY PORTION
@@ -801,7 +803,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	ROUTINE ROUTINES ROW ROWS RULE
 
 	SAVEPOINT SCALAR SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT
-	SEQUENCE SEQUENCES
+	SEMI SEQUENCE SEQUENCES
 	SERIALIZABLE SERVER SESSION SESSION_USER SET SETS SETOF SHARE SHOW
 	SIMILAR SIMPLE SKIP SMALLINT SNAPSHOT SOME SOURCE SQL_P STABLE STANDALONE_P
 	START STATEMENT STATISTICS STDIN STDOUT STORAGE STORED STRICT_P STRING_P STRIP_P
@@ -14473,7 +14475,7 @@ joined_table:
 					n->quals = NULL;
 					$$ = n;
 				}
-			| table_ref join_type JOIN table_ref join_qual
+			| table_ref join_type JOIN table_ref join_qual opt_overlapping_period
 				{
 					JoinExpr   *n = makeNode(JoinExpr);
 
@@ -14492,9 +14494,10 @@ joined_table:
 						/* ON clause */
 						n->quals = $5;
 					}
+					n->overlapping = $6;
 					$$ = n;
 				}
-			| table_ref JOIN table_ref join_qual
+			| table_ref JOIN table_ref join_qual opt_overlapping_period
 				{
 					/* letting join_type reduce to empty doesn't work */
 					JoinExpr   *n = makeNode(JoinExpr);
@@ -14514,6 +14517,7 @@ joined_table:
 						/* ON clause */
 						n->quals = $4;
 					}
+					n->overlapping = $5;
 					$$ = n;
 				}
 			| table_ref NATURAL join_type JOIN table_ref
@@ -14627,6 +14631,8 @@ join_type:	FULL opt_outer							{ $$ = JOIN_FULL; }
 			| LEFT opt_outer						{ $$ = JOIN_LEFT; }
 			| RIGHT opt_outer						{ $$ = JOIN_RIGHT; }
 			| INNER_P								{ $$ = JOIN_INNER; }
+			| LEFT SEMI								{ $$ = JOIN_SEMI; }
+			| LEFT ANTI								{ $$ = JOIN_ANTI; }
 		;
 
 /* OUTER is just noise... */
@@ -14654,6 +14660,22 @@ join_qual: USING '(' name_list ')' opt_alias_clause_for_join_using
 				{
 					$$ = $2;
 				}
+		;
+
+/*
+ * OVERLAPPING PERIOD makes a temporal join.  Here we can still have a join
+ * type for which it isn't optional; parse analysis complains in that case.
+ */
+opt_overlapping_period:
+			OVERLAPPING PERIOD '(' columnref ',' columnref ')' AS ColId
+				{
+					$$ = makeNode(OverlappingPeriod);
+					$$->left = $4;
+					$$->right = $6;
+					$$->name = $9;
+					$$->location = @1;
+				}
+			| /*EMPTY*/								{ $$ = NULL; }
 		;
 
 
@@ -18615,6 +18637,7 @@ unreserved_keyword:
 			| ALSO
 			| ALTER
 			| ALWAYS
+			| ANTI
 			| ASENSITIVE
 			| ASSERTION
 			| ASSIGNMENT
@@ -18804,6 +18827,7 @@ unreserved_keyword:
 			| OTHERS
 			| OVER
 			| OVERLAP
+			| OVERLAPPING
 			| OVERRIDING
 			| OWNED
 			| OWNER
@@ -18872,6 +18896,7 @@ unreserved_keyword:
 			| SEARCH
 			| SECOND_P
 			| SECURITY
+			| SEMI
 			| SEQUENCE
 			| SEQUENCES
 			| SERIALIZABLE
@@ -19178,6 +19203,7 @@ bare_label_keyword:
 			| ANALYSE
 			| ANALYZE
 			| AND
+			| ANTI
 			| ANY
 			| ASC
 			| ASENSITIVE
@@ -19447,6 +19473,7 @@ bare_label_keyword:
 			| OUT_P
 			| OUTER_P
 			| OVERLAP
+			| OVERLAPPING
 			| OVERLAY
 			| OVERRIDING
 			| OWNED
@@ -19522,6 +19549,7 @@ bare_label_keyword:
 			| SEARCH
 			| SECURITY
 			| SELECT
+			| SEMI
 			| SEQUENCE
 			| SEQUENCES
 			| SERIALIZABLE

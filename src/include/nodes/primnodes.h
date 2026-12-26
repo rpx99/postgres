@@ -2347,6 +2347,10 @@ typedef struct RangeTblRef
  * Its column alias list includes only the common column names from USING,
  * and it does not restrict visibility of the join's input tables.
  *
+ * overlapping is only used in raw parse trees, for a temporal join.  Such a
+ * join can also have the jointype JOIN_SEMI or JOIN_ANTI.  This remains so
+ * after parse analysis, until the rewriter replaces it.  See RTEPeriodKind.
+ *
  * During parse analysis, an RTE is created for the Join, and its index
  * is filled into rtindex.  This RTE is present mainly so that Vars can
  * be created that refer to the outputs of the join.  The planner sometimes
@@ -2370,6 +2374,8 @@ typedef struct JoinExpr
 	Node	   *quals;
 	/* user-written alias clause, if any */
 	Alias	   *alias pg_node_attr(query_jumble_ignore);
+	/* OVERLAPPING PERIOD, only in raw parse trees */
+	struct OverlappingPeriod *overlapping pg_node_attr(query_jumble_ignore);
 	/* RT index assigned for join, or 0 */
 	int			rtindex;
 } JoinExpr;

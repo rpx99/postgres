@@ -1018,9 +1018,11 @@ searchRangeTableForCol(ParseState *pstate, const char *alias, const char *colnam
 			 * Typically, it is not useful to look for matches within join
 			 * RTEs; they effectively duplicate other RTEs for our purposes,
 			 * and if a match is chosen from a join RTE, an unhelpful alias is
-			 * displayed in the final diagnostic message.
+			 * displayed in the final diagnostic message.  The same goes for
+			 * the RTE that holds the result of OVERLAPPING PERIOD.
 			 */
-			if (rte->rtekind == RTE_JOIN)
+			if (rte->rtekind == RTE_JOIN ||
+				rte->periodKind != RTE_PERIOD_NONE)
 				continue;
 
 			/*

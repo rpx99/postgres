@@ -4,6 +4,7 @@ backend_sources += files(
   'rewriteDefine.c',
   'rewriteHandler.c',
   'rewriteManip.c',
+  'rewriteOverlapping.c',
   'rewritePeriod.c',
   'rewriteRemove.c',
   'rewriteSearchCycle.c',

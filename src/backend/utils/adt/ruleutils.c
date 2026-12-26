@@ -380,6 +380,8 @@ static void set_deparse_for_query(deparse_namespace *dpns, Query *query,
 								  List *parent_namespaces);
 static void set_simple_column_names(deparse_namespace *dpns);
 static bool has_dangerous_join_using(deparse_namespace *dpns, Node *jtnode);
+static bool has_period_result(Query *query);
+static void set_period_result_names(deparse_namespace *dpns);
 static void set_using_names(deparse_namespace *dpns, Node *jtnode,
 							List *parentUsing);
 static void set_relation_column_names(deparse_namespace *dpns,
@@ -429,6 +431,7 @@ static void get_merge_query_def(Query *query, deparse_context *context);
 static void get_utility_query_def(Query *query, deparse_context *context);
 static char *get_lock_clause_strength(LockClauseStrength strength);
 static void get_basic_select_query(Query *query, deparse_context *context);
+static void get_overlapping_ref(Node *expr, deparse_context *context);
 static void get_target_list(List *targetList, deparse_context *context);
 static void get_returning_clause(Query *query, deparse_context *context);
 static void get_setop_query(Node *setOp, Query *query,
@@ -3977,6 +3980,11 @@ set_rtable_names(deparse_namespace *dpns, List *parent_namespaces,
 			/* Unnamed join has no refname */
 			refname = NULL;
 		}
+		else if (rte->periodKind != RTE_PERIOD_NONE)
+		{
+			/* Neither has the result of OVERLAPPING PERIOD */
+			refname = NULL;
+		}
 		else
 		{
 			/* Otherwise use whatever the parser assigned */
@@ -4073,13 +4081,18 @@ set_deparse_for_query(deparse_namespace *dpns, Query *query,
 	{
 		/* Detect whether global uniqueness of USING names is needed */
 		dpns->unique_using =
-			has_dangerous_join_using(dpns, (Node *) query->jointree);
+			has_dangerous_join_using(dpns, (Node *) query->jointree) ||
+			has_period_result(query);
 
 		/*
 		 * Select names for columns merged by USING, via a recursive pass over
 		 * the query jointree.
 		 */
 		set_using_names(dpns, (Node *) query->jointree, NIL);
+
+		/* Results of OVERLAPPING PERIOD need globally unique names, too */
+		if (dpns->unique_using)
+			set_period_result_names(dpns);
 	}
 
 	/*
@@ -4206,6 +4219,51 @@ has_dangerous_join_using(deparse_namespace *dpns, Node *jtnode)
 		elog(ERROR, "unrecognized node type: %d",
 			 (int) nodeTag(jtnode));
 	return false;
+}
+
+/*
+ * has_period_result: does the query have an OVERLAPPING PERIOD clause?
+ */
+static bool
+has_period_result(Query *query)
+{
+	foreach_node(RangeTblEntry, rte, query->rtable)
+	{
+		if (rte->periodKind != RTE_PERIOD_NONE)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * set_period_result_names: select names for results of OVERLAPPING PERIOD
+ *
+ * Like some merged columns of an unnamed JOIN USING, they can only be
+ * referenced by an unqualified name.  So treat them in the same way as
+ * set_using_names() does if unique_using is true.
+ */
+static void
+set_period_result_names(deparse_namespace *dpns)
+{
+	ListCell   *lc;
+	ListCell   *lc2;
+
+	forboth(lc, dpns->rtable, lc2, dpns->rtable_columns)
+	{
+		RangeTblEntry *rte = (RangeTblEntry *) lfirst(lc);
+		deparse_columns *colinfo = (deparse_columns *) lfirst(lc2);
+
+		if (rte->periodKind == RTE_PERIOD_NONE)
+			continue;
+
+		/* A parent join might have pushed down a name already */
+		expand_colnames_array_to(colinfo, 1);
+		if (colinfo->colnames[0] == NULL)
+			colinfo->colnames[0] =
+				make_colname_unique(strVal(linitial(rte->eref->colnames)),
+									dpns, colinfo);
+		dpns->using_names = lappend(dpns->using_names, colinfo->colnames[0]);
+	}
 }
 
 /*
@@ -4607,10 +4665,18 @@ set_join_column_names(deparse_namespace *dpns, RangeTblEntry *rte,
 	int			j;
 	int			ic;
 	int			jc;
+	bool		left_only = (rte->jointype == JOIN_SEMI ||
+							 rte->jointype == JOIN_ANTI);
+	bool		is_period = false;
 
 	/* Look up the previously-filled-in child deparse_columns structs */
 	leftcolinfo = deparse_columns_fetch(colinfo->leftrti, dpns);
 	rightcolinfo = deparse_columns_fetch(colinfo->rightrti, dpns);
+
+	/* Is this the join that adds the result of OVERLAPPING PERIOD? */
+	if (colinfo->rightrti > 0)
+		is_period = (rt_fetch(colinfo->rightrti, dpns->rtable)->periodKind !=
+					 RTE_PERIOD_NONE);
 
 	/*
 	 * Ensure colinfo->colnames has a slot for each column.  (It could be long
@@ -4676,8 +4742,21 @@ set_join_column_names(deparse_namespace *dpns, RangeTblEntry *rte,
 			else
 				colname = real_colname;
 
-			/* Unique-ify and insert into colinfo */
-			colname = make_colname_unique(colname, dpns, colinfo);
+			/*
+			 * Unique-ify and insert into colinfo.  The result of OVERLAPPING
+			 * PERIOD itself is one of the globally unique names, so don't let
+			 * it conflict with that.
+			 */
+			if (is_period && i == noldcolumns - 1)
+			{
+				List	   *save_using_names = dpns->using_names;
+
+				dpns->using_names = NIL;
+				colname = make_colname_unique(colname, dpns, colinfo);
+				dpns->using_names = save_using_names;
+			}
+			else
+				colname = make_colname_unique(colname, dpns, colinfo);
 
 			colinfo->colnames[i] = colname;
 			add_to_names_hash(colinfo, colname);
@@ -4695,8 +4774,10 @@ set_join_column_names(deparse_namespace *dpns, RangeTblEntry *rte,
 	 * Note: colname_is_unique will be consulting new_colnames[] during the
 	 * loops below, so its not-yet-filled entries must be zeroes.
 	 */
-	nnewcolumns = leftcolinfo->num_new_cols + rightcolinfo->num_new_cols -
-		list_length(colinfo->usingNames);
+	nnewcolumns = leftcolinfo->num_new_cols;
+	if (!left_only)
+		nnewcolumns += rightcolinfo->num_new_cols -
+			list_length(colinfo->usingNames);
 	colinfo->num_new_cols = nnewcolumns;
 	colinfo->new_colnames = (char **) palloc0(nnewcolumns * sizeof(char *));
 	colinfo->is_new_col = (bool *) palloc0(nnewcolumns * sizeof(bool));
@@ -4786,9 +4867,12 @@ set_join_column_names(deparse_namespace *dpns, RangeTblEntry *rte,
 		j++;
 	}
 
-	/* Handle non-merged right-child columns in exactly the same way */
+	/*
+	 * Handle non-merged right-child columns in exactly the same way.  A semi
+	 * or anti join has none.
+	 */
 	ic = 0;
-	for (jc = 0; jc < rightcolinfo->num_new_cols; jc++)
+	for (jc = 0; !left_only && jc < rightcolinfo->num_new_cols; jc++)
 	{
 		char	   *child_colname = rightcolinfo->new_colnames[jc];
 
@@ -6258,6 +6342,31 @@ get_basic_select_query(Query *query, deparse_context *context)
 	/* Add the WINDOW clause if needed */
 	if (query->windowClause != NIL)
 		get_rule_windowclause(query, context);
+}
+
+/*
+ * get_overlapping_ref		- Parse back a period in OVERLAPPING PERIOD
+ *
+ * The expression comes from the subquery with the result, one level below.
+ */
+static void
+get_overlapping_ref(Node *expr, deparse_context *context)
+{
+	expr = strip_implicit_coercions(copyObject(expr));
+	IncrementVarSublevelsUp(expr, -1, 1);
+
+	if (IsA(expr, FuncExpr))
+	{
+		/* See transformSystemTimeRef() */
+		Var		   *var = linitial_node(Var, ((FuncExpr *) expr)->args);
+		deparse_namespace *dpns = linitial(context->namespaces);
+		char	   *refname = list_nth(dpns->rtable_names, var->varno - 1);
+
+		appendStringInfo(context->buf, "%s.%s", quote_identifier(refname),
+						 quote_identifier(SYSTEM_PERIOD_NAME));
+	}
+	else
+		(void) get_variable(castNode(Var, expr), 0, false, context);
 }
 
 /* ----------
@@ -12780,14 +12889,31 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 	else if (IsA(jtnode, JoinExpr))
 	{
 		JoinExpr   *j = (JoinExpr *) jtnode;
-		deparse_columns *colinfo = deparse_columns_fetch(j->rtindex, dpns);
+		JoinExpr   *top = j;
+		RangeTblEntry *periodrte = NULL;
+		deparse_columns *colinfo;
 		bool		need_paren_on_right;
+
+		/*
+		 * A temporal join consists of two JoinExprs.  Only the upper one can
+		 * have an alias, everything else is in the lower one.
+		 */
+		if (IsA(j->rarg, RangeTblRef))
+		{
+			periodrte = rt_fetch(((RangeTblRef *) j->rarg)->rtindex,
+								 query->rtable);
+			if (periodrte->periodKind == RTE_PERIOD_JOIN)
+				j = castNode(JoinExpr, j->larg);
+			else
+				periodrte = NULL;
+		}
+		colinfo = deparse_columns_fetch(j->rtindex, dpns);
 
 		need_paren_on_right = PRETTY_PAREN(context) &&
 			!IsA(j->rarg, RangeTblRef) &&
 			!(IsA(j->rarg, JoinExpr) && ((JoinExpr *) j->rarg)->alias != NULL);
 
-		if (!PRETTY_PAREN(context) || j->alias != NULL)
+		if (!PRETTY_PAREN(context) || top->alias != NULL)
 			appendStringInfoChar(buf, '(');
 
 		get_from_clause_item(j->larg, query, context);
@@ -12795,7 +12921,7 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 		switch (j->jointype)
 		{
 			case JOIN_INNER:
-				if (j->quals)
+				if (j->quals || periodrte != NULL)
 					appendContextKeyword(context, " JOIN ",
 										 -PRETTYINDENT_STD,
 										 PRETTYINDENT_STD,
@@ -12820,6 +12946,18 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 				break;
 			case JOIN_RIGHT:
 				appendContextKeyword(context, " RIGHT JOIN ",
+									 -PRETTYINDENT_STD,
+									 PRETTYINDENT_STD,
+									 PRETTYINDENT_JOIN);
+				break;
+			case JOIN_SEMI:
+				appendContextKeyword(context, " LEFT SEMI JOIN ",
+									 -PRETTYINDENT_STD,
+									 PRETTYINDENT_STD,
+									 PRETTYINDENT_JOIN);
+				break;
+			case JOIN_ANTI:
+				appendContextKeyword(context, " LEFT ANTI JOIN ",
 									 -PRETTYINDENT_STD,
 									 PRETTYINDENT_STD,
 									 PRETTYINDENT_JOIN);
@@ -12867,18 +13005,38 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 			if (!PRETTY_PAREN(context))
 				appendStringInfoChar(buf, ')');
 		}
-		else if (j->jointype != JOIN_INNER)
+		else if (j->jointype != JOIN_INNER || periodrte != NULL)
 		{
 			/* If we didn't say CROSS JOIN above, we must provide an ON */
 			appendStringInfoString(buf, " ON TRUE");
 		}
 
-		if (!PRETTY_PAREN(context) || j->alias != NULL)
+		if (periodrte != NULL)
+		{
+			TargetEntry *tle = linitial_node(TargetEntry,
+											 periodrte->subquery->targetList);
+			FuncExpr   *common = castNode(FuncExpr, tle->expr);
+			deparse_columns *pcolinfo;
+
+			pcolinfo = deparse_columns_fetch(((RangeTblRef *) top->rarg)->rtindex,
+											 dpns);
+
+			appendStringInfoString(buf, " OVERLAPPING PERIOD (");
+			get_overlapping_ref(linitial(common->args), context);
+			appendStringInfoString(buf, ", ");
+			get_overlapping_ref(lsecond(common->args), context);
+			appendStringInfo(buf, ") AS %s",
+							 quote_identifier(pcolinfo->colnames[0]));
+		}
+
+		if (!PRETTY_PAREN(context) || top->alias != NULL)
 			appendStringInfoChar(buf, ')');
 
 		/* Yes, it's correct to put alias after the right paren ... */
-		if (j->alias != NULL)
+		if (top->alias != NULL)
 		{
+			colinfo = deparse_columns_fetch(top->rtindex, dpns);
+
 			/*
 			 * Note that it's correct to emit an alias clause if and only if
 			 * there was one originally.  Otherwise we'd be converting a named
@@ -12887,7 +13045,7 @@ get_from_clause_item(Node *jtnode, Query *query, deparse_context *context)
 			 * alias name than was there originally.
 			 */
 			appendStringInfo(buf, " %s",
-							 quote_identifier(get_rtable_name(j->rtindex,
+							 quote_identifier(get_rtable_name(top->rtindex,
 															  context)));
 			get_column_alias_list(colinfo, context);
 		}
