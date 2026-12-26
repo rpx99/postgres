@@ -19,8 +19,8 @@ $subscriber->append_conf('postgresql.conf',
 $subscriber->start;
 
 # A table with a primary key, one without, one with an application-time period,
-# and a partitioned one.  The columns are in a different order on the
-# subscriber.
+# a partitioned one, and two with a partitioned history.  The columns are in a
+# different order on the subscriber, and the histories have other partitions.
 $publisher->safe_psql(
 	'postgres', q{
 CREATE TABLE t_key (gone int, id int PRIMARY KEY, v text, big text,
@@ -34,6 +34,14 @@ CREATE TABLE t_part (id int PRIMARY KEY, v text) PARTITION BY RANGE (id) WITH SY
 CREATE TABLE t_part1 PARTITION OF t_part FOR VALUES FROM (0) TO (10);
 CREATE TABLE t_part2 (v text, id int PRIMARY KEY) WITH SYSTEM VERSIONING;
 ALTER TABLE t_part ATTACH PARTITION t_part2 FOR VALUES FROM (10) TO (20);
+CREATE TABLE t_years (id int PRIMARY KEY, v text) WITH SYSTEM VERSIONING (
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+CREATE TABLE t_days (id int, v text) WITH SYSTEM VERSIONING (
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 day');
+ALTER TABLE t_days REPLICA IDENTITY FULL;
+INSERT INTO t_years (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'x', '2001-01-01', '2002-02-02'), (1, 'y', '2002-02-02', '2003-03-03'),
+         (2, 'x', '2001-01-01', '2004-04-04'), (3, 'x', '2001-01-01', '2005-05-05');
 });
 $subscriber->safe_psql(
 	'postgres', q{
@@ -45,9 +53,12 @@ CREATE TABLE t_period (f date, t date, id int4range, v text, PERIOD FOR valid (f
 CREATE TABLE t_part (v text, id int PRIMARY KEY) PARTITION BY RANGE (id) WITH SYSTEM VERSIONING;
 CREATE TABLE t_part1 PARTITION OF t_part FOR VALUES FROM (0) TO (10);
 CREATE TABLE t_part2 PARTITION OF t_part FOR VALUES FROM (10) TO (20);
+CREATE TABLE t_years (v text, id int PRIMARY KEY) WITH SYSTEM VERSIONING (
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
+CREATE TABLE t_days (v text, id int) WITH SYSTEM VERSIONING;
 });
 
-my @tables = qw(t_key t_full t_period t_part);
+my @tables = qw(t_key t_full t_period t_part t_years t_days);
 
 # All versions of all rows
 sub all_versions
@@ -78,7 +89,7 @@ sub check_same
 			join('',
 				map { "SELECT count(*) FROM pg_check_versioning('$_');" }
 				  @tables)),
-		"0\n0\n0\n0",
+		join("\n", (0) x @tables),
 		"nothing wrong $name");
 	return $versions;
 }
@@ -90,6 +101,8 @@ INSERT INTO t_key SELECT i, 'a' || i, repeat('x', i) FROM generate_series(1, 20)
 INSERT INTO t_full SELECT i / 2, 'a' FROM generate_series(1, 6) i;
 INSERT INTO t_period VALUES ('[1,2)', '2020-01-01', '2021-01-01', 'a'), ('[1,2)', '2021-01-01', 'infinity', 'b'), ('[2,3)', '2020-01-01', 'infinity', 'c');
 INSERT INTO t_part SELECT i, 'a' FROM generate_series(1, 15) i;
+INSERT INTO t_years SELECT i, 'a' FROM generate_series(1, 15) i;
+INSERT INTO t_days SELECT i, 'a' FROM generate_series(1, 5) i;
 });
 $publisher->safe_psql(
 	'postgres', q{
@@ -98,10 +111,12 @@ DELETE FROM t_key WHERE id < 3;
 UPDATE t_full SET v = 'b' WHERE id = 1;
 UPDATE t_period SET v = 'd' WHERE id = '[1,2)';
 UPDATE t_part SET v = 'b';
+UPDATE t_years SET v = 'b' WHERE id < 10;
+UPDATE t_days SET v = 'b' WHERE id < 3;
 });
 
 $publisher->safe_psql('postgres',
-	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part");
+	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part, t_years, t_days");
 my $connstr = $publisher->connstr . ' dbname=postgres';
 $subscriber->safe_psql('postgres',
 	"CREATE SUBSCRIPTION sub CONNECTION '$connstr' PUBLICATION pub");
@@ -135,6 +150,8 @@ UPDATE t_period SET t = '2020-02-01' WHERE id = '[1,2)' AND f = '2020-01-01';
 UPDATE t_part SET v = 'c' WHERE id IN (1, 11);
 UPDATE t_part SET id = 19 WHERE id = 2;
 DELETE FROM t_part WHERE id = 12;
+UPDATE t_years SET v = 'c' WHERE id > 5;
+UPDATE t_days SET v = 'c' WHERE id < 4;
 });
 
 # Rows that differ in nothing but their system time
@@ -152,10 +169,52 @@ REDACT HISTORY t_key (v) WHERE id = 8;
 ERASE FROM t_key WHERE id = 6;
 ERASE FROM t_period WHERE id = '[1,2)';
 DELETE HISTORY FROM t_part WHERE id = 11;
+DELETE HISTORY FROM t_years WHERE sys_end < '2003-01-01';
+REDACT HISTORY t_years (v) WHERE id = 7;
+ERASE FROM t_years WHERE id = 8;
+DELETE HISTORY FROM t_days WHERE id = 2;
 });
 $versions = check_same('after deleting old versions');
 like($versions, qr/^8\|\|.*\|.*\|.*\|.*\d$/m, 'redacted version');
 unlike($versions, qr/^6\|.*\|12\|/m, 'erased row');
+
+# Each side sorts the old versions into its own partitions.  This doesn't
+# change the history for the other side.
+my $partitions = q{
+SELECT tableoid::regclass, count(*) FROM t_years_history
+  WHERE sys_end < '2010-01-01' GROUP BY tableoid ORDER BY tableoid::regclass::text COLLATE "C"};
+is($publisher->safe_psql('postgres', $partitions),
+	't_years_history_default|3', 'rows in the default partition of the publisher');
+is($subscriber->safe_psql('postgres', $partitions),
+	't_years_history_default|3', 'rows in the default partition of the subscriber');
+$publisher->safe_psql('postgres', "SELECT pg_maintain_history('t_years')");
+check_same('after maintenance on the publisher');
+is($publisher->safe_psql('postgres', $partitions),
+	"t_years_history_p2003|1\nt_years_history_p2004|1\nt_years_history_p2005|1",
+	'partitions of the publisher');
+is($subscriber->safe_psql('postgres', $partitions),
+	't_years_history_default|3', 'the subscriber is not affected');
+$subscriber->safe_psql('postgres', "SELECT pg_maintain_history('t_years')");
+is($subscriber->safe_psql('postgres', $partitions),
+	"t_years_history_p2002|1\nt_years_history_p2004|2",
+	'partitions of the subscriber');
+$publisher->safe_psql(
+	'postgres', q{
+UPDATE t_years SET v = 'd' WHERE id < 4;
+DELETE HISTORY FROM t_years WHERE sys_end < '2004-01-01';
+});
+check_same('after maintenance on both sides');
+is($publisher->safe_psql('postgres', $partitions),
+	"t_years_history_p2004|1\nt_years_history_p2005|1",
+	'deleted partition on the publisher');
+is($subscriber->safe_psql('postgres', $partitions),
+	't_years_history_p2004|2', 'deleted partition on the subscriber');
+
+# Automatic deletion is a change like others.
+$publisher->safe_psql('postgres', q{
+ALTER TABLE t_years SET SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '21 years 6 months');
+SELECT pg_maintain_history('t_years')});
+check_same('after automatic deletion');
 
 # There is a warning if copies can remain
 $publisher->safe_psql('postgres',

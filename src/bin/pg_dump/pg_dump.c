@@ -7425,6 +7425,7 @@ getTables(Archive *fout, int *numTables)
 	int			i_ispartition;
 	int			i_relversioning;
 	int			i_svrelid;
+	int			i_svhistrelid;
 	bool		has_versioning = serverHasColumn(fout, "pg_class",
 												 "relversioning");
 
@@ -7513,10 +7514,10 @@ getTables(Archive *fout, int *numTables)
 
 	if (has_versioning)
 		appendPQExpBufferStr(query,
-							 "c.relversioning, sv.svrelid, ");
+							 "c.relversioning, sv.svrelid, sv.svhistrelid, ");
 	else
 		appendPQExpBufferStr(query,
-							 "'n' AS relversioning, NULL AS svrelid, ");
+							 "'n' AS relversioning, NULL AS svrelid, NULL AS svhistrelid, ");
 
 	if (fout->remoteVersion >= 90300)
 		appendPQExpBufferStr(query,
@@ -7572,7 +7573,10 @@ getTables(Archive *fout, int *numTables)
 
 	if (has_versioning)
 		appendPQExpBufferStr(query,
-							 "LEFT JOIN pg_system_versioning sv ON (c.oid = sv.svhistrelid)\n");
+							 "LEFT JOIN pg_system_versioning sv ON (c.relversioning = 'h' AND "
+							 "sv.svhistrelid = CASE WHEN c.relispartition THEN "
+							 "(SELECT inhparent FROM pg_inherits WHERE inhrelid = c.oid) "
+							 "ELSE c.oid END)\n");
 
 	/*
 	 * We purposefully ignore toast OIDs for partitioned tables; the reason is
@@ -7664,6 +7668,7 @@ getTables(Archive *fout, int *numTables)
 	i_ispartition = PQfnumber(res, "ispartition");
 	i_relversioning = PQfnumber(res, "relversioning");
 	i_svrelid = PQfnumber(res, "svrelid");
+	i_svhistrelid = PQfnumber(res, "svhistrelid");
 
 	if (dopt->lockWaitTimeout)
 	{
@@ -7746,6 +7751,8 @@ getTables(Archive *fout, int *numTables)
 		tblinfo[i].relversioning = *(PQgetvalue(res, i, i_relversioning));
 		tblinfo[i].versionedtab = PQgetisnull(res, i, i_svrelid) ? InvalidOid :
 			atooid(PQgetvalue(res, i, i_svrelid));
+		tblinfo[i].historytab = PQgetisnull(res, i, i_svhistrelid) ? InvalidOid :
+			atooid(PQgetvalue(res, i, i_svhistrelid));
 
 		/* other fields were zeroed above */
 
@@ -7916,17 +7923,29 @@ selectHistoryTables(DumpOptions *dopt, TableInfo *tblinfo, int numTables)
 		{
 			if (dopt->no_history ||
 				simple_oid_list_member(&table_exclude_oids,
-									   history->dobj.catId.oid))
+									   history->dobj.catId.oid) ||
+				simple_oid_list_member(&table_exclude_oids,
+									   history->historytab))
 				history->dobj.dump = DUMP_COMPONENT_NONE;
 			else
 				history->dobj.dump = table->dobj.dump;
+
+			/*
+			 * If the tables exist already when the data is restored, the
+			 * system may have created other partitions there.
+			 */
+			if (!dopt->dumpSchema)
+				history->unsafe_partitions = true;
 		}
 		else if (history->dobj.dump != DUMP_COMPONENT_NONE &&
 				 !simple_oid_list_member(&table_include_oids,
-										 history->dobj.catId.oid))
+										 history->dobj.catId.oid) &&
+				 !simple_oid_list_member(&table_include_oids,
+										 history->historytab))
 		{
 			if (!simple_oid_list_member(&table_exclude_oids,
-										table->dobj.catId.oid))
+										table->dobj.catId.oid) &&
+				history->historytab == history->dobj.catId.oid)
 				pg_log_warning("history table \"%s\" is not dumped, because its table \"%s\" isn't",
 							   history->dobj.name, table->dobj.name);
 			history->dobj.dump = DUMP_COMPONENT_NONE;
@@ -9578,6 +9597,7 @@ void
 getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables)
 {
 	DumpOptions *dopt = fout->dopt;
+	PQExpBuffer query;
 	PGresult   *res;
 
 	if (!serverHasColumn(fout, "pg_class", "relversioning"))
@@ -9602,16 +9622,32 @@ getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables)
 	if (!dopt->dumpSchema)
 		return;
 
-	res = ExecuteSqlQuery(fout,
-						  serverHasColumn(fout, "pg_system_versioning", "svvalid") ?
-						  "SELECT tableoid, svrelid, svhistrelid, svconflict, "
-						  "svvalid, svsince\n"
-						  "FROM pg_catalog.pg_system_versioning ORDER BY svrelid" :
-						  "SELECT tableoid, svrelid, svhistrelid, svconflict, "
-						  "false AS svvalid, svsince\n"
-						  "FROM pg_catalog.pg_system_versioning "
-						  "ORDER BY svrelid",
-						  PGRES_TUPLES_OK);
+	query = createPQExpBuffer();
+	appendPQExpBufferStr(query,
+						 "SELECT tableoid, svrelid, svhistrelid, svconflict, svsince, ");
+	if (serverHasColumn(fout, "pg_system_versioning", "svvalid"))
+		appendPQExpBufferStr(query, "svvalid, ");
+	else
+		appendPQExpBufferStr(query, "false AS svvalid, ");
+	if (serverHasColumn(fout, "pg_system_versioning", "svpartition"))
+		appendPQExpBufferStr(query,
+							 "concat(', HISTORY PARTITION BY SYSTEM_TIME INTERVAL ' || "
+							 "pg_catalog.quote_literal(svpartition), "
+							 "CASE WHEN COALESCE(svminimum, svmaximum) IS NOT NULL "
+							 "THEN ', HISTORY RETENTION' END, "
+							 "' MINIMUM ' || pg_catalog.quote_literal(svminimum) || "
+							 "CASE WHEN svminalign THEN ' ALIGN YEAR' ELSE '' END, "
+							 "' MAXIMUM ' || pg_catalog.quote_literal(svmaximum) || "
+							 "CASE WHEN svmaxalign THEN ' ALIGN YEAR' ELSE '' END, "
+							 "CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL "
+							 "THEN ', HISTORY TIME ZONE ' || pg_catalog.quote_literal(svtimezone) END) "
+							 "AS svoptions\n");
+	else
+		appendPQExpBufferStr(query, "'' AS svoptions\n");
+	appendPQExpBufferStr(query,
+						 "FROM pg_catalog.pg_system_versioning ORDER BY svrelid");
+	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
+	destroyPQExpBuffer(query);
 	for (int i = 0; i < PQntuples(res); i++)
 	{
 		TableInfo  *table = findTableByOid(atooid(PQgetvalue(res, i, 1)));
@@ -9635,8 +9671,9 @@ getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables)
 		svinfo->svtable = table;
 		svinfo->svhistory = history;
 		svinfo->svconflict = PQgetvalue(res, i, 3)[0];
-		svinfo->svvalid = (PQgetvalue(res, i, 4)[0] == 't');
-		svinfo->svsince = pg_strdup(PQgetvalue(res, i, 5));
+		svinfo->svsince = pg_strdup(PQgetvalue(res, i, 4));
+		svinfo->svvalid = (PQgetvalue(res, i, 5)[0] == 't');
+		svinfo->svoptions = pg_strdup(PQgetvalue(res, i, 6));
 		table->versioning = svinfo;
 		history->versioning = svinfo;
 	}
@@ -9715,8 +9752,16 @@ addVersioningDependencies(void)
 				continue;
 			while (table->ispartition && table->numParents > 0)
 				table = table->parents[0];
-			if (table->versioning)
-				addObjectDependency(&table->versioning->dobj, dobj->dumpId);
+			if (table->versioning == NULL)
+				continue;
+			addObjectDependency(&table->versioning->dobj, dobj->dumpId);
+
+			/* Remember if some of the old versions are not dumped */
+			if (dobj->objType == DO_TABLE &&
+				tables[j]->relversioning == RELVERSIONING_HISTORY &&
+				tables[j]->relkind != RELKIND_PARTITIONED_TABLE &&
+				tables[j]->dataObj == NULL)
+				table->versioning->norows = true;
 		}
 	}
 
@@ -9816,7 +9861,7 @@ dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo)
 	const TableInfo *table = svinfo->svtable;
 	const TableInfo *history = svinfo->svhistory;
 	bool		history_exists = (history->dobj.dump & DUMP_COMPONENT_DEFINITION) != 0;
-	bool		has_rows = dopt->binary_upgrade || history->dataObj != NULL;
+	bool		has_rows = dopt->binary_upgrade || !svinfo->norows;
 	PQExpBuffer q = createPQExpBuffer();
 	PQExpBuffer delq = createPQExpBuffer();
 	char	   *qualrelname = pg_strdup(fmtQualifiedDumpable(table));
@@ -9866,6 +9911,7 @@ dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo)
 						  fmtId(history->reltablespace));
 	if (svinfo->svconflict == TIME_CONFLICT_ADJUST)
 		appendPQExpBufferStr(q, ", TIME CONFLICT ADJUST");
+	appendPQExpBufferStr(q, svinfo->svoptions);
 	if (has_rows && canReadHistoryErasures(fout))
 	{
 		appendPQExpBufferStr(q, ", HISTORY FROM ");

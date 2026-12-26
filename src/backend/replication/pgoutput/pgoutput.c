@@ -2275,13 +2275,18 @@ get_rel_sync_entry(PGOutputData *data, Relation relation)
 
 			/*
 			 * A history table is published if its table is, unless that's
-			 * unwanted.
+			 * unwanted.  Subscribers don't need to know about its partitions.
 			 */
 			if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
 			{
 				if (!PublicationPublishesHistory(pub, relid))
 					continue;
 				publish = true;
+				if (ancestors)
+				{
+					pub_relid = llast_oid(ancestors);
+					ancestor_level = list_length(ancestors);
+				}
 			}
 
 			/*

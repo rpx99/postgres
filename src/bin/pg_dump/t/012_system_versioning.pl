@@ -89,6 +89,23 @@ CREATE VIEW more_past AS SELECT * FROM (SELECT * FROM cust) c;
 CREATE VIEW view_of_view AS SELECT * FROM more_past FOR SYSTEM_TIME AS OF '2022-06-01';
 CREATE MATERIALIZED VIEW stored_past AS SELECT * FROM view_of_view;
 
+-- a partitioned history, retention periods, a trigger, and an automatic deletion
+CREATE TABLE part_hist (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING (
+  HISTORY TABLE part_hist_old, HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year',
+  HISTORY RETENTION MINIMUM '1 year' ALIGN YEAR MAXIMUM '19 years 3 months',
+  HISTORY TIME ZONE 'Europe/Berlin');
+INSERT INTO part_hist (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'a', '1990-01-01', '2000-01-01'), (1, 'b', '2000-01-01', '2012-01-01'),
+         (2, 'c', '2010-01-01', '2015-01-01');
+INSERT INTO part_hist SELECT i, 'd' FROM generate_series(1, 10) i;
+UPDATE part_hist SET x = 'e' WHERE id < 5;
+SELECT pg_maintain_history('part_hist');
+ALTER TABLE part_hist ADD y int, DROP COLUMN x KEEP HISTORY;
+UPDATE part_hist SET y = id;
+CREATE FUNCTION tell() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+CREATE TRIGGER part_hist_tell AFTER DELETE HISTORY ON part_hist EXECUTE FUNCTION tell();
+CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '6 hours');
+
 GRANT SELECT, SELECT HISTORY, SYSTEM VERSIONING ON cust TO pg_monitor;
 COMMENT ON TABLE cust_history IS 'old customers';
 });
@@ -108,7 +125,8 @@ sub state
 		[ 'late', 'sys_start', 'sys_end' ],
 		[ 'misfit', 'sys_start', 'sys_end' ],
 		[ 'child', 'sys_start', 'sys_end' ],
-		[ 'temporal', 'sys_start', 'sys_end' ])
+		[ 'temporal', 'sys_start', 'sys_end' ],
+		[ 'part_hist', 'sys_start', 'sys_end' ])
 	{
 		my ($name, $start, $end) = @$table;
 		my $clause = $history ? 'FOR SYSTEM_TIME ALL' : '';
@@ -125,6 +143,7 @@ SELECT * FROM past ORDER BY id;
 SELECT * FROM view_of_view ORDER BY id;
 SELECT * FROM stored_past ORDER BY id;
 SELECT gone, vip FROM "Old orders", cust_history ORDER BY 1, 2;
+SELECT *, tableoid::regclass FROM part_hist_old ORDER BY id, sys_end;
 SELECT svrelid::regclass, problem, relation, row_id, other_relation, other_row_id
   FROM pg_system_versioning, pg_check_versioning(svrelid);
 }
@@ -132,9 +151,14 @@ SELECT svrelid::regclass, problem, relation, row_id, other_relation, other_row_i
 	$sql .= q{
 SELECT relname, relversioning FROM pg_class
   WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+    AND (NOT relispartition OR relversioning <> 'h')
   ORDER BY relname COLLATE "C";
 SELECT svrelid::regclass, svhistrelid::regclass, svconflict FROM pg_system_versioning
   ORDER BY svrelid::regclass::text COLLATE "C";
+SELECT svrelid::regclass, svpartition, svminimum, svminalign, svmaximum, svmaxalign,
+       CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL THEN svtimezone END
+  FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal;
 SELECT relacl FROM pg_class WHERE oid = 'cust'::regclass;
 };
 	$sql .= q{
@@ -142,6 +166,8 @@ SELECT svrelid::regclass, svsuspended, svvalid, svsince,
        pg_history_complete(svrelid, '2022-01-01'), pg_history_complete(svrelid, now())
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
 SELECT vgrelid::regclass, vgrole, vgstart, vgend FROM pg_versioning_gap ORDER BY vgstart;
+SELECT relname, relversioning, pg_get_expr(relpartbound, oid) FROM pg_class
+  WHERE relispartition AND relkind = 'r' ORDER BY relname COLLATE "C";
 SELECT herelid::regclass, heschema, hetable, hekind, herole, hetime, hecurrent, hehistory,
        hestart, heend, hereason FROM pg_history_erasure WHERE hetable <> 'gone'
   UNION ALL

@@ -346,6 +346,8 @@ typedef struct _tableInfo
 	bool		ispartition;	/* is table a partition? */
 	char		relversioning;	/* is it system-versioned or a history? */
 	Oid			versionedtab;	/* for a history table, OID of the table */
+	Oid			historytab;		/* for a history table or a partition of one,
+								 * OID of the history table */
 	bool		unsafe_partitions;	/* is it an unsafe partitioned table? */
 
 	int			numParents;		/* number of (immediate) parent tables */
@@ -439,6 +441,8 @@ typedef struct _versioningInfo
 	TableInfo  *svhistory;		/* its history table */
 	char		svconflict;		/* what to do about time conflicts */
 	bool		svvalid;		/* do the old versions satisfy the keys? */
+	bool		norows;			/* are old versions missing in the dump? */
+	char	   *svoptions;		/* options for partitions and retention */
 	char	   *svsince;		/* start of the complete history */
 } VersioningInfo;
 

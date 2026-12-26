@@ -60,6 +60,22 @@ ALTER TABLE part ATTACH PARTITION part2 FOR VALUES FROM (10) TO (20);
 INSERT INTO part SELECT i, i FROM generate_series(1, 9) i;
 UPDATE part SET u = u + 100;
 DELETE HISTORY FROM part WHERE id = 3 WITH REASON 'test';
+-- a partitioned history, retention periods, a trigger, and an automatic deletion
+CREATE TABLE part_hist (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING (
+  HISTORY TABLE part_hist_old, HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year',
+  HISTORY RETENTION MINIMUM '1 year' ALIGN YEAR MAXIMUM '19 years 3 months',
+  HISTORY TIME ZONE 'Europe/Berlin');
+INSERT INTO part_hist (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'a', '1990-01-01', '2000-01-01'), (1, 'b', '2000-01-01', '2012-01-01'),
+         (2, 'c', '2010-01-01', '2015-01-01');
+INSERT INTO part_hist SELECT i, 'd' FROM generate_series(1, 10) i;
+UPDATE part_hist SET x = 'e' WHERE id < 5;
+SELECT pg_maintain_history('part_hist');
+ALTER TABLE part_hist ADD y int, DROP COLUMN x KEEP HISTORY;
+UPDATE part_hist SET y = id;
+CREATE FUNCTION tell() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+CREATE TRIGGER part_hist_tell AFTER DELETE HISTORY ON part_hist EXECUTE FUNCTION tell();
+CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '6 hours');
 CREATE TABLE gone (id int) WITH SYSTEM VERSIONING;
 DELETE HISTORY FROM gone;
 DROP TABLE gone;
@@ -80,6 +96,7 @@ SELECT *, ctid, xmin, sys_start, sys_end FROM late FOR SYSTEM_TIME ALL ORDER BY 
 SELECT *, tableoid::regclass, ctid, xmin, sys_start, sys_end FROM part FOR SYSTEM_TIME ALL
   ORDER BY id, sys_start;
 SELECT * FROM pg_system_versioning ORDER BY svrelid;
+SELECT *, tableoid::regclass, ctid, xmin FROM part_hist_old ORDER BY id, sys_end;
 SELECT vgrelid, vgrole, vgstart, vgend FROM pg_versioning_gap;
 SELECT nullif(herelid::regclass::text, herelid::text), heschema, hetable, hekind, herole, hetime,
        hecurrent, hehistory, hestart, heend, hereason FROM pg_history_erasure
@@ -123,13 +140,16 @@ ALTER TABLE ord SET SYSTEM VERSIONING RESUME;
 INSERT INTO ord VALUES (2, 2);
 DELETE FROM ord;
 UPDATE part SET u = u + 1;
+UPDATE part_hist SET y = 0;
+SELECT pg_maintain_history('part_hist');
 });
 is( $new->safe_psql(
 		'postgres', q{
 SELECT count(*) FROM cust FOR SYSTEM_TIME ALL WHERE name <> 'new' AND id > 10;
 SELECT count(*) FROM "Old orders";
-SELECT count(*) FROM part_history}),
-	"140\n2\n20",
+SELECT count(*) FROM part_history;
+SELECT count(*) FROM part_hist_old}),
+	"140\n2\n20\n26",
 	'history is continued');
 
 done_testing();

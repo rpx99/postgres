@@ -447,6 +447,25 @@ append_history_table(List *result, Oid relid)
 }
 
 /*
+ * Like append_history_table(), but adds the partitions of the history, too.
+ */
+static List *
+append_history_partitions(List *result, Oid relid)
+{
+	foreach_oid(histrelid, append_history_table(NIL, relid))
+	{
+		if (get_rel_relkind(histrelid) == RELKIND_PARTITIONED_TABLE)
+			result = list_concat_unique_oid(result,
+											find_all_inheritors(histrelid,
+																NoLock, NULL));
+		else
+			result = list_append_unique_oid(result, histrelid);
+	}
+
+	return result;
+}
+
+/*
  * Gets the relations based on the publication partition option for a specified
  * relation.
  *
@@ -466,7 +485,7 @@ GetPubPartitionOptionRelations(List *result, PublicationPartOpt pub_partopt,
 		if (pub_partopt == PUBLICATION_PART_ALL)
 		{
 			result = list_concat(result, all_parts);
-			result = append_history_table(result, relid);
+			result = append_history_partitions(result, relid);
 		}
 		else if (pub_partopt == PUBLICATION_PART_LEAF)
 		{
@@ -487,7 +506,7 @@ GetPubPartitionOptionRelations(List *result, PublicationPartOpt pub_partopt,
 	{
 		result = lappend_oid(result, relid);
 		if (pub_partopt == PUBLICATION_PART_ALL)
-			result = append_history_table(result, relid);
+			result = append_history_partitions(result, relid);
 	}
 
 	return result;
@@ -1206,6 +1225,7 @@ GetAllPublicationRelations(Oid pubid, char relkind, bool pubviaroot)
 			Oid			relid = relForm->oid;
 
 			if (is_publishable_class(relid, relForm) &&
+				relForm->relversioning != RELVERSIONING_HISTORY &&
 				!relForm->relispartition &&
 				!list_member_oid(exceptlist, relid))
 				result = lappend_oid(result, relid);
@@ -1325,7 +1345,7 @@ GetSchemaPublicationRelations(Oid schemaid, PublicationPartOpt pub_partopt)
 		{
 			result = lappend_oid(result, relid);
 			if (pub_partopt == PUBLICATION_PART_ALL)
-				result = append_history_table(result, relid);
+				result = append_history_partitions(result, relid);
 		}
 		else if (relkind == RELKIND_PARTITIONED_TABLE)
 		{
