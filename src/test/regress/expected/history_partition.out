@@ -604,19 +604,8 @@ SELECT pg_history_complete('hp', '2010-01-01'), pg_history_complete('hp', '2015-
  f                   | t
 (1 row)
 
--- the empty partitions go away
-SELECT pg_maintain_history('hp');
- pg_maintain_history 
----------------------
- 
-(1 row)
-
-SELECT * FROM hp_partitions ORDER BY parent, relname;
-   parent   |      relname       |  bound  
-------------+--------------------+---------
- hp_history | hp_history_default | DEFAULT
-(1 row)
-
+-- the empty partitions go away; one whose rows were deleted one by one stays
+-- as long as a concurrent transaction could see them, so empty all of them
 DELETE HISTORY FROM hp;
 NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 0 versions left
 SELECT count(*) FROM hp_history;
@@ -629,6 +618,12 @@ SELECT pg_maintain_history('hp');
  pg_maintain_history 
 ---------------------
  
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |  bound  
+------------+--------------------+---------
+ hp_history | hp_history_default | DEFAULT
 (1 row)
 
 SELECT hp_ready('hp_history');
@@ -773,6 +768,27 @@ SELECT tableoid::regclass, * FROM hptemp_history;
        tableoid       | id |       sys_start        |        sys_end         
 ----------------------+----+------------------------+------------------------
  hptemp_history_p2003 |  1 | 2003-01-01 00:00:00+00 | 2003-02-03 00:00:00+00
+(1 row)
+
+-- a partition whose rows were deleted one by one goes away, too; others can't
+-- have a snapshot for a temporary table
+DELETE HISTORY FROM hptemp WHERE id = 1;
+SELECT pg_relation_size('hptemp_history_p2003') > 0 AS used;
+ used 
+------
+ t
+(1 row)
+
+SELECT pg_maintain_history('hptemp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT to_regclass('hptemp_history_p2003');
+ to_regclass 
+-------------
+ 
 (1 row)
 
 DROP TABLE hptemp;

@@ -2713,10 +2713,12 @@ CREATE TABLE invoices (
      database.  This happens with the privileges of the owner of the table, and
      is recorded in <link
      linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>.
-     Current rows are never deleted, no matter how old they are.  If autovacuum
-     is turned off, call <link
+     Current rows are never deleted, no matter how old they are.  If the maximum
+     is a number of days, months or years, autovacuum deletes the old versions of
+     a whole day at a time, so they can stay up to a day longer.  <link
      linkend="functions-pg-system-time"><function>pg_maintain_history</function></link>
-     regularly instead.
+     deletes everything whose time is over when it is called.  If autovacuum is
+     turned off, call that function regularly instead.
     </para>
 
     <para>
@@ -2771,6 +2773,16 @@ CREATE TABLE measurements (
      the default partition.  Changing partitions needs short exclusive locks on
      the history.  Autovacuum waits only a second for them, and tries again next
      time.
+    </para>
+
+    <para>
+     An empty partition stays as long as there are transactions with a snapshot
+     from before its rows were deleted, so that they can still read them.  When
+     rows move from the default partition to another one, such a transaction
+     finds them in the default partition, as long as it uses
+     <literal>FOR SYSTEM_TIME</literal>.  If it reads the history table directly
+     with a condition for the end of system time that excludes the default
+     partition, it doesn't find them.
     </para>
 
     <para>

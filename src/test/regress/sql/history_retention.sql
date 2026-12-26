@@ -180,6 +180,15 @@ SELECT * FROM hr_rows;
 SELECT count(*) FROM hr;
 DROP TABLE hr CASCADE;
 
+-- a function call doesn't round to whole days, as the background process does
+CREATE TABLE hrd (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '1 day');
+INSERT INTO hrd (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (1, '2001-01-01', now() - interval '24 hours 1 second'),
+  (2, '2001-01-01', now() - interval '23 hours');
+SELECT pg_maintain_history('hrd');
+SELECT id FROM hrd_history;
+DROP TABLE hrd;
+
 -- with partitions, and a minimum
 CREATE TABLE hrp (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING (
   HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year',

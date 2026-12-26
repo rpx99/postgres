@@ -3304,7 +3304,8 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
         period</link> is over, creates and removes <link
         linkend="ddl-system-versioning-history-partitions">partitions</link>,
         and moves rows from the default partition to the right one.  Unlike
-        autovacuum, it waits for locks as long as it takes.  It needs the
+        autovacuum, it doesn't leave old versions for up to a day, and waits
+        for locks as long as it takes.  It needs the
         <literal>MAINTAIN</literal> privilege on the table.
        </para></entry>
       </row>
