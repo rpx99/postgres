@@ -2510,9 +2510,17 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 			 * list so that they get applied before any existing barrier quals
 			 * (which would have come from a security-barrier view, and should
 			 * get lower priority than RLS conditions on the table itself).
+			 *
+			 * It's the other way round if this is the history of a partition.
+			 * There we have the condition that picks the rows of the
+			 * partition, and its policies have no business with other rows.
 			 */
-			rte->securityQuals = list_concat(securityQuals,
-											 rte->securityQuals);
+			if (OidIsValid(rte->historyOf))
+				rte->securityQuals = list_concat(rte->securityQuals,
+												 securityQuals);
+			else
+				rte->securityQuals = list_concat(securityQuals,
+												 rte->securityQuals);
 
 			parsetree->withCheckOptions = list_concat(withCheckOptions,
 													  parsetree->withCheckOptions);
