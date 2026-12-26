@@ -6,8 +6,8 @@ Dieser Branch enthält PostgreSQL 19 (`REL_19_STABLE`) mit einer Erweiterung im 
 
 ## Regeln für dich
 
-1. **Nur Befunde.** Ändere keine Datei im Repository, committe nichts, öffne keinen Pull Request und kein Issue. Eigene Testdateien legst du außerhalb des Repositorys ab.
-2. **Ein Teil je Durchgang.** Bearbeite Teil 1, liefere den Bericht und halte an. Beginne den nächsten Teil erst, wenn du dazu aufgefordert wirst. Nennt dir jemand einen anderen Teil, nimm diesen.
+1. **Nur Befunde.** Ändere keine vorhandene Datei, committe nichts, öffne keinen Pull Request und kein Issue. Schreiben darfst du nur in den neuen Ordner `befunde/` im Checkout, für Berichte und eigene Testdateien, sowie in den Installationsordner und nach `/tmp`. Dateien, die beim Bauen und Testen entstehen, sind erlaubt.
+2. **Alles in einem Auftrag.** Prüfe alle neun Teile in der angegebenen Reihenfolge, die riskantesten zuerst. Frage zwischen den Teilen nicht nach, sondern arbeite weiter, siehe „Ablauf“.
 3. **Belege statt Vermutungen.** Jeder Befund nennt Datei und Zeile und den Weg, auf dem der Fehler eintritt. Führe wenn möglich einen Testfall aus.
 4. **Ehrlich kennzeichnen.** Schreibe zu jedem Befund, ob du ihn ausgeführt oder nur im Code gelesen hast. Kannst du nicht bauen, lies nur und sage das am Anfang des Berichts.
 5. **Nichts erfinden.** Findest du in einem Bereich keinen Fehler, schreibe das und nenne, was du gelesen hast.
@@ -15,9 +15,20 @@ Dieser Branch enthält PostgreSQL 19 (`REL_19_STABLE`) mit einer Erweiterung im 
 7. **Vorhandenen PostgreSQL-Code** prüfst du nur dort, wo die Erweiterung ihn ändert oder sich auf ihn verlässt.
 8. **Stil, Benennung und Formatierung** interessieren hier nicht. Es geht um falsche Ergebnisse, verlorene Daten, umgangene Rechte, Abstürze und Verklemmungen.
 
+## Ablauf
+
+1. Sieh nach, welche Berichte `befunde/teil-1.md` bis `befunde/teil-9.md` schon vollständig vorliegen. Beginne mit dem ersten, der fehlt. So geht nach einer Unterbrechung nichts verloren.
+2. Baue einmal und starte den eigenen Server.
+3. Lies für jeden Teil den Abschnitt unten, den Code und die vorhandenen Tests. Beantworte die Fragen und führe eigene Testfälle aus.
+4. Schreibe den Bericht sofort nach jedem Teil in `befunde/teil-<Nummer>.md`, erst dann beginne den nächsten. Ein vollständiger Bericht endet mit der Zeile `Teil abgeschlossen`.
+5. Prüfe nach Teil 9 das Zusammenspiel: Fälle, in denen mehrere Teile gleichzeitig wirken, etwa `FOR PORTION OF` auf einer partitionierten, versionierten Tabelle mit Fremdschlüssel, RLS und gleichzeitigem `ERASE`.
+6. Schreibe `befunde/gesamt.md`: Urteil, alle Befunde aus allen Teilen nach Schwere sortiert und was ungeprüft blieb. Gib diesen Bericht auch als Antwort aus.
+
+Fertig bist du erst, wenn alle neun Teilberichte und `befunde/gesamt.md` vorliegen. Reicht die Sitzung nicht, nenne den letzten fertigen Teil. Kürze keinen Teil, nur um alle zu schaffen.
+
 ## Der Stand
 
-Basis ist der PostgreSQL-Commit `ca30c04b`. Darauf folgen die Pakete, jedes baut auf dem vorigen auf. Geprüft wird immer der Endstand `5491bd47`. Die Bereiche zeigen, welche Änderung zu welchem Teil gehört. Spätere Pakete haben Code aus früheren teilweise geändert, sieh deshalb immer auch in den Endstand.
+Basis ist der PostgreSQL-Commit `ca30c04b`. Darauf folgen die Pakete, jedes baut auf dem vorigen auf. Geprüft wird immer der Endstand `5491bd47`. Dieser Branch fügt nur die Datei `GEMINI.md` hinzu. Die Bereiche zeigen, welche Änderung zu welchem Teil gehört. Spätere Pakete haben Code aus früheren teilweise geändert, sieh deshalb immer auch in den Endstand.
 
 | Teil | Inhalt | Änderung ansehen |
 | --- | --- | --- |
@@ -25,6 +36,11 @@ Basis ist der PostgreSQL-Commit `ca30c04b`. Darauf folgen die Pakete, jedes baut
 | 2 (P6) | Rechte und Löschen | `git diff a0eb9af2 c0dba44f`, dazu `git show 74143db7 082d5c81` |
 | 3 (P4a, P4b) | Schreiben der History | `git diff 7cbe5430 15afda09` und `git diff 15afda09 5c86d95c` |
 | 4 (P7) | Dump, Upgrade, Replikation | `git diff c0dba44f 943c4cfb`, dazu `git show 1a411e29` |
+| 5 (P9) | Fristen und Partitionen der History | `git diff 9164b682 5491bd47` |
+| 6 (P2, P3) | Perioden und Constraints | `git diff 1e928db1 7cbe5430` |
+| 7 (P1a, P1c, P1d) | Zeitabschnitte ändern und einpassen | `git diff ca30c04b 1e928db1` |
+| 8 (P5) | Zeitreisen | `git diff 5c86d95c a0eb9af2` |
+| 9 (P8) | Temporale Joins und Aggregation | `git diff 943c4cfb 9164b682` |
 
 Die Dokumentation für Anwender liegt in `doc/src/sgml/`, vor allem in `ddl.sgml`, `dml.sgml`, `mvcc.sgml`, `logical-replication.sgml` und `ref/`. Widersprechen sich Code und Dokumentation, ist das ein Befund.
 
@@ -49,6 +65,7 @@ export INST="$HOME/pg-review"
     --enable-tap-tests --enable-injection-points --without-icu --without-readline
 make -s -j"$(nproc)" world-bin
 make -s install-world-bin
+mkdir -p befunde
 ```
 
 Vorhandene Tests, nacheinander ausführen:
@@ -66,10 +83,10 @@ export PATH="$INST/bin:$PATH"
 initdb -A trust -D /tmp/review-data
 pg_ctl -w -D /tmp/review-data -o "-p 5544 -k /tmp -c listen_addresses=" -l /tmp/review.log start
 psql -h /tmp -p 5544 -d postgres
-src/test/isolation/isolationtester "host=/tmp port=5544 dbname=postgres" < /tmp/probe.spec
+src/test/isolation/isolationtester "host=/tmp port=5544 dbname=postgres" < befunde/probe.spec
 ```
 
-Beispiel für `/tmp/probe.spec`:
+Beispiel für `befunde/probe.spec`:
 
 ```
 setup
@@ -264,12 +281,173 @@ Der Grund: Die Reste einer geteilten Zeile hängen nicht an der Versionskette de
 - Der Abonnent braucht eine gleichnamige History-Tabelle, sonst bricht die Replikation mit einem Fehler ab.
 - Versionierte Tabellen von Servern mit einem Zwischenstand der Pakete P4a bis P6 lassen sich nicht sichern.
 
+## Teil 5: Fristen und Partitionen der History (P9)
+
+**Das muss gelten**
+
+- `HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year'` legt die laufende und die nächsten zwei Partitionen an, dazu eine Default-Partition. Autovacuum legt weitere an, sortiert die Default-Partition um und entfernt leere alte Partitionen. Fällt es aus, gelingt trotzdem jede Änderung.
+- `MINIMUM`: `DELETE HISTORY`, `REDACT HISTORY`, `ERASE`, `DROP TABLE` und `DROP COLUMN ... DROP HISTORY` schlagen fehl, wenn eine betroffene Version jünger ist. Dann wird nichts gelöscht.
+- `MAXIMUM`: Autovacuum löscht abgelaufene Versionen, nie zu junge, und protokolliert das in `pg_history_erasure` mit der Art `m`. Fristen zählen ab `sys_end`, mit `ALIGN YEAR` ab Ende des Kalenderjahres in der gespeicherten Zeitzone.
+- `pg_maintain_history()` tut dasselbe von Hand und verlangt `MAINTAIN`.
+- Trigger `AFTER DELETE HISTORY` feuern bei `DELETE HISTORY`, `REDACT HISTORY` und `ERASE`, nicht bei der automatischen Löschung.
+
+**Hier lesen:** `src/backend/commands/historymaint.c`, `src/backend/executor/execVersioning.c` (`ExecVersioningDeletePartitions()`, `GetHistoryTarget()`), `src/backend/postmaster/autovacuum.c`, `src/backend/commands/tablecmds.c`.
+
+**Fragen**
+
+1. Kann eine Version verloren gehen oder doppelt entstehen, während die Wartung Zeilen aus der Default-Partition verschiebt und andere Sitzungen schreiben?
+2. Kann das Leeren oder Entfernen einer ganzen Partition Versionen treffen, die gleichzeitig hinzukommen oder noch geschützt sind?
+3. Sind die Grenzen richtig bei Schaltjahren, Zeitumstellung, Monatsenden und anderer `TimeZone` der Sitzung?
+4. Drohen Verklemmungen zwischen Wartung, Schreibern, `ALTER TABLE` und `ERASE`?
+
+**Vorhandene Tests:** `history_partition`, `history_retention` in `src/test/regress/sql/`, `system-versioning-maintenance` in `src/test/isolation/specs/`, `src/test/modules/test_misc/t/019_history_maintenance.pl`.
+
+**Bekannte Lücken**
+
+- Die Mindestfrist ist umgehbar, siehe Teil 2.
+- Ganze Partitionen werden nur in `READ COMMITTED` geleert, nicht bei replizierter History oder aktiver RLS. Ältere Snapshots sehen die Partition danach leer, wie bei `TRUNCATE`.
+- `oldest_version` in `pg_stat_history` ist eine Schätzung.
+- Autovacuum wartet nur eine Sekunde auf Sperren. Tabellen mit dauernd offenen Transaktionen bleiben länger liegen.
+- Eine vorhandene History lässt sich nicht mit einem Befehl partitionieren.
+
+## Teil 6: Perioden und Constraints (P2, P3)
+
+**Das muss gelten**
+
+- `PERIOD FOR v (f, t)` legt eine unsichtbare, gespeicherte Range-Spalte `v` an. Beginn und Ende sind `NOT NULL`, ein `CHECK` erzwingt Beginn vor Ende. Erlaubt sind `date`, `timestamp` und `timestamptz`. Je Tabelle gibt es höchstens eine fachliche Periode.
+- Unsichtbare Spalten (`INVISIBLE`) fehlen in `SELECT *`, sind aber mit Namen nutzbar.
+- Schlüssel mit `WITHOUT OVERLAPS` auf einer `PERIOD` prüfen am Ende des Befehls. Ein Befehl darf alle Nachbarn gemeinsam verschieben. Schlüssel auf gewöhnlichen Range-Spalten prüfen weiter je Zeile.
+- Fremdschlüssel mit `PERIOD`: Die Elternzeilen decken zusammen den ganzen Zeitraum des Kindes ab. `CASCADE` beim Löschen, `SET NULL` und `SET DEFAULT` wirken nur auf den Teil, der bei den Eltern wegfällt.
+- `ON UPDATE CASCADE` ändert den Schlüssel der Kinder, nie deren Zeitraum. Fehlt danach ein benötigter Teil, folgt `23503`.
+- `RESTRICT` schlägt nur fehl, wenn ein benutzter Zeitpunkt wegfällt (`23001`).
+- `WITHOUT GAPS` prüft am Ende der Transaktion, Fehler `23514`.
+
+**Hier lesen:** `src/backend/catalog/pg_period.c`, `src/backend/parser/parse_utilcmd.c`, `src/backend/commands/tablecmds.c`, `src/backend/executor/execIndexing.c`, `src/backend/commands/constraint.c`, `src/backend/utils/adt/ri_triggers.c`.
+
+**Fragen**
+
+1. Lässt sich ein Zustand festschreiben, der einen Schlüssel, einen Fremdschlüssel oder `WITHOUT GAPS` verletzt? Denke an gleichzeitige Sitzungen, Trigger, Savepoints, `ON CONFLICT`, `COPY`, Partitionen und `SET CONSTRAINTS`.
+2. Wird die Prüfung am Befehlsende in jedem Weg wirklich ausgeführt, auch bei verschachtelten Befehlen und Fehlern?
+3. Wirken die Fremdschlüsselaktionen richtig bei mehreren Elternzeilen, mehreren Ebenen und Selbstbezug?
+4. Bleiben Range-Spalte, Beginn und Ende immer passend zueinander?
+5. Stört eine unsichtbare Spalte vorhandene Funktionen, etwa Zeilentypen, Views, `INSERT` ohne Spaltenliste, `COPY` oder `CREATE TABLE AS`?
+
+**Vorhandene Tests:** `period`, `period_constraint`, `period_portion`, `invisible_column`, `without_overlaps` in `src/test/regress/sql/`, `period-constraint` in `src/test/isolation/specs/`.
+
+**Bekannte Lücken**
+
+- Übernimmt im selben Befehl eine andere Elternzeile den alten Schlüssel, kommt der Fehler `27000`.
+- Bei `WITHOUT GAPS` können sich zwei Transaktionen gegenseitig blockieren, eine endet mit `40P01`.
+- Bei abgeschalteten Triggern prüft der Schlüssel je Zeile, und `WITHOUT GAPS` prüft nicht.
+- Logische Replikation prüft Schlüssel auf einer `PERIOD` beim Empfänger je Zeile. Ist der Schlüssel dort `DEFERRABLE`, wird gar nicht geprüft.
+- `ADD PERIOD` ohne `NOT VALID` schreibt die Tabelle neu und sperrt sie so lange.
+- `SELECT *` in SQL-Funktionen, die den Zeilentyp liefern, passt nicht zu Tabellen mit unsichtbaren Spalten.
+
+## Teil 7: Zeitabschnitte ändern und einpassen (P1a, P1c, P1d)
+
+**Das muss gelten**
+
+- `FOR PORTION OF` ändert nur innerhalb des Abschnitts. Alles außerhalb behält Wert und Zeitraum. Lücken werden nicht gefüllt.
+- Grenzen werden einmal je Befehl ausgewertet, `EXPLAIN` ohne `ANALYZE` führt keine Nutzerfunktionen aus.
+- Die Zeilenzahl zählt getroffene Zeilen, `RETURNING` liefert keine Reste.
+- Trigger der Reste laufen am Ende des Befehls, `INSERT`-Statement-Trigger einmal je Befehl auf der genannten Tabelle. Verwirft ein `BEFORE INSERT`-Trigger einen Rest, folgt der Fehler `27000`.
+- Trifft `UPDATE FOR PORTION OF` mehrere Quellzeilen für dieselbe Zeile, folgt `21000`.
+- `UNTIL CHANGED` endet mit der Zeile, die den Startpunkt enthält.
+- `INSERT ... ON OVERLAP`: `ERROR` meldet `23P01`. Bei `REPLACE` gewinnt der neue Satz, vorhandene Zeilen werden geschnitten. Bei `FILL` gewinnt der Bestand, der neue Satz füllt nur Lücken. `REPLACE` verlangt zusätzlich das Recht `DELETE`.
+- Maßgeblich ist der Primärschlüssel mit `WITHOUT OVERLAPS`, sonst der einzige solche `UNIQUE`-Constraint, sonst Fehler `42P10`.
+
+**Hier lesen:** `src/backend/parser/analyze.c`, `src/backend/parser/gram.y`, `src/backend/rewrite/rewriteHandler.c`, `src/backend/executor/nodeModifyTable.c`, `src/backend/utils/adt/ruleutils.c`.
+
+**Fragen**
+
+1. Gibt es eine Lage von Zeile und Abschnitt mit falschem Ergebnis? Denke an gleiche Grenzen, `infinity`, unbegrenzte Ranges, leere Ranges, `NULL` und Multiranges.
+2. Werden Rechte, RLS, `WITH CHECK OPTION`, `CHECK` und generierte Spalten auch für Reste richtig geprüft und berechnet?
+3. Stimmen Ergebnis und Trigger bei Vererbung, Partitionen, Views, CTEs, vorbereiteten Anweisungen und PL/pgSQL?
+4. Geben `pg_get_viewdef()` und `pg_get_ruledef()` neue Syntax so aus, dass sie wieder dasselbe bedeutet?
+5. Verändert die neue Grammatik die Bedeutung von vorhandenem SQL?
+
+**Vorhandene Tests:** `for_portion_of`, `on_overlap`, `period_fuzz` in `src/test/regress/sql/`.
+
+**Bekannte Lücken**
+
+- Eine `DO INSTEAD`-Regel auf einer Tabelle, die auf eine andere Tabelle umleitet, ändert dort ganze Zeilen.
+- Hat ein `WITH`-Teil desselben Befehls die Zeile schon geändert, ignoriert `UPDATE` sie, wie in PostgreSQL üblich.
+- Bei Grenzen wie `CURRENT_DATE` nutzt der Planer einen Standardwert zur Schätzung.
+- Gleichzeitigkeit gehört zu Teil 1.
+
+## Teil 8: Zeitreisen (P5)
+
+**Das muss gelten**
+
+| Klausel hinter dem Tabellennamen | Trifft eine Zeile, wenn |
+| --- | --- |
+| `FOR SYSTEM_TIME AS OF t` | `sys_start <= t AND sys_end > t` |
+| `FOR SYSTEM_TIME FROM a TO b` | `sys_start < b AND sys_end > a`, nur wenn `a < b` |
+| `FOR SYSTEM_TIME BETWEEN a AND b` | `sys_start <= b AND sys_end > a`, nur wenn `a <= b` |
+| `FOR SYSTEM_TIME CONTAINED IN (a, b)` | `sys_start >= a AND sys_end <= b` |
+| `FOR SYSTEM_TIME ALL` | immer |
+| `FOR v ...` mit dem Namen einer Periode oder Range-Spalte | dieselben Regeln auf deren Beginn und Ende |
+| `FOR PORTION OF v FROM a TO b` | wie `FROM a TO b`, der Zeitraum wird auf das Fenster gekürzt |
+
+- Die Klauseln sind kombinierbar, die Reihenfolge ist egal. An einer View wirken sie auf alle passenden Tabellen darin. Eine Klausel in der View selbst hat Vorrang.
+- `AS OF` mit einer Systemzeit in der Zukunft ist ein Fehler.
+- `default_system_time` wirkt auf alle versionierten Tabellen ohne eigene Klausel, auch in Views und Funktionen (Ausnahme: `SECURITY DEFINER`, siehe Teil 2). Änderungen an versionierten Tabellen sind solange gesperrt. Fremdschlüssel, `REFRESH`, Indexaufbau, Replikation und `pg_dump` sehen den heutigen Stand.
+- `default_valid_time` wirkt nur beim Lesen.
+- War die Versionierung zum gefragten Zeitpunkt oder danach ausgesetzt, kommt die Warnung `history of table "..." is incomplete`.
+
+**Hier lesen:** `src/backend/rewrite/rewritePeriod.c`, `src/backend/utils/adt/periodfuncs.c`, `src/backend/parser/parse_clause.c`, `src/backend/optimizer/util/clauses.c`, `src/backend/optimizer/path/clausesel.c`.
+
+**Fragen**
+
+1. Liefert eine Abfrage zu viele, zu wenige oder doppelte Zeilen? Denke an Outer Joins, Unterabfragen, `LATERAL`, CTEs, Views in Views, Partitionen und gelöschte Spalten.
+2. Verwenden gespeicherte Pläne nach Änderung der Einstellungen oder Parameter alte Zeiten?
+3. Gibt es einen Schreibweg, der trotz gesetztem `default_system_time` durchgeht oder alte Werte in aktuelle Zeilen schreibt?
+4. Sieht ein interner Ablauf wie eine Constraintprüfung versehentlich den alten Stand?
+
+**Vorhandene Tests:** `period_select`, `period_time_travel` in `src/test/regress/sql/`, `period-select` in `src/test/isolation/specs/`.
+
+**Bekannte Lücken**
+
+- `NULL` als Zeit ist ein Fehler, außer bei `FOR PORTION OF`, dort heißt es unbegrenzt. Flüchtige Funktionen und Unterabfragen sind als Zeitangabe nicht erlaubt.
+- `FOR SYSTEM_TIME ALL` warnt nicht vor Unterbrechungen.
+- Nicht möglich mit Systemzeit: `TABLESAMPLE`, `ONLY` auf partitionierten Tabellen, `FOR UPDATE`.
+- Bei Joins fehlen dem Planer Spaltenstatistiken. Pläne werden bei jeder Änderung der Einstellungen neu erstellt.
+
+## Teil 9: Temporale Joins und Aggregation (P8)
+
+**Das muss gelten**
+
+Maßstab ist der Vergleich Zeitpunkt für Zeitpunkt: Das Ergebnis stimmt genau dann, wenn es an jedem Zeitpunkt dasselbe liefert wie die gewöhnliche Abfrage auf den Zeilen, die dann gelten.
+
+- `a [LEFT | RIGHT | FULL] JOIN b ON ... OVERLAPPING PERIOD (a.vt, b.vt) AS vt`: Schnittmenge der Zeiträume, bei Outer Joins dazu die nicht abgedeckten Stücke mit `NULL`.
+- `LEFT SEMI JOIN` liefert die abgedeckten Stücke der linken Zeile, `LEFT ANTI JOIN` die nicht abgedeckten.
+- `GROUP BY k, OVERLAPPING PERIOD vt AS p`: ein neuer Abschnitt an jeder Grenze. Ohne weitere Gruppierung erscheinen auch Abschnitte mit `count = 0`, aber nur zwischen erster und letzter Grenze.
+- Doppelte Zeilen zählen mehrfach. Rechte und RLS gelten wie sonst.
+
+**Hier lesen:** `src/backend/rewrite/rewriteOverlapping.c`, `src/backend/parser/parse_clause.c`, `src/backend/utils/adt/ruleutils.c`.
+
+**Fragen**
+
+1. Weicht ein Ergebnis vom Vergleich Zeitpunkt für Zeitpunkt ab? Schreibe dafür einen Zufallstest mit kleinen Tabellen, Duplikaten, `NULL` im Schlüssel, `infinity` und mehreren hintereinander gesetzten Joins.
+2. Stimmen Aggregate mit `DISTINCT`, `FILTER`, `HAVING`, `ORDER BY` und Fensterfunktionen?
+3. Bleibt die Bedeutung in Views, nach Dump und in Kombination mit `FOR SYSTEM_TIME` erhalten?
+4. Bricht der Umbau der Abfrage bei Ganzzeilenverweisen, `USING`, Unterabfragen in der Join-Bedingung oder CTEs?
+
+**Vorhandene Tests:** `overlapping_period` in `src/test/regress/sql/`.
+
+**Bekannte Lücken**
+
+- Zeilen mit leerem Zeitraum oder `NULL` fehlen im Ergebnis, auch beim Outer Join.
+- Benachbarte Abschnitte mit gleichem Ergebnis werden nicht zusammengefasst.
+- Nicht möglich: Grouping Sets, Multiranges, `NATURAL`, Join-Bedingungen mit flüchtigen Funktionen, Zeilensperren auf der mit `NULL` aufgefüllten Seite, temporale Mengenoperationen.
+- Outer, Semi und Anti-Joins sind ohne Index auf den Join-Spalten langsam.
+
 ## So berichtest du
 
-Beginne mit einer Zeile Urteil (keine Befunde, Befunde ohne Datenverlust, Befunde mit Datenverlust oder Rechteproblem). Dann der geprüfte Commit und ob du gebaut und getestet hast. Danach die Befunde, die schwersten zuerst:
+Diese Form gilt für jeden Teilbericht und den Gesamtbericht. Nummeriere Befunde nach Teil, zum Beispiel B3.2. Beginne mit einer Zeile Urteil (keine Befunde, Befunde ohne Datenverlust, Befunde mit Datenverlust oder Rechteproblem). Dann der geprüfte Commit und ob du gebaut und getestet hast. Danach die Befunde, die schwersten zuerst:
 
 ```
-### B1: <ein Satz, was falsch ist>
+### B<Teil>.<Nummer>: <ein Satz, was falsch ist>
 - Schwere: kritisch | hoch | mittel | niedrig
 - Stelle: <Datei:Zeile, Funktion>
 - Nachweis: ausgeführt | nur gelesen
@@ -287,4 +465,4 @@ Beginne mit einer Zeile Urteil (keine Befunde, Befunde ohne Datenverlust, Befund
 | mittel | unnötiger Fehler oder falsches Verhalten in seltenen Fällen |
 | niedrig | falsche Meldung, Dokumentation weicht ab |
 
-Schließe mit einer kurzen Antwort auf jede Frage des Teils und einer Liste dessen, was du nicht geprüft hast.
+Schließe mit einer kurzen Antwort auf jede Frage des Teils und einer Liste dessen, was du nicht geprüft hast. Die letzte Zeile eines Teilberichts lautet `Teil abgeschlossen`.
