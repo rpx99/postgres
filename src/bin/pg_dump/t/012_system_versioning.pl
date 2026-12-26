@@ -108,6 +108,19 @@ CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIM
 
 GRANT SELECT, SELECT HISTORY, SYSTEM VERSIONING ON cust TO pg_monitor;
 COMMENT ON TABLE cust_history IS 'old customers';
+
+-- ALL doesn't include the rights for the history, and can't be combined with them
+CREATE TABLE rights1 (id int, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE rights2 (id int, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE rights3 (id int, x text) WITH SYSTEM VERSIONING;
+GRANT ALL ON rights1, rights2 TO pg_monitor;
+GRANT DELETE HISTORY, SYSTEM VERSIONING ON rights1 TO pg_monitor, CURRENT_USER;
+GRANT ALL ON rights2 TO pg_read_all_stats WITH GRANT OPTION;
+GRANT SELECT HISTORY, DELETE HISTORY ON rights2 TO pg_read_all_stats;
+GRANT SELECT HISTORY ON rights2 TO pg_monitor WITH GRANT OPTION;
+GRANT SELECT HISTORY (id), SELECT (id), UPDATE (x) ON rights3 TO pg_monitor;
+ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO pg_read_all_stats;
+ALTER DEFAULT PRIVILEGES GRANT SELECT HISTORY, DELETE HISTORY ON TABLES TO pg_read_all_stats;
 });
 
 # Everything that has to be the same after restoring a dump.  Without the
@@ -159,7 +172,14 @@ SELECT svrelid::regclass, svpartition, svminimum, svminalign, svmaximum, svmaxal
        CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL THEN svtimezone END
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
 SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal;
-SELECT relacl FROM pg_class WHERE oid = 'cust'::regclass;
+SELECT c.relname, a.* FROM pg_class c, aclexplode(c.relacl) a
+  WHERE c.oid = 'cust'::regclass OR c.relname LIKE 'rights%'
+  ORDER BY c.relname COLLATE "C", a.grantee, a.privilege_type COLLATE "C";
+SELECT a.* FROM pg_default_acl, aclexplode(defaclacl) a
+  ORDER BY a.grantee, a.privilege_type COLLATE "C";
+SELECT attrelid::regclass, attname, a.* FROM pg_attribute, aclexplode(attacl) a
+  WHERE attrelid::regclass::text LIKE 'rights%'
+  ORDER BY 1, attnum, a.privilege_type COLLATE "C";
 };
 	$sql .= q{
 SELECT svrelid::regclass, svsuspended, svvalid, svsince,
