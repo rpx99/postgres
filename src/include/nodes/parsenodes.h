@@ -771,14 +771,15 @@ typedef struct PeriodSelection
 /*
  * OverlappingPeriod - OVERLAPPING PERIOD appearing in a raw parse tree
  *
- * In a JoinExpr, this makes a temporal join.  Parse analysis replaces it by a
- * subquery in FROM, see RTEPeriodKind.
+ * In a JoinExpr, this makes a temporal join.  Then both "left" and "right" are
+ * set.  In a GROUP BY list, it makes a temporal aggregation, and "right" is
+ * NULL.  Parse analysis replaces it by a subquery in FROM, see RTEPeriodKind.
  */
 typedef struct OverlappingPeriod
 {
 	NodeTag		type;
 	Node	   *left;			/* ColumnRef for the period of the left side */
-	Node	   *right;			/* ditto for the right side */
+	Node	   *right;			/* ditto for the right side, or NULL */
 	char	   *name;			/* name of the resulting period */
 	ParseLoc	location;		/* token location, or -1 if unknown */
 } OverlappingPeriod;
@@ -1173,16 +1174,19 @@ typedef enum RTEKind
  * RTEPeriodKind -
  *	  tells whether a subquery RTE stands for the result of OVERLAPPING PERIOD
  *
- * The subquery is LATERAL, has no FROM, and has a single output column.  The
- * RTE is the right side of an inner join without quals, whose left side is the
- * JoinExpr of the temporal join itself.  Its column is a call of
- * range_intersect() with the periods of both sides.  That's not what a user
- * gets to see: the rewriter replaces all this, see rewriteOverlapping.c.
+ * The subquery is LATERAL, has no FROM, and has a single output column.  In the
+ * case of a join, the RTE is the right side of an inner join without quals,
+ * whose left side is the JoinExpr of the temporal join itself.  Its column is a
+ * call of range_intersect() with the periods of both sides.  In the case of
+ * GROUP BY, it's an item in the top-level FROM list, and its column is the
+ * period of an input row.  That's not what a user gets to see: the rewriter
+ * replaces all this, see rewriteOverlapping.c.
  */
 typedef enum RTEPeriodKind
 {
 	RTE_PERIOD_NONE,			/* an ordinary RTE */
 	RTE_PERIOD_JOIN,			/* common period of a temporal join */
+	RTE_PERIOD_GROUP,			/* period of a temporal aggregation */
 } RTEPeriodKind;
 
 typedef struct RangeTblEntry

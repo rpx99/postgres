@@ -1,7 +1,7 @@
 /*-------------------------------------------------------------------------
  *
  * rewriteOverlapping.h
- *		Expansion of OVERLAPPING PERIOD: temporal joins.
+ *		Expansion of OVERLAPPING PERIOD: temporal joins and aggregation.
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group

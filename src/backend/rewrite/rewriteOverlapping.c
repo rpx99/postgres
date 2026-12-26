@@ -1,10 +1,10 @@
 /*-------------------------------------------------------------------------
  *
  * rewriteOverlapping.c
- *		Expansion of OVERLAPPING PERIOD: temporal joins.
+ *		Expansion of OVERLAPPING PERIOD: temporal joins and aggregation.
  *
- * A temporal join gives the same result at each point in time as the ordinary
- * one applied to the rows that are valid at that time.  There
+ * A temporal join or aggregation gives the same result at each point in time
+ * as the ordinary one applied to the rows that are valid at that time.  There
  * is no executor support for this.  Rather, we replace it by ordinary joins
  * and subqueries here, after the views in the query have been expanded and
  * row-level security has been applied.
@@ -40,6 +40,31 @@
  *		 UNION ALL
  *		 SELECT NULL, ..., r.*, vt FROM r LEFT ANTI JOIN l ON quals
  *			OVERLAPPING PERIOD (r.p, l.p) AS vt)
+ *
+ * With "t" being everything in FROM and WHERE, the aggregation
+ *
+ *		SELECT k, vt, sum(x) FROM t GROUP BY k, OVERLAPPING PERIOD p AS vt
+ *
+ * becomes
+ *
+ *		SELECT i.k, i.vt, sum(t.x)
+ *		FROM (SELECT k, coalesce(b - lead(b) OVER w, b) AS vt,
+ *					 lead(b) OVER w IS NULL AS last
+ *			  FROM (SELECT DISTINCT t.k, v.b
+ *					FROM t, LATERAL (VALUES ([lower(p),)), ([upper(p),))) v(b)
+ *					WHERE NOT isempty(p) AND v.b IS NOT NULL) b
+ *			  WINDOW w AS (PARTITION BY k ORDER BY b)) i
+ *			 JOIN t ON t.k IS NOT DISTINCT FROM i.k AND t.p @> i.vt
+ *		GROUP BY i.k, i.vt
+ *
+ * Each boundary is represented by a range without an upper bound, so that it's
+ * clear on which side of the boundary the bound itself is, for any range type.
+ * If p has no upper bound itself, there is only one such range for it.
+ *
+ * If "k" is empty, sections without any row are part of the result.  Then the
+ * join is a left join, and the aggregate functions get a FILTER clause to
+ * ignore the null-extended row.  But the section behind the last boundary only
+ * counts if there is a row for it.
  *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
@@ -129,6 +154,7 @@ static void rewrite_join_tree(Query *query, Node *jtnode);
 static void rewrite_temporal_join(Query *query, JoinExpr *outer);
 static void rewrite_one_sided_join(Query *query, JoinExpr *outer);
 static void rewrite_full_join(Query *query, JoinExpr *outer);
+static void rewrite_temporal_group(Query *query, int periodvarno);
 
 
 /*
@@ -155,8 +181,18 @@ RewriteOverlapping(Query *query)
 	if (!found)
 		return;
 
+	/* First the joins, since GROUP BY can refer to their results */
 	foreach_ptr(Node, jtnode, query->jointree->fromlist)
 		rewrite_join_tree(query, jtnode);
+
+	for (int i = 1; i <= list_length(query->rtable); i++)
+	{
+		if (rt_fetch(i, query->rtable)->periodKind == RTE_PERIOD_GROUP)
+		{
+			rewrite_temporal_group(query, i);
+			break;				/* there can be only one */
+		}
+	}
 }
 
 /*
@@ -569,7 +605,7 @@ move_to_subquery(Query *query, List *jtnodes, Node *quals, List *exprs,
 		if (rte->rtekind == RTE_CTE && rte->self_reference)
 			ereport(ERROR,
 					(errcode(ERRCODE_INVALID_RECURSION),
-					 errmsg("recursive reference to query \"%s\" must not appear within a temporal outer join",
+					 errmsg("recursive reference to query \"%s\" must not appear within a temporal outer join or aggregation",
 							rte->ctename)));
 
 		if (rte->perminfoindex != 0)
@@ -1263,4 +1299,569 @@ rewrite_full_join(Query *query, JoinExpr *outer)
 	replace_moved_vars((Node *) query, inputs[0], 0, varno, 0, j->rtindex, NULL);
 	replace_moved_vars((Node *) query, inputs[1], 0, varno,
 					   list_length(inputs[0]->vars), j->rtindex, NULL);
+}
+
+/*
+ * make_boundary
+ *		Make an expression for one of the boundaries of a period.
+ *
+ * It's a range that begins there and has no upper bound, see the comments at
+ * the top of the file.  "period" must not be empty.  The result is NULL if
+ * it's the upper boundary and there is none.
+ */
+static Expr *
+make_boundary(Var *period, bool upper)
+{
+	Oid			rngtype = period->vartype;
+	Oid			subtype = get_range_subtype(rngtype);
+	Oid			subcollation = get_range_collation(rngtype);
+	HeapTuple	tuple;
+	Oid			constructor;
+	CaseExpr   *flags = makeNode(CaseExpr);
+	CaseWhen   *when = makeNode(CaseWhen);
+	Expr	   *result;
+
+	tuple = SearchSysCache1(RANGETYPE, ObjectIdGetDatum(rngtype));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for range type %u", rngtype);
+	constructor = ((Form_pg_range) GETSTRUCT(tuple))->rngconstruct3;
+	ReleaseSysCache(tuple);
+
+	when->expr = make_func(upper ? F_UPPER_INC_ANYRANGE : F_LOWER_INC_ANYRANGE,
+						   BOOLOID, list_make1(copyObject(period)));
+	when->result = (Expr *) makeConst(TEXTOID, -1, InvalidOid, -1,
+									  CStringGetTextDatum(upper ? "()" : "[)"),
+									  false, false);
+	when->location = -1;
+	flags->casetype = TEXTOID;
+	flags->args = list_make1(when);
+	flags->defresult = (Expr *) makeConst(TEXTOID, -1, InvalidOid, -1,
+										  CStringGetTextDatum(upper ? "[)" : "()"),
+										  false, false);
+	flags->location = -1;
+
+	result = (Expr *) makeFuncExpr(constructor, rngtype,
+								   list_make3(makeFuncExpr(upper ?
+														   F_UPPER_ANYRANGE :
+														   F_LOWER_ANYRANGE,
+														   subtype,
+														   list_make1(copyObject(period)),
+														   subcollation,
+														   InvalidOid,
+														   COERCE_EXPLICIT_CALL),
+											  makeNullConst(subtype, -1,
+															subcollation),
+											  flags),
+								   InvalidOid, InvalidOid,
+								   COERCE_EXPLICIT_CALL);
+
+	if (upper)
+	{
+		CaseExpr   *unbounded = makeNode(CaseExpr);
+
+		when = makeNode(CaseWhen);
+		when->expr = make_func(F_UPPER_INF_ANYRANGE, BOOLOID,
+							   list_make1(copyObject(period)));
+		when->result = (Expr *) makeNullConst(rngtype, -1, InvalidOid);
+		when->location = -1;
+		unbounded->casetype = rngtype;
+		unbounded->args = list_make1(when);
+		unbounded->defresult = result;
+		unbounded->location = -1;
+		result = (Expr *) unbounded;
+	}
+
+	return result;
+}
+
+/*
+ * make_null_test
+ */
+static Expr *
+make_null_test(Expr *arg, NullTestType type)
+{
+	NullTest   *result = makeNode(NullTest);
+
+	result->arg = arg;
+	result->nulltesttype = type;
+	result->location = -1;
+	return (Expr *) result;
+}
+
+/*
+ * make_boundaries_query
+ *		Make a subquery with the distinct boundaries for each group.
+ *
+ * Its columns are the keys and the boundary.  "groupClauses" are for the keys.
+ */
+static Query *
+make_boundaries_query(Query *query, MovedInput *input, List *groupClauses,
+					  AttrNumber firstkey, SortGroupClause *boundaryClause)
+{
+	Query	   *result = make_child_query(query);
+	RangeTblEntry *rte;
+	Var		   *period;
+	int			inputvarno,
+				valuesvarno;
+	Expr	   *notempty;
+	Var		   *boundary;
+
+	inputvarno = add_rte(result, make_input_rte(input, 2));
+	period = target_var(input->query, inputvarno, input->periodattno, 0);
+
+	rte = makeNode(RangeTblEntry);
+	rte->rtekind = RTE_VALUES;
+	rte->values_lists = list_make2(list_make1(make_boundary(period, false)),
+								   list_make1(make_boundary(period, true)));
+	rte->coltypes = list_make1_oid(period->vartype);
+	rte->coltypmods = list_make1_int(-1);
+	rte->colcollations = list_make1_oid(InvalidOid);
+	rte->lateral = true;
+	rte->inFromCl = true;
+	rte->eref = makeAlias("*VALUES*", list_make1(makeString("boundary")));
+	valuesvarno = add_rte(result, rte);
+	boundary = makeVar(valuesvarno, 1, period->vartype, -1, InvalidOid, 0);
+
+	notempty = (Expr *) makeBoolExpr(NOT_EXPR,
+									 list_make1(make_func(F_ISEMPTY_ANYRANGE,
+														  BOOLOID,
+														  list_make1(period))),
+									 -1);
+	result->jointree = makeFromExpr(list_make2(make_ref(inputvarno),
+											   make_ref(valuesvarno)),
+									make_and_qual((Node *) notempty,
+												  (Node *) make_null_test((Expr *) copyObject(boundary),
+																		  IS_NOT_NULL)));
+
+	foreach_node(SortGroupClause, sgc, groupClauses)
+	{
+		int			i = foreach_current_index(sgc);
+
+		(void) add_target(result,
+						  (Expr *) target_var(input->query, inputvarno,
+											  firstkey + i, 0),
+						  "key");
+		llast_node(TargetEntry, result->targetList)->ressortgroupref =
+			sgc->tleSortGroupRef;
+		result->distinctClause = lappend(result->distinctClause,
+										 copyObject(sgc));
+	}
+	(void) add_target(result, (Expr *) boundary, "boundary");
+	llast_node(TargetEntry, result->targetList)->ressortgroupref =
+		boundaryClause->tleSortGroupRef;
+	result->distinctClause = lappend(result->distinctClause,
+									 copyObject(boundaryClause));
+
+	return result;
+}
+
+/*
+ * make_sections_query
+ *		Make a subquery with the sections in which nothing changes.
+ *
+ * Its columns are the keys, the section, and whether that is the last one of
+ * the group.
+ */
+static Query *
+make_sections_query(Query *query, MovedInput *input, List *groupClauses,
+					AttrNumber firstkey)
+{
+	Query	   *result = make_child_query(query);
+	Query	   *boundaries;
+	Oid			rngtype;
+	SortGroupClause *boundaryClause = makeNode(SortGroupClause);
+	WindowClause *window = makeNode(WindowClause);
+	WindowFunc *lead = makeNode(WindowFunc);
+	CoalesceExpr *section = makeNode(CoalesceExpr);
+	Var		   *boundary;
+	int			nkeys = list_length(groupClauses);
+
+	/* The new queries have sort/group references of their own */
+	groupClauses = copyObject(groupClauses);
+	foreach_node(SortGroupClause, sgc, groupClauses)
+		sgc->tleSortGroupRef = foreach_current_index(sgc) + 1;
+
+	rngtype = exprType((Node *) list_nth_node(TargetEntry,
+											  input->query->targetList,
+											  input->periodattno - 1)->expr);
+	boundaryClause->tleSortGroupRef = nkeys + 1;
+	get_sort_group_operators(rngtype, true, true, false,
+							 &boundaryClause->sortop, &boundaryClause->eqop,
+							 NULL, &boundaryClause->hashable);
+
+	boundaries = make_boundaries_query(query, input, groupClauses, firstkey,
+									   boundaryClause);
+	(void) add_rte(result, make_subquery_rte(boundaries, false));
+	result->jointree = makeFromExpr(list_make1(make_ref(1)), NULL);
+
+	for (int i = 1; i <= nkeys; i++)
+	{
+		(void) add_target(result, (Expr *) target_var(boundaries, 1, i, 0),
+						  "key");
+		llast_node(TargetEntry, result->targetList)->ressortgroupref = i;
+	}
+	boundary = target_var(boundaries, 1, nkeys + 1, 0);
+
+	lead->winfnoid = F_LEAD_ANYELEMENT;
+	lead->wintype = rngtype;
+	lead->args = list_make1(boundary);
+	lead->winref = 1;
+	lead->location = -1;
+
+	section->coalescetype = rngtype;
+	section->args = list_make2(make_func(F_RANGE_MINUS, rngtype,
+										 list_make2(copyObject(boundary), lead)),
+							   copyObject(boundary));
+	section->location = -1;
+	(void) add_target(result, (Expr *) section, "period");
+	(void) add_target(result,
+					  make_null_test((Expr *) copyObject(lead), IS_NULL),
+					  "last");
+
+	/* ORDER BY needs a target list entry */
+	result->targetList = lappend(result->targetList,
+								 makeTargetEntry((Expr *) copyObject(boundary),
+												 list_length(result->targetList) + 1,
+												 "boundary", true));
+	llast_node(TargetEntry, result->targetList)->ressortgroupref =
+		boundaryClause->tleSortGroupRef;
+
+	window->partitionClause = groupClauses;
+	window->orderClause = list_make1(boundaryClause);
+	window->frameOptions = FRAMEOPTION_DEFAULTS;
+	window->winref = 1;
+	result->windowClause = list_make1(window);
+	result->hasWindowFuncs = true;
+
+	return result;
+}
+
+/*
+ * is_not_null_column
+ *		Is the expression a column that can't be null?
+ */
+static bool
+is_not_null_column(Query *query, Node *expr)
+{
+	Var		   *var = (Var *) expr;
+	RangeTblEntry *rte;
+	Relation	rel;
+	bool		result;
+
+	if (!IsA(var, Var) || var->varlevelsup != 0 || var->varattno <= 0 ||
+		!bms_is_empty(var->varnullingrels))
+		return false;
+	rte = rt_fetch(var->varno, query->rtable);
+	if (rte->rtekind != RTE_RELATION)
+		return false;
+
+	/*
+	 * If there are inheritance children, a NOT NULL constraint could be NO
+	 * INHERIT, except in partitioned tables.
+	 */
+	rel = table_open(rte->relid, NoLock);
+	result = TupleDescCompactAttr(RelationGetDescr(rel),
+								  var->varattno - 1)->attnullability ==
+		ATTNULLABLE_VALID &&
+		(!rel->rd_rel->relhassubclass ||
+		 rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE);
+	table_close(rel, NoLock);
+
+	return result;
+}
+
+/*
+ * make_same_group_quals
+ *		Make quals that compare the keys of a row to those of a section.
+ *
+ * Null values belong to the same group, but there is no way to do a merge or
+ * hash join with IS NOT DISTINCT FROM.  Hence, use "=" for columns that can't
+ * be null, and compare all others at once as a record, for which null values
+ * are equal.  The latter only works for the default equality operator of the
+ * type.
+ */
+static List *
+make_same_group_quals(List *groupClauses, List *notnull,
+					  Query *input, int inputvarno, AttrNumber firstkey,
+					  Query *sections, int sectionsvarno)
+{
+	List	   *result = NIL;
+	RowExpr    *left = makeNode(RowExpr);
+	RowExpr    *right = makeNode(RowExpr);
+
+	foreach_node(SortGroupClause, sgc, groupClauses)
+	{
+		int			i = foreach_current_index(sgc);
+		Var		   *lvar = target_var(input, inputvarno, firstkey + i, 0);
+		Var		   *rvar = target_var(sections, sectionsvarno, i + 1, 0);
+		TypeCacheEntry *typentry;
+
+		typentry = lookup_type_cache(lvar->vartype,
+									 TYPECACHE_EQ_OPR | TYPECACHE_CMP_PROC);
+
+		if (list_nth_int(notnull, i))
+		{
+			Oid			lefttype,
+						righttype;
+
+			/* The operator can be for another type, such as text for varchar */
+			op_input_types(sgc->eqop, &lefttype, &righttype);
+			if (lefttype == righttype && !IsPolymorphicType(lefttype))
+			{
+				Expr	   *larg = (Expr *) lvar;
+				Expr	   *rarg = (Expr *) rvar;
+
+				if (lefttype != lvar->vartype)
+				{
+					larg = (Expr *) makeRelabelType(larg, lefttype, -1,
+													lvar->varcollid,
+													COERCE_IMPLICIT_CAST);
+					rarg = (Expr *) makeRelabelType(rarg, lefttype, -1,
+													lvar->varcollid,
+													COERCE_IMPLICIT_CAST);
+				}
+				result = lappend(result,
+								 make_opclause(sgc->eqop, BOOLOID, false,
+											   larg, rarg,
+											   InvalidOid, lvar->varcollid));
+				set_opfuncid(llast_node(OpExpr, result));
+				continue;
+			}
+		}
+
+		if (sgc->eqop == typentry->eq_opr &&
+			OidIsValid(typentry->cmp_proc))
+		{
+			left->args = lappend(left->args, lvar);
+			left->colnames = lappend(left->colnames,
+									 makeString(psprintf("f%d", i + 1)));
+			right->args = lappend(right->args, rvar);
+			right->colnames = lappend(right->colnames,
+									  makeString(psprintf("f%d", i + 1)));
+		}
+		else
+		{
+			DistinctExpr *distinct;
+
+			distinct = (DistinctExpr *)
+				make_opclause(sgc->eqop, BOOLOID, false,
+							  (Expr *) lvar, (Expr *) rvar,
+							  InvalidOid, lvar->varcollid);
+			set_opfuncid((OpExpr *) distinct);
+			NodeSetTag(distinct, T_DistinctExpr);
+			result = lappend(result,
+							 makeBoolExpr(NOT_EXPR, list_make1(distinct), -1));
+		}
+	}
+
+	if (left->args != NIL)
+	{
+		left->row_typeid = right->row_typeid = RECORDOID;
+		left->row_format = right->row_format = COERCE_EXPLICIT_CALL;
+		left->location = right->location = -1;
+		result = lappend(result,
+						 make_opclause(RECORD_EQ_OP, BOOLOID, false,
+									   (Expr *) left, (Expr *) right,
+									   InvalidOid, InvalidOid));
+		set_opfuncid(llast_node(OpExpr, result));
+	}
+
+	return result;
+}
+
+typedef struct add_filter_context
+{
+	Var		   *var;
+	int			sublevels_up;
+} add_filter_context;
+
+/*
+ * add_filter_walker
+ *		Let aggregate functions ignore rows in which a Var is null.
+ */
+static bool
+add_filter_walker(Node *node, add_filter_context *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Aggref))
+	{
+		Aggref	   *aggref = (Aggref *) node;
+
+		if (aggref->agglevelsup == context->sublevels_up)
+		{
+			Var		   *var = copyObject(context->var);
+
+			var->varlevelsup = context->sublevels_up;
+			aggref->aggfilter = (Expr *)
+				make_and_qual((Node *) make_null_test((Expr *) var,
+													  IS_NOT_NULL),
+							  (Node *) aggref->aggfilter);
+			return false;		/* no nested ones */
+		}
+		/* fall through to examine arguments */
+	}
+	if (IsA(node, Query))
+	{
+		bool		result;
+
+		context->sublevels_up++;
+		result = query_tree_walker((Query *) node, add_filter_walker,
+								   context, 0);
+		context->sublevels_up--;
+		return result;
+	}
+	return expression_tree_walker(node, add_filter_walker, context);
+}
+
+/*
+ * rewrite_temporal_group
+ *		Expand a temporal aggregation.
+ *
+ * "periodvarno" is the RTE for the period.
+ */
+static void
+rewrite_temporal_group(Query *query, int periodvarno)
+{
+	FromExpr   *jointree = query->jointree;
+	TargetEntry *result;
+	Node	   *period;
+	RangeTblEntry *grouprte = NULL;
+	List	   *fromlist = NIL;
+	Node	   *quals;
+	List	   *keys = NIL;
+	List	   *notnull = NIL;
+	List	   *groupClauses = NIL;
+	List	   *joinquals;
+	MovedInput *input;
+	AttrNumber	firstkey;
+	Query	   *sections;
+	Expr	   *contains;
+	Var		   *inputperiod;
+	int			inputvarno,
+				sectionsvarno;
+	int			nkeys;
+	ListCell   *lc;
+	Relids		nullingrels = NULL;
+
+	result = get_period_result(query, periodvarno);
+	period = copyObject((Node *) result->expr);
+	IncrementVarSublevelsUp(period, -1, 1);
+	result->expr = NULL;
+
+	/* Get the grouping expressions, and separate the period from them */
+	foreach_node(RangeTblEntry, rte, query->rtable)
+	{
+		if (rte->rtekind == RTE_GROUP)
+			grouprte = rte;
+	}
+	if (grouprte == NULL ||
+		list_length(grouprte->groupexprs) != list_length(query->groupClause))
+		elog(ERROR, "could not find grouping expressions of temporal aggregation");
+
+	foreach_node(SortGroupClause, sgc, query->groupClause)
+	{
+		Node	   *expr;
+
+		lc = list_nth_cell(grouprte->groupexprs, foreach_current_index(sgc));
+		expr = lfirst(lc);
+
+		if (IsA(expr, Var) && ((Var *) expr)->varno == periodvarno &&
+			((Var *) expr)->varlevelsup == 0)
+			continue;
+
+		keys = lappend(keys, expr);
+		notnull = lappend_int(notnull, is_not_null_column(query, expr));
+		groupClauses = lappend(groupClauses, sgc);
+		lfirst(lc) = NULL;		/* filled in below */
+	}
+	nkeys = list_length(keys);
+
+	/* Take out everything else in FROM and WHERE */
+	foreach_ptr(Node, jtnode, jointree->fromlist)
+	{
+		if (!IsA(jtnode, RangeTblRef) ||
+			((RangeTblRef *) jtnode)->rtindex != periodvarno)
+			fromlist = lappend(fromlist, jtnode);
+	}
+	quals = jointree->quals;
+	jointree->fromlist = NIL;
+	jointree->quals = NULL;
+
+	input = move_to_subquery(query, fromlist, quals,
+							 lappend(list_copy(keys), period), NULL);
+	firstkey = list_length(input->vars) + 1;
+	make_input_cte(query, input, 0);
+
+	/* Make the sections, and join them with the input again */
+	sections = make_sections_query(query, input, groupClauses, firstkey);
+	sectionsvarno = add_rte(query, make_subquery_rte(sections, false));
+	inputvarno = add_rte(query, make_input_rte(input, 0));
+
+	inputperiod = target_var(input->query, inputvarno, input->periodattno, 0);
+	contains = make_opclause(OID_RANGE_CONTAINS_OP, BOOLOID, false,
+							 (Expr *) copyObject(inputperiod),
+							 (Expr *) target_var(sections, sectionsvarno,
+												 nkeys + 1, 0),
+							 InvalidOid, InvalidOid);
+	set_opfuncid((OpExpr *) contains);
+	joinquals = lappend(make_same_group_quals(groupClauses, notnull,
+											  input->query, inputvarno, firstkey,
+											  sections, sectionsvarno),
+						contains);
+
+	if (nkeys > 0)
+	{
+		jointree->fromlist = list_make2(make_ref(sectionsvarno),
+										make_ref(inputvarno));
+		jointree->quals = (Node *) make_ands_explicit(joinquals);
+	}
+	else
+	{
+		JoinExpr   *j = makeNode(JoinExpr);
+		RangeTblEntry *rte = makeNode(RangeTblEntry);
+		add_filter_context context;
+
+		rte->rtekind = RTE_JOIN;
+		rte->jointype = JOIN_LEFT;
+		rte->eref = makeAlias("unnamed_join", NIL);
+		rte->inFromCl = true;
+		j->jointype = JOIN_LEFT;
+		j->larg = make_ref(sectionsvarno);
+		j->rarg = make_ref(inputvarno);
+		j->quals = (Node *) make_ands_explicit(joinquals);
+		j->rtindex = add_rte(query, rte);
+		jointree->fromlist = list_make1(j);
+
+		nullingrels = bms_make_singleton(j->rtindex);
+		inputperiod->varnullingrels = nullingrels;
+		jointree->quals = (Node *)
+			makeBoolExpr(OR_EXPR,
+						 list_make2(makeBoolExpr(NOT_EXPR,
+												 list_make1(target_var(sections,
+																	   sectionsvarno,
+																	   nkeys + 2, 0)),
+												 -1),
+									make_null_test((Expr *) copyObject(inputperiod),
+												   IS_NOT_NULL)),
+						 -1);
+
+		context.var = inputperiod;
+		context.sublevels_up = 0;
+		(void) query_tree_walker(query, add_filter_walker, &context, 0);
+	}
+
+	/* The RTE for the period is still a separate one */
+	jointree->fromlist = lappend(jointree->fromlist, make_ref(periodvarno));
+	result->expr = (Expr *) target_var(sections, sectionsvarno, nkeys + 1, 1);
+
+	/* Finally, change all references */
+	nkeys = 0;
+	foreach(lc, grouprte->groupexprs)
+	{
+		if (lfirst(lc) == NULL)
+			lfirst(lc) = target_var(sections, sectionsvarno, ++nkeys, 0);
+	}
+	replace_moved_vars((Node *) query, input, 0, inputvarno, 0, 0,
+					   nullingrels);
 }

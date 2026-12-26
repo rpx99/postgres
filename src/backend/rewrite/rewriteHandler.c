@@ -2531,7 +2531,7 @@ fireRIRrules(Query *parsetree, List *activeRIRs)
 	}
 
 	/*
-	 * Finally, expand temporal joins.  This moves tables into
+	 * Finally, expand temporal joins and aggregation.  This moves tables into
 	 * subqueries and can duplicate them, so it's best to have done everything
 	 * else about them before.
 	 */

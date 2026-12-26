@@ -1788,6 +1788,8 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 {
 	Query	   *qry = makeNode(Query);
 	Node	   *qual;
+	List	   *groupClause;
+	ParseNamespaceItem *period_nsitem;
 	ListCell   *l;
 
 	qry->commandType = CMD_SELECT;
@@ -1817,6 +1819,10 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	/* process the FROM clause */
 	transformFromClause(pstate, stmt->fromClause);
 
+	/* add the result of OVERLAPPING PERIOD in GROUP BY */
+	groupClause = stmt->groupClause;
+	period_nsitem = transformGroupPeriod(pstate, &groupClause);
+
 	/* transform targetlist */
 	qry->targetList = transformTargetList(pstate, stmt->targetList,
 										  EXPR_KIND_SELECT_TARGET);
@@ -1832,9 +1838,14 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 	else
 		markTargetListOrigins(pstate, qry->targetList);
 
-	/* transform WHERE */
+	/* transform WHERE, which can't see the result of OVERLAPPING PERIOD */
+	if (period_nsitem != NULL)
+		pstate->p_namespace = list_delete_ptr(pstate->p_namespace,
+											  period_nsitem);
 	qual = transformWhereClause(pstate, stmt->whereClause,
 								EXPR_KIND_WHERE, "WHERE");
+	if (period_nsitem != NULL)
+		pstate->p_namespace = lappend(pstate->p_namespace, period_nsitem);
 
 	/* initial processing of HAVING clause is much like WHERE clause */
 	qry->havingQual = transformWhereClause(pstate, stmt->havingClause,
@@ -1853,13 +1864,32 @@ transformSelectStmt(ParseState *pstate, SelectStmt *stmt,
 										  false /* allow SQL92 rules */ );
 
 	qry->groupClause = transformGroupClause(pstate,
-											stmt->groupClause,
+											groupClause,
 											&qry->groupingSets,
 											&qry->targetList,
 											qry->sortClause,
 											EXPR_KIND_GROUP_BY,
 											false /* allow SQL92 rules */ );
 	qry->groupDistinct = stmt->groupDistinct;
+
+	/* OVERLAPPING PERIOD needs sections in the order of time for each group */
+	if (period_nsitem != NULL)
+	{
+		foreach_node(SortGroupClause, sgc, qry->groupClause)
+		{
+			if (!OidIsValid(sgc->sortop))
+			{
+				Node	   *expr = get_sortgroupclause_expr(sgc, qry->targetList);
+
+				ereport(ERROR,
+						(errcode(ERRCODE_UNDEFINED_FUNCTION),
+						 errmsg("could not identify an ordering operator for type %s",
+								format_type_be(exprType(expr))),
+						 errdetail("OVERLAPPING PERIOD requires data types that can be sorted."),
+						 parser_errposition(pstate, exprLocation(expr))));
+			}
+		}
+	}
 
 	if (stmt->distinctClause == NIL)
 	{

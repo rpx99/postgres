@@ -14197,6 +14197,16 @@ group_by_item:
 			| cube_clause							{ $$ = $1; }
 			| rollup_clause							{ $$ = $1; }
 			| grouping_sets_clause					{ $$ = $1; }
+			| OVERLAPPING PERIOD columnref AS ColId
+				{
+					OverlappingPeriod *n = makeNode(OverlappingPeriod);
+
+					n->left = $3;
+					n->right = NULL;
+					n->name = $5;
+					n->location = @1;
+					$$ = (Node *) n;
+				}
 		;
 
 empty_grouping_set:

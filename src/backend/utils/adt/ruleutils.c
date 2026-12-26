@@ -432,6 +432,8 @@ static void get_utility_query_def(Query *query, deparse_context *context);
 static char *get_lock_clause_strength(LockClauseStrength strength);
 static void get_basic_select_query(Query *query, deparse_context *context);
 static void get_overlapping_ref(Node *expr, deparse_context *context);
+static bool get_group_period(SortGroupClause *grp, Query *query,
+							 deparse_context *context);
 static void get_target_list(List *targetList, deparse_context *context);
 static void get_returning_clause(Query *query, deparse_context *context);
 static void get_setop_query(Node *setOp, Query *query,
@@ -5748,6 +5750,13 @@ get_query_def(Query *query, StringInfo buf, List *parentnamespace,
 		list_length(query->rtable) - 1 :
 		list_length(query->rtable);
 
+	/* OVERLAPPING PERIOD in GROUP BY isn't a relation either */
+	foreach_node(RangeTblEntry, rte, query->rtable)
+	{
+		if (rte->periodKind == RTE_PERIOD_GROUP)
+			rtable_size--;
+	}
+
 	/*
 	 * Replace any Vars in the query's targetlist and havingQual that
 	 * reference GROUP outputs with the underlying grouping expressions.
@@ -6310,8 +6319,10 @@ get_basic_select_query(Query *query, deparse_context *context)
 				SortGroupClause *grp = (SortGroupClause *) lfirst(l);
 
 				appendStringInfoString(buf, sep);
-				get_rule_sortgroupclause(grp->tleSortGroupRef, query->targetList,
-										 false, context);
+				if (!get_group_period(grp, query, context))
+					get_rule_sortgroupclause(grp->tleSortGroupRef,
+											 query->targetList,
+											 false, context);
 				sep = ", ";
 			}
 		}
@@ -6367,6 +6378,36 @@ get_overlapping_ref(Node *expr, deparse_context *context)
 	}
 	else
 		(void) get_variable(castNode(Var, expr), 0, false, context);
+}
+
+/*
+ * get_group_period			- Parse back OVERLAPPING PERIOD in GROUP BY
+ *
+ * Returns false if the item is something else.
+ */
+static bool
+get_group_period(SortGroupClause *grp, Query *query, deparse_context *context)
+{
+	Var		   *var = (Var *) get_sortgroupclause_expr(grp, query->targetList);
+	RangeTblEntry *rte;
+	TargetEntry *tle;
+	deparse_columns *colinfo;
+
+	if (!IsA(var, Var) || var->varlevelsup != 0)
+		return false;
+	rte = rt_fetch(var->varno, query->rtable);
+	if (rte->periodKind != RTE_PERIOD_GROUP)
+		return false;
+
+	tle = linitial_node(TargetEntry, rte->subquery->targetList);
+	colinfo = deparse_columns_fetch(var->varno,
+									(deparse_namespace *) linitial(context->namespaces));
+
+	appendStringInfoString(context->buf, "OVERLAPPING PERIOD ");
+	get_overlapping_ref((Node *) tle->expr, context);
+	appendStringInfo(context->buf, " AS %s",
+					 quote_identifier(colinfo->colnames[0]));
+	return true;
 }
 
 /* ----------
@@ -12648,6 +12689,10 @@ get_from_clause(Query *query, const char *prefix, deparse_context *context)
 			RangeTblEntry *rte = rt_fetch(varno, query->rtable);
 
 			if (!rte->inFromCl)
+				continue;
+
+			/* This one belongs to GROUP BY */
+			if (rte->periodKind == RTE_PERIOD_GROUP)
 				continue;
 		}
 

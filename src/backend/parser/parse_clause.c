@@ -634,6 +634,74 @@ addPeriodResult(ParseState *pstate, Node *expr, char *name, RTEPeriodKind kind)
 }
 
 /*
+ * transformGroupPeriod -
+ *	  Look for OVERLAPPING PERIOD in a GROUP BY list.
+ *
+ * If there is one, add the RTE for its result to FROM and replace the item in
+ * *grouplist by a reference to that.  This is done before the target list is
+ * transformed, since that can refer to the result.  The WHERE clause can't, so
+ * the caller has to remove the returned item from the namespace temporarily.
+ */
+ParseNamespaceItem *
+transformGroupPeriod(ParseState *pstate, List **grouplist)
+{
+	ParseNamespaceItem *nsitem = NULL;
+	ListCell   *lc;
+	bool		found = false;
+	bool		hasGroupingSets = false;
+
+	foreach(lc, *grouplist)
+	{
+		if (IsA(lfirst(lc), OverlappingPeriod))
+			found = true;
+		else if (IsA(lfirst(lc), GroupingSet))
+			hasGroupingSets = true;
+	}
+	if (!found)
+		return NULL;
+
+	*grouplist = list_copy(*grouplist);
+	foreach(lc, *grouplist)
+	{
+		OverlappingPeriod *op = (OverlappingPeriod *) lfirst(lc);
+		Node	   *expr;
+		int			varno;
+		RangeTblRef *rtr;
+
+		if (!IsA(op, OverlappingPeriod))
+			continue;
+		if (nsitem != NULL)
+			ereport(ERROR,
+					(errcode(ERRCODE_SYNTAX_ERROR),
+					 errmsg("OVERLAPPING PERIOD can appear only once in GROUP BY"),
+					 parser_errposition(pstate, op->location)));
+		if (hasGroupingSets)
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("OVERLAPPING PERIOD cannot be combined with grouping sets"),
+					 parser_errposition(pstate, op->location)));
+
+		expr = transformOverlappingRef(pstate, op->left, EXPR_KIND_GROUP_BY,
+									   &varno);
+		nsitem = addPeriodResult(pstate, expr, op->name, RTE_PERIOD_GROUP);
+
+		/* "*" isn't meant to include this column */
+		nsitem->p_nscolumns[0].p_invisible = true;
+		nsitem->p_nscolumns[0].p_dontexpand = true;
+
+		rtr = makeNode(RangeTblRef);
+		rtr->rtindex = nsitem->p_rtindex;
+		pstate->p_joinlist = lappend(pstate->p_joinlist, rtr);
+		pstate->p_namespace = lappend(pstate->p_namespace, nsitem);
+
+		lfirst(lc) = buildVarFromNSColumn(pstate, nsitem->p_nscolumns);
+		((Var *) lfirst(lc))->location = op->location;
+	}
+
+	return nsitem;
+}
+
+/*
  * transformTableEntry --- transform a RangeVar (simple relation reference)
  */
 static ParseNamespaceItem *
@@ -2917,6 +2985,13 @@ transformGroupClauseExpr(List **flatresult, Bitmapset *seen_local,
 {
 	TargetEntry *tle;
 	bool		found = false;
+
+	/* transformGroupPeriod() has replaced the ones at top level */
+	if (IsA(gexpr, OverlappingPeriod))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("OVERLAPPING PERIOD cannot be used in grouping sets"),
+				 parser_errposition(pstate, exprLocation(gexpr))));
 
 	if (useSQL99)
 		tle = findTargetlistEntrySQL99(pstate, gexpr,
