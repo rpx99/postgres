@@ -954,6 +954,8 @@ PLy_trigger_build_args(FunctionCallInfo fcinfo, PLyProcedure *proc, HeapTuple *r
 				pltevent = PLyUnicode_FromString("UPDATE");
 			else if (TRIGGER_FIRED_BY_TRUNCATE(tdata->tg_event))
 				pltevent = PLyUnicode_FromString("TRUNCATE");
+			else if (TRIGGER_FIRED_BY_DELETE_HISTORY(tdata->tg_event))
+				pltevent = PLyUnicode_FromString("DELETE HISTORY");
 			else
 			{
 				elog(ERROR, "unrecognized OP tg_event: %u", tdata->tg_event);

@@ -86,8 +86,8 @@ typedef struct TransitionCaptureState
 /*
  * TriggerEvent bit flags
  *
- * Note that we assume different event types (INSERT/DELETE/UPDATE/TRUNCATE)
- * can't be OR'd together in a single TriggerEvent.  This is unlike the
+ * Note that we assume different event types (INSERT/DELETE/UPDATE/TRUNCATE/
+ * DELETE HISTORY) can't be OR'd together in a single TriggerEvent.  This is unlike the
  * situation for pg_trigger rows, so pg_trigger.tgtype uses a different
  * representation!
  */
@@ -95,7 +95,8 @@ typedef struct TransitionCaptureState
 #define TRIGGER_EVENT_DELETE			0x00000001
 #define TRIGGER_EVENT_UPDATE			0x00000002
 #define TRIGGER_EVENT_TRUNCATE			0x00000003
-#define TRIGGER_EVENT_OPMASK			0x00000003
+#define TRIGGER_EVENT_DELETE_HISTORY	0x00000080
+#define TRIGGER_EVENT_OPMASK			0x00000083
 
 #define TRIGGER_EVENT_ROW				0x00000004
 
@@ -120,6 +121,9 @@ typedef struct TransitionCaptureState
 
 #define TRIGGER_FIRED_BY_TRUNCATE(event) \
 	(((event) & TRIGGER_EVENT_OPMASK) == TRIGGER_EVENT_TRUNCATE)
+
+#define TRIGGER_FIRED_BY_DELETE_HISTORY(event) \
+	(((event) & TRIGGER_EVENT_OPMASK) == TRIGGER_EVENT_DELETE_HISTORY)
 
 #define TRIGGER_FIRED_FOR_ROW(event) \
 	((event) & TRIGGER_EVENT_ROW)
@@ -258,6 +262,7 @@ extern void ExecBSTruncateTriggers(EState *estate,
 								   ResultRelInfo *relinfo);
 extern void ExecASTruncateTriggers(EState *estate,
 								   ResultRelInfo *relinfo);
+extern void ExecASDeleteHistoryTriggers(EState *estate, Oid relid);
 
 extern void AfterTriggerBeginXact(void);
 extern void AfterTriggerBeginQuery(void);

@@ -480,6 +480,28 @@ ERASE FROM bi WHERE id = '[2,3)';
 SELECT id, vf, vt, a FROM bi FOR SYSTEM_TIME ALL ORDER BY id, vf, vt;
 DROP TABLE bi;
 
+--
+-- Triggers
+--
+CREATE TABLE trig (id int, a text) WITH SYSTEM VERSIONING;
+CREATE FUNCTION trig_func() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % % ON %', TG_NAME, TG_WHEN, TG_OP, TG_TABLE_NAME;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER trig_history AFTER DELETE HISTORY ON trig EXECUTE FUNCTION trig_func();
+CREATE TRIGGER trig_delete AFTER DELETE ON trig EXECUTE FUNCTION trig_func();
+INSERT INTO trig VALUES (1, 'a'), (2, 'a');
+UPDATE trig SET a = 'b';
+DELETE FROM trig WHERE id = 1;
+DELETE HISTORY FROM trig WHERE id = 3;
+DELETE HISTORY FROM trig WHERE id = 1;
+REDACT HISTORY trig (a) WHERE true;
+ERASE FROM trig WHERE id = 2;
+SELECT count(*) FROM trig FOR SYSTEM_TIME ALL;
+DROP TABLE trig;
+DROP FUNCTION trig_func;
+
 -- clean up
 DROP SCHEMA he CASCADE;
 DROP ROLE regress_he_owner, regress_he_user, regress_he_auditor;

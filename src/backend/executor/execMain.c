@@ -474,10 +474,17 @@ standard_ExecutorFinish(QueryDesc *queryDesc)
 	if (estate->es_versioned_result_relations != NIL)
 		ExecVersioningFlush(estate);
 
-	/* Keep a record of changes of the history itself */
+	/*
+	 * Keep a record of changes of the history itself, and let others know
+	 */
 	if (queryDesc->plannedstmt->historyChange)
+	{
 		RecordHistoryChange(queryDesc->plannedstmt->historyChange,
 							estate->es_history_counts);
+		if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
+			ExecASDeleteHistoryTriggers(estate,
+										queryDesc->plannedstmt->historyChange->relid);
+	}
 
 	/* Execute queued AFTER triggers, unless told not to */
 	if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))

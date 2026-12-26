@@ -284,6 +284,12 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 					 errmsg("\"%s\" is a view",
 							RelationGetRelationName(rel)),
 					 errdetail("Views cannot have TRUNCATE triggers.")));
+		if (TRIGGER_FOR_DELETE_HISTORY(stmt->events))
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("\"%s\" is a view",
+							RelationGetRelationName(rel)),
+					 errdetail("Views cannot have DELETE HISTORY triggers.")));
 	}
 	else if (rel->rd_rel->relkind == RELKIND_FOREIGN_TABLE)
 	{
@@ -294,6 +300,12 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 					 errmsg("\"%s\" is a foreign table",
 							RelationGetRelationName(rel)),
 					 errdetail("Foreign tables cannot have INSTEAD OF triggers.")));
+		if (TRIGGER_FOR_DELETE_HISTORY(stmt->events))
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("\"%s\" is a foreign table",
+							RelationGetRelationName(rel)),
+					 errdetail("Foreign tables cannot have DELETE HISTORY triggers.")));
 
 		/*
 		 * We disallow constraint triggers to protect the assumption that
@@ -391,6 +403,17 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("TRUNCATE FOR EACH ROW triggers are not supported")));
 
+	/*
+	 * Triggers for DELETE HISTORY are there to let others know.  They fire
+	 * after the command, and can't see the old versions, since the point of
+	 * the command is to get rid of those.
+	 */
+	if (TRIGGER_FOR_DELETE_HISTORY(tgtype) &&
+		(TRIGGER_FOR_ROW(tgtype) || !TRIGGER_FOR_AFTER(tgtype)))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("DELETE HISTORY triggers must be AFTER triggers FOR EACH STATEMENT")));
+
 	/* INSTEAD triggers must be row-level, and can't have WHEN or columns */
 	if (TRIGGER_FOR_INSTEAD(tgtype))
 	{
@@ -487,6 +510,11 @@ CreateTriggerFiringOn(const CreateTrigStmt *stmt, const char *queryString,
 				ereport(ERROR,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("TRUNCATE triggers with transition tables are not supported")));
+
+			if (TRIGGER_FOR_DELETE_HISTORY(tgtype))
+				ereport(ERROR,
+						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+						 errmsg("DELETE HISTORY triggers with transition tables are not supported")));
 
 			/*
 			 * We currently don't allow multi-event triggers ("INSERT OR
@@ -2090,6 +2118,9 @@ SetTriggerFlags(TriggerDesc *trigdesc, Trigger *trigger)
 	trigdesc->trig_truncate_after_statement |=
 		TRIGGER_TYPE_MATCHES(tgtype, TRIGGER_TYPE_STATEMENT,
 							 TRIGGER_TYPE_AFTER, TRIGGER_TYPE_TRUNCATE);
+	trigdesc->trig_delete_history_after_statement |=
+		TRIGGER_TYPE_MATCHES(tgtype, TRIGGER_TYPE_STATEMENT,
+							 TRIGGER_TYPE_AFTER, TRIGGER_TYPE_DELETE_HISTORY);
 
 	trigdesc->trig_insert_new_table |=
 		(TRIGGER_FOR_INSERT(tgtype) &&
@@ -3376,6 +3407,33 @@ ExecASTruncateTriggers(EState *estate, ResultRelInfo *relinfo)
 							  TRIGGER_EVENT_TRUNCATE,
 							  false, NULL, NULL, NIL, NULL, NULL,
 							  false);
+}
+
+/*
+ * Queue the triggers for DELETE HISTORY, REDACT HISTORY and ERASE.
+ *
+ * "relid" is the system-versioned table.  It need not be a result relation of
+ * the query, which might only be about its history table.
+ */
+void
+ExecASDeleteHistoryTriggers(EState *estate, Oid relid)
+{
+	Relation	rel = table_open(relid, RowExclusiveLock);
+
+	if (rel->trigdesc && rel->trigdesc->trig_delete_history_after_statement)
+	{
+		ResultRelInfo *relinfo = makeNode(ResultRelInfo);
+
+		InitResultRelInfo(relinfo, rel, 0, NULL, 0);
+		AfterTriggerSaveEvent(estate, relinfo,
+							  NULL, NULL,
+							  TRIGGER_EVENT_DELETE_HISTORY,
+							  false, NULL, NULL, NIL, NULL, NULL,
+							  false);
+	}
+
+	/* The trigger manager relies on the lock */
+	table_close(rel, NoLock);
 }
 
 
@@ -6401,6 +6459,13 @@ AfterTriggerSaveEvent(EState *estate, ResultRelInfo *relinfo,
 			break;
 		case TRIGGER_EVENT_TRUNCATE:
 			tgtype_event = TRIGGER_TYPE_TRUNCATE;
+			Assert(oldslot == NULL);
+			Assert(newslot == NULL);
+			ItemPointerSetInvalid(&(new_event.ate_ctid1));
+			ItemPointerSetInvalid(&(new_event.ate_ctid2));
+			break;
+		case TRIGGER_EVENT_DELETE_HISTORY:
+			tgtype_event = TRIGGER_TYPE_DELETE_HISTORY;
 			Assert(oldslot == NULL);
 			Assert(newslot == NULL);
 			ItemPointerSetInvalid(&(new_event.ate_ctid1));

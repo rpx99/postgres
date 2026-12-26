@@ -1017,6 +1017,14 @@ pg_get_triggerdef_worker(Oid trigid, bool pretty)
 			appendStringInfoString(&buf, " TRUNCATE");
 		findx++;
 	}
+	if (TRIGGER_FOR_DELETE_HISTORY(trigrec->tgtype))
+	{
+		if (findx > 0)
+			appendStringInfoString(&buf, " OR DELETE HISTORY");
+		else
+			appendStringInfoString(&buf, " DELETE HISTORY");
+		findx++;
+	}
 
 	/*
 	 * In non-pretty mode, always schema-qualify the target table name for

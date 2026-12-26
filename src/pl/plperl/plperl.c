@@ -1905,6 +1905,8 @@ plperl_trigger_build_args(FunctionCallInfo fcinfo)
 	}
 	else if (TRIGGER_FIRED_BY_TRUNCATE(tdata->tg_event))
 		event = "TRUNCATE";
+	else if (TRIGGER_FIRED_BY_DELETE_HISTORY(tdata->tg_event))
+		event = "DELETE HISTORY";
 	else
 		event = "UNKNOWN";
 
@@ -2848,7 +2850,8 @@ plperl_trigger_handler(plperl_proc_desc *prodesc, PG_FUNCTION_ARGS)
 			retval = PointerGetDatum(trigdata->tg_newtuple);
 		else if (TRIGGER_FIRED_BY_DELETE(trigdata->tg_event))
 			retval = PointerGetDatum(trigdata->tg_trigtuple);
-		else if (TRIGGER_FIRED_BY_TRUNCATE(trigdata->tg_event))
+		else if (TRIGGER_FIRED_BY_TRUNCATE(trigdata->tg_event) ||
+				 TRIGGER_FIRED_BY_DELETE_HISTORY(trigdata->tg_event))
 			retval = PointerGetDatum(trigdata->tg_trigtuple);
 		else
 			retval = (Datum) 0; /* can this happen? */

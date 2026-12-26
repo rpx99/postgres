@@ -1484,8 +1484,10 @@ plpgsql_fulfill_promise(PLpgSQL_execstate *estate,
 				assign_text_var(estate, var, "DELETE");
 			else if (TRIGGER_FIRED_BY_TRUNCATE(estate->trigdata->tg_event))
 				assign_text_var(estate, var, "TRUNCATE");
+			else if (TRIGGER_FIRED_BY_DELETE_HISTORY(estate->trigdata->tg_event))
+				assign_text_var(estate, var, "DELETE HISTORY");
 			else
-				elog(ERROR, "unrecognized trigger action: not INSERT, DELETE, UPDATE, or TRUNCATE");
+				elog(ERROR, "unrecognized trigger action: not INSERT, DELETE, UPDATE, TRUNCATE, or DELETE HISTORY");
 			break;
 
 		case PLPGSQL_PROMISE_TG_RELID:

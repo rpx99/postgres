@@ -6491,6 +6491,8 @@ TriggerOneEvent:
 				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_UPDATE), $3); }
 			| TRUNCATE
 				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_TRUNCATE), NIL); }
+			| DELETE_P HISTORY
+				{ $$ = list_make2(makeInteger(TRIGGER_TYPE_DELETE_HISTORY), NIL); }
 		;
 
 TriggerReferencing:

@@ -1259,6 +1259,9 @@ pltcl_trigger_handler(PG_FUNCTION_ARGS, pltcl_call_state *call_state,
 			else if (TRIGGER_FIRED_BY_TRUNCATE(trigdata->tg_event))
 				Tcl_ListObjAppendElement(NULL, tcl_cmd,
 										 Tcl_NewStringObj("TRUNCATE", -1));
+			else if (TRIGGER_FIRED_BY_DELETE_HISTORY(trigdata->tg_event))
+				Tcl_ListObjAppendElement(NULL, tcl_cmd,
+										 Tcl_NewStringObj("DELETE HISTORY", -1));
 			else
 				elog(ERROR, "unrecognized OP tg_event: %u", trigdata->tg_event);
 

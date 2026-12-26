@@ -71,6 +71,8 @@ typedef struct TriggerDesc
 	/* there are no row-level truncate triggers */
 	bool		trig_truncate_before_statement;
 	bool		trig_truncate_after_statement;
+	/* history triggers are always AFTER and statement-level */
+	bool		trig_delete_history_after_statement;
 	/* Is there at least one trigger specifying each transition relation? */
 	bool		trig_insert_new_table;
 	bool		trig_update_old_table;
