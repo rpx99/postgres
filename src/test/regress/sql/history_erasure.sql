@@ -156,6 +156,19 @@ REVOKE ALL ON cust FROM regress_he_user;
 SELECT relacl FROM pg_class WHERE oid = 'he.cust'::regclass;
 SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'he.cust'::regclass AND attacl IS NOT NULL;
 
+-- the owner can't lose SELECT HISTORY
+SET ROLE regress_he_owner;
+BEGIN;
+REVOKE SELECT HISTORY ON cust FROM regress_he_owner;
+REVOKE SELECT HISTORY (id), SELECT (name) ON cust FROM regress_he_user, regress_he_owner;
+SELECT count(*) FROM cust_history;
+-- no warning
+REVOKE DELETE HISTORY ON cust FROM regress_he_owner;
+REVOKE GRANT OPTION FOR SELECT HISTORY ON cust FROM regress_he_owner;
+REVOKE SELECT HISTORY ON cust FROM regress_he_user;
+REVOKE ALL ON cust FROM regress_he_owner;
+ROLLBACK;
+RESET ROLE;
 -- they don't make sense for other objects
 GRANT SELECT HISTORY ON SCHEMA he TO regress_he_user;
 GRANT DELETE HISTORY (id) ON cust TO regress_he_user;

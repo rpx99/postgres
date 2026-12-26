@@ -237,6 +237,28 @@ SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'he.cust'::regclass AN
 ---------+--------
 (0 rows)
 
+-- the owner can't lose SELECT HISTORY
+SET ROLE regress_he_owner;
+BEGIN;
+REVOKE SELECT HISTORY ON cust FROM regress_he_owner;
+WARNING:  privilege SELECT HISTORY on table "cust" cannot be revoked from its owner
+DETAIL:  The owner of a table can always read its history.
+REVOKE SELECT HISTORY (id), SELECT (name) ON cust FROM regress_he_user, regress_he_owner;
+WARNING:  privilege SELECT HISTORY on table "cust" cannot be revoked from its owner
+DETAIL:  The owner of a table can always read its history.
+SELECT count(*) FROM cust_history;
+ count 
+-------
+    14
+(1 row)
+
+-- no warning
+REVOKE DELETE HISTORY ON cust FROM regress_he_owner;
+REVOKE GRANT OPTION FOR SELECT HISTORY ON cust FROM regress_he_owner;
+REVOKE SELECT HISTORY ON cust FROM regress_he_user;
+REVOKE ALL ON cust FROM regress_he_owner;
+ROLLBACK;
+RESET ROLE;
 -- they don't make sense for other objects
 GRANT SELECT HISTORY ON SCHEMA he TO regress_he_user;
 ERROR:  invalid privilege type SELECT HISTORY for schema

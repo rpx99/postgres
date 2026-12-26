@@ -235,8 +235,11 @@ ReportProtectedHistory(Relation rel, TimestampTz end, TimestampTz protected)
 					get_rel_name(relid)),
 			 TIMESTAMP_IS_NOEND(end) ?
 			 errdetail("The retention period of a current row has not begun yet.") :
+			 pg_class_aclcheck(relid, GetUserId(), ACL_SELECT_HISTORY) == ACLCHECK_OK ?
 			 errdetail("There is an old version that ended at %s, but only those that ended before %s can be deleted.",
 					   pstrdup(timestamptz_to_str(end)),
+					   pstrdup(timestamptz_to_str(protected))) :
+			 errdetail("There is an old version that did not end before %s.",
 					   pstrdup(timestamptz_to_str(protected)))));
 }
 

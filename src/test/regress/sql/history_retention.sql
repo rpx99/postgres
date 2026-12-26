@@ -118,6 +118,25 @@ RESET ROLE;
 SET ROLE regress_hr_user;
 ALTER TABLE hr SET SYSTEM VERSIONING (HISTORY RETENTION NONE);
 RESET ROLE;
+-- the error message tells the end of an old version only to those who can read it
+CREATE FUNCTION hr_detail() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE detail text;
+BEGIN
+  DELETE HISTORY FROM hr;
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  RETURN regexp_replace(detail, '\d{4}-\S+ \S+[+-]\d\d', '(time)', 'g');
+END $$;
+GRANT DELETE HISTORY ON hr TO regress_hr_user;
+SET ROLE regress_hr_user;
+SELECT hr_detail();
+RESET ROLE;
+GRANT SELECT HISTORY ON hr TO regress_hr_user;
+SET ROLE regress_hr_user;
+SELECT hr_detail();
+RESET ROLE;
+DROP FUNCTION hr_detail;
 GRANT SYSTEM VERSIONING ON hr TO regress_hr_owner;
 SET ROLE regress_hr_owner;
 ALTER TABLE hr SET SYSTEM VERSIONING (HISTORY RETENTION MINIMUM '4 years');

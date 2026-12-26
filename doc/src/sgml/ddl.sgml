@@ -2536,14 +2536,15 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
     </para>
 
     <para>
-     The owner of the table can read its old versions, but can't delete them, nor
-     suspend system versioning.  Owners can grant themselves the privileges for
-     that, but this leaves a trace in the server log if <xref
-     linkend="guc-log-history-changes"/> is on.  Also, they can still change old
-     versions by commands such as <literal>ALTER COLUMN ... TYPE ...
-     USING</literal>, and drop the table.  So if this has to be a boundary rather
-     than a hurdle, let a role own the table that nobody uses for daily work.
-     Superusers aren't restricted by privileges.
+     The owner of the table can always read its old versions;
+     <command>REVOKE</command> gives a warning instead of changing that.  But
+     owners can't delete them, nor suspend system versioning.  Owners can grant
+     themselves the privileges for that, but this leaves a trace in the server
+     log if <xref linkend="guc-log-history-changes"/> is on.  Also, they can
+     still change old versions by commands such as <literal>ALTER COLUMN ...
+     TYPE ... USING</literal>, and drop the table.  So if this has to be a
+     boundary rather than a hurdle, let a role own the table that nobody uses
+     for daily work.  Superusers aren't restricted by privileges.
     </para>
    </sect3>
 
@@ -3530,12 +3531,12 @@ REVOKE ALL ON accounts FROM PUBLIC;
     <listitem>
      <para>
       Allows reading old versions of the rows of a table with <link
-      linkend="ddl-system-versioning">system versioning</link>, for any column or
-      specific column(s).  <command>SELECT ... FOR SYSTEM_TIME</command> requires
-      the <literal>SELECT</literal> privilege, too.  The owner of the table always
-      has this privilege.  This and the next two privileges are not included in
-      <literal>ALL PRIVILEGES</literal> of <command>GRANT</command>, but
-      <literal>REVOKE ALL</literal> revokes them.
+      linkend="ddl-system-versioning">system versioning</link>, for any column
+      or specific column(s). <command>SELECT ... FOR SYSTEM_TIME</command>
+      requires the <literal>SELECT</literal> privilege, too.  The owner of the
+      table always has this privilege, and can't lose it.  This and the next two
+      privileges are not included in <literal>ALL PRIVILEGES</literal> of
+      <command>GRANT</command>, but <literal>REVOKE ALL</literal> revokes them.
      </para>
     </listitem>
    </varlistentry>
