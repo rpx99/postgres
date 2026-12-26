@@ -45,7 +45,8 @@
     <command>UPDATE</command> triggers can moreover be set to fire only if
     certain columns are mentioned in the <literal>SET</literal> clause of
     the <command>UPDATE</command> statement.  Triggers can also fire
-    for <command>TRUNCATE</command> statements.  If a trigger event occurs,
+    for <command>TRUNCATE</command> statements, and for <command>DELETE
+    HISTORY</command> and similar statements.  If a trigger event occurs,
     the trigger's function is called at the appropriate time to handle the
     event.
    </para>
@@ -98,7 +99,8 @@
     in the execution of any applicable per-statement triggers. These
     two types of triggers are sometimes called <firstterm>row-level</firstterm>
     triggers and <firstterm>statement-level</firstterm> triggers,
-    respectively. Triggers on <command>TRUNCATE</command> may only be
+    respectively. Triggers on <command>TRUNCATE</command> and <command>DELETE
+    HISTORY</command> may only be
     defined at statement level, not per-row.
    </para>
 
@@ -696,6 +698,17 @@ typedef struct TriggerData
           <listitem>
            <para>
             Returns true if the trigger was fired by a <command>TRUNCATE</command> command.
+           </para>
+          </listitem>
+         </varlistentry>
+
+         <varlistentry>
+          <term><literal>TRIGGER_FIRED_BY_DELETE_HISTORY(tg_event)</literal></term>
+          <listitem>
+           <para>
+            Returns true if the trigger was fired by a <command>DELETE
+            HISTORY</command>, <command>REDACT HISTORY</command>, or
+            <command>ERASE</command> command.
            </para>
           </listitem>
          </varlistentry>

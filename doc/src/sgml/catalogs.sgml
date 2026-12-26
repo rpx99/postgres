@@ -8699,6 +8699,61 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        <link linkend="catalog-pg-versioning-gap"><structname>pg_versioning_gap</structname></link>
       </para></entry>
      </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svminalign</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the minimum retention period counts from the end of the year
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svmaxalign</structfield> <type>bool</type>
+      </para>
+      <para>
+       True if the maximum retention period counts from the end of the year
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svtimezone</structfield> <type>name</type>
+      </para>
+      <para>
+       Time zone for partitions and retention periods
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svpartition</structfield> <type>interval</type>
+      </para>
+      <para>
+       Interval of system time for each partition of the history, or null if
+       partitions aren't created automatically
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svminimum</structfield> <type>interval</type>
+      </para>
+      <para>
+       Minimum retention period, or null if there is none
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>svmaximum</structfield> <type>interval</type>
+      </para>
+      <para>
+       Maximum retention period, or null if there is none
+      </para></entry>
+     </row>
     </tbody>
    </tgroup>
   </table>
@@ -10335,7 +10390,9 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       <para>
        Kind of command: <literal>d</literal> for <command>DELETE
        HISTORY</command>, <literal>r</literal> for <command>REDACT
-       HISTORY</command>, <literal>e</literal> for <command>ERASE</command>
+       HISTORY</command>, <literal>e</literal> for <command>ERASE</command>,
+       <literal>m</literal> for the automatic deletion after the maximum
+       retention period
       </para></entry>
      </row>
 

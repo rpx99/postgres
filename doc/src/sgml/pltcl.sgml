@@ -672,7 +672,8 @@ SELECT 'doesn''t' AS ret
        <listitem>
         <para>
          The string <literal>INSERT</literal>, <literal>UPDATE</literal>,
-         <literal>DELETE</literal>, or <literal>TRUNCATE</literal> depending on the type of
+         <literal>DELETE</literal>, <literal>TRUNCATE</literal>, or
+         <literal>DELETE HISTORY</literal> depending on the type of
          trigger event.
         </para>
        </listitem>

@@ -4182,7 +4182,8 @@ ASSERT <replaceable class="parameter">condition</replaceable> <optional> , <repl
       <para>
        operation for which the trigger was fired:
        <literal>INSERT</literal>, <literal>UPDATE</literal>,
-       <literal>DELETE</literal>, or <literal>TRUNCATE</literal>.
+       <literal>DELETE</literal>, <literal>TRUNCATE</literal>, or
+       <literal>DELETE HISTORY</literal>.
       </para>
      </listitem>
     </varlistentry>

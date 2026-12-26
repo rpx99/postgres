@@ -113,6 +113,9 @@ class="parameter">referential_action</replaceable> ] [ ON UPDATE <replaceable cl
   HISTORY TABLESPACE <replaceable class="parameter">tablespace_name</replaceable> |
   HISTORY FROM '<replaceable class="parameter">timestamp</replaceable>' |
   HISTORY NOT VALID |
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '<replaceable class="parameter">interval</replaceable>' |
+  HISTORY RETENTION { NONE | [ MINIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] [ MAXIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] } |
+  HISTORY TIME ZONE '<replaceable class="parameter">time_zone</replaceable>' |
   TIME CONFLICT { ERROR | ADJUST } }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
@@ -1673,7 +1676,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
      <para>
       The history table is created in the same schema as the table, belongs to
-      the same owner, and is dropped with it.  It has an index on the primary
+      the same owner, and is dropped with it, unless a minimum retention period
+      forbids that.  It has an index on the primary
       key and the end of the system time, and a <acronym>BRIN</acronym> index
       on the end of the system time.  Privileges on the table don't extend to
       the history table; they have to be granted separately.
@@ -1726,6 +1730,45 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
           Only useful with an existing history table, see <link
           linkend="sql-altertable-desc-set-system-versioning"><command>ALTER
           TABLE</command></link>.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>HISTORY PARTITION BY SYSTEM_TIME INTERVAL '<replaceable class="parameter">interval</replaceable>'</literal></term>
+        <listitem>
+         <para>
+          Makes the history a partitioned table, with a partition for each
+          <replaceable class="parameter">interval</replaceable> of the end of
+          system time, and a default partition.  See <xref
+          linkend="ddl-system-versioning-history-partitions"/>.  The interval
+          must be at least an hour, and can't mix months, days, and hours.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>HISTORY RETENTION { NONE | [ MINIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] [ MAXIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] }</literal></term>
+        <listitem>
+         <para>
+          How long old versions of rows are kept, counted from the end of their
+          system time, or with <literal>ALIGN YEAR</literal> from the end of the
+          calendar year in which that is.  <literal>MINIMUM</literal> prevents
+          the deletion of younger versions, <literal>MAXIMUM</literal> deletes
+          older ones automatically.  <literal>NONE</literal> is the default.  See
+          <xref linkend="ddl-system-versioning-retention"/>.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>HISTORY TIME ZONE '<replaceable class="parameter">time_zone</replaceable>'</literal></term>
+        <listitem>
+         <para>
+          The time zone in which partitions and years begin, and in which
+          retention periods are added.  The default is the current setting of
+          <xref linkend="guc-timezone"/>, which doesn't have an effect any more
+          afterwards.
          </para>
         </listitem>
        </varlistentry>

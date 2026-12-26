@@ -54,6 +54,12 @@ DELETE HISTORY FROM <replaceable class="parameter">table_name</replaceable> [ [ 
   </para>
 
   <para>
+   If one of the versions is protected by a <link
+   linkend="ddl-system-versioning-retention">minimum retention period</link>,
+   the command fails, and nothing is deleted.
+  </para>
+
+  <para>
    You must have the <literal>DELETE HISTORY</literal> privilege on the table,
    which its owner doesn't have automatically.  You must also have the
    <literal>SELECT</literal> privilege for any table in the
@@ -173,7 +179,9 @@ DELETE HISTORY <replaceable class="parameter">count</replaceable>
 
   <para>
    The command can't be used in <literal>WITH</literal>, nor in rules, nor in the
-   SQL-standard body of a function.  Triggers aren't fired.  To see the number of
+   SQL-standard body of a function.  <literal>AFTER DELETE HISTORY</literal>
+   triggers are fired, but no others, see <xref
+   linkend="sql-createtrigger"/>.  To see the number of
    rows and the plan beforehand, use <command>SELECT</command> with <literal>FOR
    SYSTEM_TIME ALL</literal> and the same condition, or
    <command>EXPLAIN</command>.
@@ -183,6 +191,20 @@ DELETE HISTORY <replaceable class="parameter">count</replaceable>
    A concurrent transaction that changes a row adds an old version.  If
    <command>DELETE HISTORY</command> doesn't see it yet, it survives, as if the
    change had come afterwards.
+  </para>
+
+  <para>
+   If the history is <link
+   linkend="ddl-system-versioning-history-partitions">partitioned</link> and the
+   command only has a <literal>BEFORE</literal> clause or no condition at all,
+   whole partitions are emptied like with <command>TRUNCATE</command>, which is
+   much faster than deleting the rows one by one.  Transactions that have taken
+   their snapshot before and look at the partition afterwards see it empty, see
+   <xref linkend="mvcc-caveats"/>.  To avoid
+   that, this isn't done at the isolation levels <literal>REPEATABLE
+   READ</literal> and <literal>SERIALIZABLE</literal>.  It isn't done either if a
+   publication has the history, if the table has row-level security, or if
+   somebody else is using the partition at the moment.
   </para>
 
   <para>

@@ -687,7 +687,8 @@ $$ LANGUAGE plpython3u;
       <para>
        contains the event as a string:
        <literal>INSERT</literal>, <literal>UPDATE</literal>,
-       <literal>DELETE</literal>, or <literal>TRUNCATE</literal>.
+       <literal>DELETE</literal>, <literal>TRUNCATE</literal>, or
+       <literal>DELETE HISTORY</literal>.
       </para>
      </listitem>
     </varlistentry>

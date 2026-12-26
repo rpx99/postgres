@@ -101,6 +101,9 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
   HISTORY TABLESPACE <replaceable class="parameter">tablespace_name</replaceable> |
   HISTORY FROM '<replaceable class="parameter">timestamp</replaceable>' |
   HISTORY NOT VALID |
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '<replaceable class="parameter">interval</replaceable>' |
+  HISTORY RETENTION { NONE | [ MINIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] [ MAXIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] } |
+  HISTORY TIME ZONE '<replaceable class="parameter">time_zone</replaceable>' |
   TIME CONFLICT { ERROR | ADJUST } }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
@@ -619,9 +622,23 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
      <para>
       If the table has system versioning already, only the options
-      <literal>TIME CONFLICT</literal> and <literal>HISTORY FROM</literal> can
-      be given, and are changed.  Changing <literal>HISTORY FROM</literal>
-      needs the <literal>SYSTEM VERSIONING</literal> privilege.
+      <literal>TIME CONFLICT</literal>, <literal>HISTORY RETENTION</literal>,
+      <literal>HISTORY PARTITION</literal>, <literal>HISTORY TIME
+      ZONE</literal>, and <literal>HISTORY FROM</literal> can be given, and are
+      changed.  Changing any but the first one needs the <literal>SYSTEM
+      VERSIONING</literal> privilege.  <literal>HISTORY RETENTION</literal>
+      replaces both limits, so a limit that isn't given doesn't exist any more.
+      <literal>HISTORY PARTITION</literal> only has an effect on partitions that
+      are created later, and is only possible if the history is partitioned
+      already.
+     </para>
+
+     <para>
+      To partition an existing history, use <literal>DROP SYSTEM VERSIONING KEEP
+      HISTORY</literal>, copy the rows of the history to a new table that is
+      partitioned by range of the end of system time and has a default
+      partition, and use <literal>SET SYSTEM VERSIONING</literal> with that
+      table.  Do this in a single transaction, so that no change is missing.
      </para>
 
      <para>
@@ -669,7 +686,10 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       <literal>KEEP HISTORY</literal>, which is the default, and is dropped
       with <literal>DROP HISTORY</literal>.  Without the history table, the old
       versions of the rows are lost.  Besides owning the table, you must have the
-      <literal>SYSTEM VERSIONING</literal> privilege on it.
+      <literal>SYSTEM VERSIONING</literal> privilege on it.  With
+      <literal>DROP HISTORY</literal>, no version may be protected by a <link
+      linkend="ddl-system-versioning-retention">minimum retention
+      period</link>.
      </para>
     </listitem>
    </varlistentry>

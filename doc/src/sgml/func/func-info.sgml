@@ -3292,6 +3292,26 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
       <row>
        <entry role="func_table_entry"><para role="func_signature">
         <indexterm>
+         <primary>pg_maintain_history</primary>
+        </indexterm>
+        <function>pg_maintain_history</function> ( <parameter>table</parameter> <type>regclass</type> )
+        <returnvalue>void</returnvalue>
+       </para>
+       <para>
+        Does what autovacuum otherwise does for the history of a table from time
+        to time: deletes old versions whose <link
+        linkend="ddl-system-versioning-retention">maximum retention
+        period</link> is over, creates and removes <link
+        linkend="ddl-system-versioning-history-partitions">partitions</link>,
+        and moves rows from the default partition to the right one.  Unlike
+        autovacuum, it waits for locks as long as it takes.  It needs the
+        <literal>MAINTAIN</literal> privilege on the table.
+       </para></entry>
+      </row>
+
+      <row>
+       <entry role="func_table_entry"><para role="func_signature">
+        <indexterm>
          <primary>pg_system_time</primary>
         </indexterm>
         <function>pg_system_time</function> ()

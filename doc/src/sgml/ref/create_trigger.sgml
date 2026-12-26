@@ -41,6 +41,7 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
     UPDATE [ OF <replaceable class="parameter">column_name</replaceable> [, ... ] ]
     DELETE
     TRUNCATE
+    DELETE HISTORY
 </synopsis>
  </refsynopsisdiv>
 
@@ -107,6 +108,18 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
   </para>
 
   <para>
+   Triggers for <command>DELETE HISTORY</command> are only possible with
+   <literal>AFTER</literal> and <literal>FOR EACH STATEMENT</literal>, and
+   without transition relations.  They fire once for each <xref
+   linkend="sql-deletehistory"/>, <xref linkend="sql-redacthistory"/>, and <xref
+   linkend="sql-erase"/> on the table, even if no old version is affected, for
+   example to repeat the command elsewhere.  The catalog <link
+   linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>
+   tells which command it was.  They don't fire when old versions are deleted
+   automatically after their maximum retention period.
+  </para>
+
+  <para>
    The following table summarizes which types of triggers may be used on
    tables, views, and foreign tables:
   </para>
@@ -134,7 +147,7 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
       <entry align="center">Tables and foreign tables</entry>
      </row>
      <row>
-      <entry align="center" morerows="1"><literal>AFTER</literal></entry>
+      <entry align="center" morerows="2"><literal>AFTER</literal></entry>
       <entry align="center"><command>INSERT</command>/<command>UPDATE</command>/<command>DELETE</command></entry>
       <entry align="center">Tables and foreign tables</entry>
       <entry align="center">Tables, views, and foreign tables</entry>
@@ -143,6 +156,11 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
       <entry align="center"><command>TRUNCATE</command></entry>
       <entry align="center">&mdash;</entry>
       <entry align="center">Tables and foreign tables</entry>
+     </row>
+     <row>
+      <entry align="center"><command>DELETE HISTORY</command></entry>
+      <entry align="center">&mdash;</entry>
+      <entry align="center">Tables</entry>
      </row>
      <row>
       <entry align="center" morerows="1"><literal>INSTEAD OF</literal></entry>
@@ -260,7 +278,8 @@ CREATE [ OR REPLACE ] [ CONSTRAINT ] TRIGGER <replaceable class="parameter">name
     <listitem>
      <para>
       One of <literal>INSERT</literal>, <literal>UPDATE</literal>,
-      <literal>DELETE</literal>, or <literal>TRUNCATE</literal>;
+      <literal>DELETE</literal>, <literal>TRUNCATE</literal>, or
+      <literal>DELETE HISTORY</literal>;
       this specifies the event that will fire the trigger. Multiple
       events can be specified using <literal>OR</literal>, except when
       transition relations are requested.
@@ -761,7 +780,8 @@ CREATE TRIGGER paired_items_update
   </para>
 
   <para>
-   The ability to fire triggers for <command>TRUNCATE</command> is a
+   The ability to fire triggers for <command>TRUNCATE</command> and
+   <command>DELETE HISTORY</command> is a
    <productname>PostgreSQL</productname> extension of the SQL standard, as is the
    ability to define statement-level triggers on views.
   </para>

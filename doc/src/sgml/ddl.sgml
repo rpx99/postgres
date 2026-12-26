@@ -2411,7 +2411,9 @@ ALTER TABLE prices DROP COLUMN note <emphasis>DROP HISTORY</emphasis>;
 
       <listitem>
        <para>
-        <command>DROP TABLE</command> drops the history table, too.
+        <command>DROP TABLE</command> drops the history table, too, unless it
+        contains versions that must be <link
+        linkend="ddl-system-versioning-retention">kept</link>.
        </para>
       </listitem>
      </itemizedlist>
@@ -2638,13 +2640,149 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
     </para>
    </sect3>
 
+   <sect3 id="ddl-system-versioning-retention">
+    <title>Retention Periods</title>
+
+    <para>
+     Some data has to be kept for a certain time, and other data must not be kept
+     any longer than that.  Both can be declared for the history of a table:
+
+<programlisting>
+CREATE TABLE invoices (
+    invoice_no integer PRIMARY KEY,
+    customer text,
+    amount numeric
+) WITH SYSTEM VERSIONING (
+    <emphasis>HISTORY RETENTION MINIMUM '8 years' ALIGN YEAR MAXIMUM '10 years' ALIGN YEAR</emphasis>
+);
+</programlisting>
+
+     The periods count from the end of system time, that is, from the time when
+     the row was updated or deleted.  With <literal>ALIGN YEAR</literal>, they
+     count from the end of the calendar year in which that was.  So if an invoice
+     is changed in May 2026, its old version can't be deleted before 2035, and is
+     deleted at the beginning of 2037.
+    </para>
+
+    <para>
+     Before the end of the minimum, <command>DELETE HISTORY</command>,
+     <command>REDACT HISTORY</command>, and <command>ERASE</command> fail if they
+     would affect the version.  For <command>ERASE</command>, that includes
+     current rows, because their period hasn't begun yet.  Nor can you drop the
+     table or its history, or drop a column together with its old values.
+     Ordinary updates and deletes aren't restricted, because they keep the old
+     version.  There are other ways to get around the limit for somebody who owns
+     the table and has the <literal>SYSTEM VERSIONING</literal> privilege:
+
+     <itemizedlist>
+      <listitem>
+       <para>
+        <literal>ALTER TABLE ... SET SYSTEM VERSIONING (HISTORY RETENTION
+        NONE)</literal> removes it.  That's also what to do first if a protected
+        table really has to be dropped.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        <literal>ALTER TABLE ... DROP SYSTEM VERSIONING KEEP HISTORY</literal>
+        makes the history an ordinary table.
+       </para>
+      </listitem>
+
+      <listitem>
+       <para>
+        <literal>ALTER COLUMN ... TYPE ... USING</literal>, for which owning the
+        table is sufficient, can change old values.
+       </para>
+      </listitem>
+     </itemizedlist>
+
+     A subscriber of logical replication applies deletions from the publisher
+     regardless of its own minimum.  <xref linkend="sql-dropschema"/> with
+     <literal>CASCADE</literal> respects it, but <xref
+     linkend="sql-dropdatabase"/> doesn't.
+    </para>
+
+    <para>
+     Old versions are deleted by <link linkend="autovacuum">autovacuum</link> soon
+     after the end of the maximum.  It checks this each time it processes the
+     database.  This happens with the privileges of the owner of the table, and
+     is recorded in <link
+     linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>.
+     Current rows are never deleted, no matter how old they are.  If autovacuum
+     is turned off, call <link
+     linkend="functions-pg-system-time"><function>pg_maintain_history</function></link>
+     regularly instead.
+    </para>
+
+    <para>
+     Years and partitions begin in a fixed time zone, which is the one of the
+     session that has set the options, or that of <literal>HISTORY TIME
+     ZONE</literal>.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-system-versioning-history-partitions">
+    <title>Partitions of the History</title>
+
+    <para>
+     Deleting many old versions takes time, and leaves space behind that has to
+     be vacuumed.  With partitions, old versions go away together with their
+     files, and queries for a certain time can leave out partitions that end
+     earlier:
+
+<programlisting>
+CREATE TABLE measurements (
+    sensor integer PRIMARY KEY,
+    value numeric
+) WITH SYSTEM VERSIONING (
+    <emphasis>HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 month'</emphasis>,
+    HISTORY RETENTION MAXIMUM '2 years'
+);
+</programlisting>
+
+     The history is a <link linkend="ddl-partitioning">partitioned table</link>
+     then, by range of the end of system time.  All versions that end in the same
+     month are in the same partition.  Choose the interval so that there are not
+     more than some hundred partitions during the retention period.
+    </para>
+
+    <para>
+     The table is created with partitions for the present and the next two
+     intervals, and <link linkend="autovacuum">autovacuum</link> adds further
+     ones in time.  It also removes empty partitions of the past.  If autovacuum
+     doesn't get to that, or is turned off, nothing bad happens: new versions go
+     to the default partition, and are moved to the right one later.  The column
+     <structfield>n_default_tup</structfield> of <xref
+     linkend="pg-stat-history-view"/> shows how many are waiting there.  You can
+     also call <link
+     linkend="functions-pg-system-time"><function>pg_maintain_history</function></link>
+     yourself.
+    </para>
+
+    <para>
+     Autovacuum creates partitions on behalf of the owner of the table, who needs
+     the <literal>CREATE</literal> privilege for the schema of the history table.
+     Without it, there is a message in the server log, and old versions remain in
+     the default partition.  Changing partitions needs short exclusive locks on
+     the history.  Autovacuum waits only a second for them, and tries again next
+     time.
+    </para>
+
+    <para>
+     You can't create, attach, detach, or drop these partitions yourself, but you
+     can create indexes on the history table as for other partitioned tables.
+    </para>
+   </sect3>
+
    <sect3 id="ddl-system-versioning-partitioning">
     <title>Partitioned Tables</title>
 
     <para>
      A partitioned table can have system versioning, too.  All of its
      partitions have it then, and share a single history table, which isn't
-     partitioned.  So a row that moves to another partition keeps its history,
+     partitioned in the same way.  So a row that moves to another partition keeps its history,
      and a query for old versions needs to look at one table only.
     </para>
 

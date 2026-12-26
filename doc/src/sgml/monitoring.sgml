@@ -577,6 +577,16 @@ postgres   27093  0.0  0.0  30096  2752 ?        Ss   11:34   0:00 postgres: ser
      </row>
 
      <row>
+      <entry><structname>pg_stat_history</structname><indexterm><primary>pg_stat_history</primary></indexterm></entry>
+      <entry>
+       One row for each table with system versioning in the current database,
+       showing the size of its history and similar numbers.
+       See <link linkend="monitoring-pg-stat-history-view">
+       <structname>pg_stat_history</structname></link> for details.
+      </entry>
+     </row>
+
+     <row>
       <entry><structname>pg_stat_xact_all_tables</structname><indexterm><primary>pg_stat_xact_all_tables</primary></indexterm></entry>
       <entry>Similar to <structname>pg_stat_all_tables</structname>, but counts actions
       taken so far within the current transaction (which are <emphasis>not</emphasis>
@@ -4512,6 +4522,194 @@ description | Waiting for a newly initialized WAL file to reach durable storage
    </tgroup>
   </table>
 
+ </sect2>
+
+ <sect2 id="monitoring-pg-stat-history-view">
+  <title><structname>pg_stat_history</structname></title>
+
+  <indexterm>
+   <primary>pg_stat_history</primary>
+  </indexterm>
+
+  <para>
+   The <structname>pg_stat_history</structname> view contains one row for each
+   table with <link linkend="ddl-system-versioning">system versioning</link> in
+   the current database, showing statistics about its history.  If the history is
+   partitioned, the numbers are those of all partitions together.
+  </para>
+
+  <table id="pg-stat-history-view" xreflabel="pg_stat_history">
+   <title><structname>pg_stat_history</structname> View</title>
+   <tgroup cols="1">
+    <thead>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       Column Type
+      </para>
+      <para>
+       Description
+      </para></entry>
+     </row>
+    </thead>
+
+    <tbody>
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>relid</structfield> <type>oid</type>
+      </para>
+      <para>
+       OID of the table with system versioning
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>schemaname</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the schema that this table is in
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>relname</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of this table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>histrelid</structfield> <type>oid</type>
+      </para>
+      <para>
+       OID of the history table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>histschemaname</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the schema that the history table is in
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>histrelname</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the history table
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>partitions</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Number of partitions of the history, including the default partition; zero if
+       it isn't partitioned
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_tup_ins</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Total number of rows inserted into the history
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_tup_upd</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Total number of rows of the history updated by <command>REDACT
+       HISTORY</command>
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_tup_del</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Total number of rows deleted from the history.  This doesn't include those
+       that went away with a whole partition.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_live_tup</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Estimated number of old versions in the history
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_dead_tup</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Estimated number of dead rows in the history
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>n_default_tup</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Estimated number of old versions in the default partition, or null if the
+       history isn't partitioned.  If this keeps growing, the maintenance by
+       autovacuum doesn't work.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>total_size</structfield> <type>bigint</type>
+      </para>
+      <para>
+       Disk space used by the history in bytes, including indexes and
+       <acronym>TOAST</acronym> data
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>oldest_version</structfield> <type>timestamp with time zone</type>
+      </para>
+      <para>
+       Estimated start of system time of the oldest version, according to the
+       statistics gathered by the last <command>ANALYZE</command>.  Null if there
+       are no statistics, or if you have neither the <literal>SELECT
+       HISTORY</literal> privilege on the table nor privileges of the
+       <literal>pg_read_all_stats</literal> role.
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>last_expiry</structfield> <type>timestamp with time zone</type>
+      </para>
+      <para>
+       Last time at which old versions were deleted automatically because of their
+       maximum retention period
+      </para></entry>
+     </row>
+    </tbody>
+   </tgroup>
+  </table>
  </sect2>
 
  <sect2 id="monitoring-pg-stat-autovacuum-scores-view">

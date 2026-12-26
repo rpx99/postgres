@@ -1227,7 +1227,8 @@ $$ LANGUAGE plperl;
      <listitem>
       <para>
        Trigger event: <literal>INSERT</literal>, <literal>UPDATE</literal>,
-       <literal>DELETE</literal>, <literal>TRUNCATE</literal>, or <literal>UNKNOWN</literal>
+       <literal>DELETE</literal>, <literal>TRUNCATE</literal>,
+       <literal>DELETE HISTORY</literal>, or <literal>UNKNOWN</literal>
       </para>
      </listitem>
     </varlistentry>

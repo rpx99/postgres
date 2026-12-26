@@ -138,7 +138,8 @@ REDACT HISTORY <replaceable class="parameter">count</replaceable>
 
   <para>
    As with <link linkend="sql-deletehistory"><command>DELETE
-   HISTORY</command></link>, triggers aren't fired, a concurrent change of a row
+   HISTORY</command></link>, only <literal>AFTER DELETE
+   HISTORY</literal> triggers are fired, a concurrent change of a row
    can add an old version that isn't redacted, and the command can't be used in
    <literal>WITH</literal>, in rules, nor in the SQL-standard body of a function.
   </para>
