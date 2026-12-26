@@ -396,6 +396,48 @@ ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old);
 ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
 DROP TABLE hpa;
 
+--
+-- LIKE, and what psql shows
+--
+
+CREATE TABLE hpl (id int PRIMARY KEY) WITH SYSTEM VERSIONING (
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year',
+  HISTORY RETENTION MINIMUM '1 year' ALIGN YEAR MAXIMUM '10 years',
+  HISTORY TIME ZONE 'Europe/Berlin', TIME CONFLICT ADJUST);
+SET intervalstyle = 'iso_8601';
+CREATE TABLE hpl_copy (LIKE hpl INCLUDING VERSIONING);
+CREATE TEMP TABLE hpl_temp (LIKE hpl INCLUDING ALL);
+RESET intervalstyle;
+\d hpl_copy
+\d hpl_copy_history
+\d hpl_copy_history_default
+INSERT INTO hpl_temp VALUES (1);
+UPDATE hpl_temp SET id = 2;
+SELECT id FROM hpl_temp FOR SYSTEM_TIME ALL ORDER BY id;
+ALTER TABLE hpl_copy SET SYSTEM VERSIONING (HISTORY RETENTION NONE);
+\d hpl_copy
+CREATE TABLE hpl_plain (LIKE hpl EXCLUDING VERSIONING);
+\d hpl_plain
+-- publications have the partitioned table only
+BEGIN;
+SET LOCAL client_min_messages = 'error';
+CREATE SCHEMA hp_schema
+  CREATE TABLE hp_pub (id int PRIMARY KEY) WITH SYSTEM VERSIONING (
+    HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+CREATE PUBLICATION hp_pub1 FOR ALL TABLES;
+CREATE PUBLICATION hp_pub2 FOR ALL TABLES WITH (publish_via_partition_root = true);
+CREATE PUBLICATION hp_pub3 FOR ALL TABLES WITH (publish_history = false);
+CREATE PUBLICATION hp_pub4 FOR TABLES IN SCHEMA hp_schema;
+CREATE PUBLICATION hp_pub5 FOR TABLES IN SCHEMA hp_schema WITH (publish_via_partition_root = true);
+CREATE PUBLICATION hp_pub6 FOR TABLE hp_schema.hp_pub WITH (publish_via_partition_root = true);
+SELECT pubname, tablename, attnames FROM pg_publication_tables
+  WHERE schemaname = 'hp_schema' ORDER BY 1, 2;
+SAVEPOINT s;
+CREATE PUBLICATION hp_pub7 FOR TABLE hp_schema.hp_pub_history_default;
+ROLLBACK;
+
+DROP TABLE hpl, hpl_copy, hpl_temp, hpl_plain;
+
 DROP VIEW hp_partitions;
 DROP FUNCTION hp_ready, hp_trigger;
 DROP ROLE regress_hp_user;

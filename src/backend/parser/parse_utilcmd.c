@@ -69,6 +69,7 @@
 #include "utils/rel.h"
 #include "utils/ruleutils.h"
 #include "utils/syscache.h"
+#include "utils/timestamp.h"
 #include "utils/typcache.h"
 
 
@@ -130,6 +131,7 @@ static bool likeCopiesPeriod(TableLikeClause *table_like_clause);
 static void copyColumnComment(CreateStmtContext *cxt,
 							  TableLikeClause *table_like_clause,
 							  Form_pg_attribute attribute);
+static List *CopyHistoryOptions(Oid relid);
 static void transformTableLikeClause(CreateStmtContext *cxt,
 									 TableLikeClause *table_like_clause);
 static void transformOfType(CreateStmtContext *cxt,
@@ -1725,6 +1727,55 @@ copyColumnComment(CreateStmtContext *cxt, TableLikeClause *table_like_clause,
 }
 
 /*
+ * CopyHistoryOptions
+ *		Return the options for the partitions and the retention of the history
+ *		of a table, in the form that the grammar has for them.
+ */
+static List *
+CopyHistoryOptions(Oid relid)
+{
+	HistoryOptions options;
+	List	   *result = NIL;
+	List	   *limits = NIL;
+
+	if (!GetHistoryOptions(relid, &options))
+		return NIL;
+
+#define INTERVAL_NODE(interval) \
+	((Node *) makeString(DatumGetCString(DirectFunctionCall1(interval_out, \
+															 IntervalPGetDatum(interval)))))
+
+	if (options.has_partition)
+		result = lappend(result,
+						 makeDefElem("history_partition",
+									 INTERVAL_NODE(&options.partition), -1));
+	if (options.has_minimum)
+		limits = lappend(limits,
+						 makeDefElemExtended(options.minalign ? "year" : NULL,
+											 "minimum",
+											 INTERVAL_NODE(&options.minimum),
+											 DEFELEM_UNSPEC, -1));
+	if (options.has_maximum)
+		limits = lappend(limits,
+						 makeDefElemExtended(options.maxalign ? "year" : NULL,
+											 "maximum",
+											 INTERVAL_NODE(&options.maximum),
+											 DEFELEM_UNSPEC, -1));
+	if (limits != NIL)
+		result = lappend(result,
+						 makeDefElem("history_retention", (Node *) limits, -1));
+	if (result != NIL)
+		result = lappend(result,
+						 makeDefElem("history_time_zone",
+									 (Node *) makeString(pstrdup(options.timezone)),
+									 -1));
+
+#undef INTERVAL_NODE
+
+	return result;
+}
+
+/*
  * transformTableLikeClause
  *
  * Change the LIKE <srctable> portion of a CREATE TABLE statement into
@@ -1816,6 +1867,9 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			cxt->versioning->options =
 				list_make1(makeDefElem("time_conflict",
 									   (Node *) makeString("adjust"), -1));
+		cxt->versioning->options =
+			list_concat(cxt->versioning->options,
+						CopyHistoryOptions(RelationGetRelid(relation)));
 		cxt->versioning->location = table_like_clause->relation->location;
 		copy_versioning = true;
 	}

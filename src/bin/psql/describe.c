@@ -1598,6 +1598,7 @@ describeOneTableDetails(const char *schemaname,
 	bool		printTableInitialized = false;
 	bool		has_periods = false;
 	bool		has_versioning = false;
+	bool		has_retention = false;
 	bool		has_unversioned = false;
 	int			i;
 	char	   *view_def = NULL;
@@ -1948,7 +1949,9 @@ describeOneTableDetails(const char *schemaname,
 							 "WHERE (attrelid = 'pg_catalog.pg_attribute'::pg_catalog.regclass"
 							 " AND attname IN ('attinvisible', 'attversioned'))\n"
 							 "  OR (attrelid = 'pg_catalog.pg_class'::pg_catalog.regclass"
-							 " AND attname = 'relversioning');");
+							 " AND attname = 'relversioning')\n"
+							 "  OR (attrelid = pg_catalog.to_regclass('pg_catalog.pg_system_versioning')"
+							 " AND attname = 'svpartition');");
 		res = PSQLexec(buf.data);
 		if (!res)
 			goto error_return;
@@ -1958,6 +1961,8 @@ describeOneTableDetails(const char *schemaname,
 				has_periods = true;
 			else if (strcmp(PQgetvalue(res, i, 0), "attversioned") == 0)
 				has_unversioned = true;
+			else if (strcmp(PQgetvalue(res, i, 0), "svpartition") == 0)
+				has_retention = true;
 			else
 				has_versioning = true;
 		}
@@ -2700,14 +2705,26 @@ describeOneTableDetails(const char *schemaname,
 		{
 			addQueryComment(&buf, "Get system versioning of this table");
 			appendPQExpBuffer(&buf,
-							  "SELECT svhistrelid <> '%s', svconflict,\n"
-							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass, %s\n"
-							  "FROM pg_catalog.pg_system_versioning\n"
-							  "WHERE svhistrelid = '%s'\n"
-							  "  OR svrelid = COALESCE(pg_catalog.pg_partition_root('%s'), '%s');",
-							  oid,
-							  has_unversioned ? "svsuspended" : "false AS svsuspended",
-							  oid, oid, oid);
+							  "SELECT svrelid = r.root, svconflict,\n"
+							  "  svhistrelid::pg_catalog.regclass, svrelid::pg_catalog.regclass, %s,\n",
+							  has_unversioned ? "svsuspended" : "false AS svsuspended");
+			if (has_retention)
+				appendPQExpBufferStr(&buf,
+									 "  svpartition,\n"
+									 "  pg_catalog.concat_ws(' ',\n"
+									 "    'MINIMUM ' || pg_catalog.quote_literal(svminimum),\n"
+									 "    CASE WHEN svminalign THEN 'ALIGN YEAR' END,\n"
+									 "    'MAXIMUM ' || pg_catalog.quote_literal(svmaximum),\n"
+									 "    CASE WHEN svmaxalign THEN 'ALIGN YEAR' END),\n"
+									 "  svtimezone\n");
+			else
+				appendPQExpBufferStr(&buf,
+									 "  NULL AS svpartition, '' AS retention, '' AS svtimezone\n");
+			appendPQExpBuffer(&buf,
+							  "FROM pg_catalog.pg_system_versioning,\n"
+							  "  (SELECT COALESCE(pg_catalog.pg_partition_root('%s'), '%s') AS root) r\n"
+							  "WHERE r.root IN (svrelid, svhistrelid);",
+							  oid, oid);
 			result = PSQLexec(buf.data);
 			if (!result)
 				goto error_return;
@@ -2727,6 +2744,22 @@ describeOneTableDetails(const char *schemaname,
 				if (strcmp(PQgetvalue(result, 0, 0), "t") == 0 &&
 					strcmp(PQgetvalue(result, 0, 4), "t") == 0)
 					printTableAddFooter(&cont, _("System versioning is suspended"));
+
+				/* print how the history is stored, and for how long */
+				if (!PQgetisnull(result, 0, 5))
+				{
+					printfPQExpBuffer(&buf, _("History partitioned by system time: %s (time zone %s)"),
+									  PQgetvalue(result, 0, 5),
+									  PQgetvalue(result, 0, 7));
+					printTableAddFooter(&cont, buf.data);
+				}
+				if (PQgetvalue(result, 0, 6)[0] != '\0')
+				{
+					printfPQExpBuffer(&buf, _("History retention: %s (time zone %s)"),
+									  PQgetvalue(result, 0, 6),
+									  PQgetvalue(result, 0, 7));
+					printTableAddFooter(&cont, buf.data);
+				}
 			}
 			PQclear(result);
 		}

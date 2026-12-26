@@ -3042,8 +3042,12 @@ match_previous_words(int pattern_id,
 		COMPLETE_WITH("(", "RESUME", "SUSPEND");
 	else if (Matches("ALTER", "TABLE", MatchAny, "SET", "SYSTEM", "VERSIONING", "("))
 		COMPLETE_WITH("HISTORY TABLE", "HISTORY TABLESPACE",
+					  "HISTORY PARTITION BY SYSTEM_TIME INTERVAL",
+					  "HISTORY RETENTION", "HISTORY TIME ZONE",
 					  "HISTORY FROM", "HISTORY NOT VALID",
 					  "TIME CONFLICT ERROR", "TIME CONFLICT ADJUST");
+	else if (Matches("ALTER", "TABLE", MatchAny, "SET", "SYSTEM", "VERSIONING", "(", "HISTORY", "RETENTION"))
+		COMPLETE_WITH("MINIMUM", "MAXIMUM", "NONE");
 	/* ALTER TABLE <sth> DROP SYSTEM VERSIONING */
 	else if (Matches("ALTER", "TABLE", MatchAny, "DROP", "SYSTEM", "VERSIONING"))
 		COMPLETE_WITH("DROP HISTORY", "KEEP HISTORY");
@@ -3952,7 +3956,8 @@ match_previous_words(int pattern_id,
 	 */
 	else if (TailMatches("CREATE", "TRIGGER", MatchAny, "BEFORE|AFTER") ||
 			 TailMatches("CREATE", "OR", "REPLACE", "TRIGGER", MatchAny, "BEFORE|AFTER"))
-		COMPLETE_WITH("INSERT", "DELETE", "UPDATE", "TRUNCATE");
+		COMPLETE_WITH("INSERT", "DELETE", "UPDATE", "TRUNCATE",
+					  "DELETE HISTORY");
 	/* Complete CREATE [ OR REPLACE ] TRIGGER <name> INSTEAD OF with an event */
 	else if (TailMatches("CREATE", "TRIGGER", MatchAny, "INSTEAD", "OF") ||
 			 TailMatches("CREATE", "OR", "REPLACE", "TRIGGER", MatchAny, "INSTEAD", "OF"))
