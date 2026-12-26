@@ -24,6 +24,8 @@
 
 #include "access/sysattr.h"
 #include "access/tableam.h"
+#include "access/xact.h"
+#include "catalog/pg_period.h"
 #include "catalog/pg_type.h"
 #include "executor/executor.h"
 #include "executor/nodeTidscan.h"
@@ -56,6 +58,7 @@ typedef struct TidExpr
 static void TidExprListCreate(TidScanState *tidstate);
 static void TidListEval(TidScanState *tidstate);
 static int	itemptr_comparator(const void *a, const void *b);
+static void TidCheckCursorRow(TidScanState *node, ItemPointer tid);
 static TupleTableSlot *TidNext(TidScanState *node);
 
 
@@ -300,6 +303,60 @@ itemptr_comparator(const void *a, const void *b)
 	return 0;
 }
 
+/*
+ * TidCheckCursorRow
+ *		For WHERE CURRENT OF, complain if another transaction has changed the
+ *		row since the cursor returned it.
+ *
+ * This is for tables with an application-time period.  There, an UPDATE or
+ * DELETE that finds the target row concurrently changed raises an error,
+ * because the row can have been split, see ExecUpdate().  Usually the scan
+ * finds the row as of our snapshot and the change is noticed afterwards.  But
+ * if we followed the update chain from the row of the cursor to the latest
+ * version, a change that was committed before we took our snapshot would go
+ * unnoticed.
+ */
+static void
+TidCheckCursorRow(TidScanState *node, ItemPointer tid)
+{
+	EState	   *estate = node->ss.ps.state;
+	Relation	rel = node->ss.ss_currentRelation;
+	TupleTableSlot *slot = node->ss.ss_ScanTupleSlot;
+	ItemPointerData locktid = *tid;
+	TM_FailureData tmfd;
+	TM_Result	result;
+
+	/* If we can still see that very version, there is nothing to worry about */
+	if (table_tuple_fetch_row_version(rel, tid, estate->es_snapshot, slot))
+	{
+		ExecClearTuple(slot);
+		return;
+	}
+
+	/*
+	 * Who has changed it?  Trying to lock it tells.  That can't succeed,
+	 * since the change is committed or our own.  It would conflict with
+	 * others who merely have the row locked, but there is no need to wait for
+	 * them.
+	 */
+	result = table_tuple_lock(rel, &locktid, estate->es_snapshot, slot,
+							  estate->es_output_cid, LockTupleExclusive,
+							  LockWaitSkip, 0, &tmfd);
+	ExecClearTuple(slot);
+
+	/* It's ours, so just look for the latest version */
+	if (result == TM_SelfModified || result == TM_Invisible)
+		return;
+
+	if (result == TM_Deleted)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent delete")));
+	ereport(ERROR,
+			(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+			 errmsg("could not serialize access due to concurrent update")));
+}
+
 /* ----------------------------------------------------------------
  *		TidNext
  *
@@ -375,7 +432,11 @@ TidNext(TidScanState *node)
 		 * current according to our snapshot.
 		 */
 		if (node->tss_isCurrentOf)
+		{
+			if (node->tss_hasPeriod)
+				TidCheckCursorRow(node, &tid);
 			table_tuple_get_latest_tid(scan, &tid);
+		}
 
 		if (table_tuple_fetch_row_version(heapRelation, &tid, snapshot, slot))
 			return slot;
@@ -552,6 +613,8 @@ ExecInitTidScan(TidScan *node, EState *estate, int eflags)
 		ExecInitQual(node->scan.plan.qual, (PlanState *) tidstate);
 
 	TidExprListCreate(tidstate);
+	tidstate->tss_hasPeriod = tidstate->tss_isCurrentOf &&
+		GetApplicationPeriod(RelationGetRelid(currentRelation), NULL);
 
 	/*
 	 * all done.

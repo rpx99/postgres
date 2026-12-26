@@ -2082,7 +2082,9 @@ UPDATE products
      On a table with a period, every <command>UPDATE</command>,
      <command>DELETE</command> and <command>MERGE</command> fails with a
      serialization error if a row to be changed was concurrently changed, see
-     <xref linkend="dml-application-time-update-delete"/>.
+     <xref linkend="dml-application-time-update-delete"/>.  With <literal>WHERE
+     CURRENT OF</literal>, this applies to every change since the cursor has
+     read the row, except by the same transaction.
     </para>
    </sect3>
   </sect2>

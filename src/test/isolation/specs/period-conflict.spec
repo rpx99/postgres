@@ -131,6 +131,11 @@ step s2uniq
   INSERT INTO uniq VALUES (1, 0, '2020-01-01', '2021-01-01')
     ON CONFLICT (id) DO UPDATE SET price = uniq.price * 10 RETURNING *;
 }
+step s2cur { DECLARE c CURSOR FOR SELECT * FROM prices WHERE id = 1; FETCH c; }
+step s2curupd { UPDATE prices SET price = price * 10 WHERE CURRENT OF c; }
+step s2curdel { DELETE FROM prices WHERE CURRENT OF c; }
+step s2pcur { DECLARE c CURSOR FOR SELECT * FROM pprices WHERE id = 1; FETCH c; }
+step s2pcurupd { UPDATE pprices SET price = price * 10 WHERE CURRENT OF c; }
 step s2q { SELECT * FROM prices ORDER BY id, a; }
 step s2pq { SELECT * FROM pprices ORDER BY id, a; }
 step s2c { COMMIT; }
@@ -300,3 +305,20 @@ permutation s1b s2rc s1pmove s2pmerge s1r s2c s2pq
 # A generated column alone changes nothing, and ON CONFLICT locks the latest row
 permutation s1b s2rc s1noperiod s2noperiod s1c s2c
 permutation s1b s2rc s1uniq s2uniq s1c s2c
+
+# A cursor can return a row that is changed before UPDATE ... WHERE CURRENT OF
+# starts, with or without a wait
+permutation s1b s2rc s2cur s1upd s1c s2curupd s2c s2q
+permutation s1b s2rc s2cur s1upd s1c s2curdel s2c s2q
+permutation s1b s2rc s2cur s1del s1c s2curupd s2c s2q
+permutation s1b s2rc s2cur s1del s1c s2curdel s2c s2q
+permutation s1b s2rc s2cur s1plaindel s1c s2curupd s2c s2q
+permutation s1b s2rc s2cur s1upd s2curupd s1c s2c s2q
+permutation s1b s2rc s2cur s1upd s1r s2curupd s2c s2q
+permutation s1b s2rc s2cur s1lock s1c s2curupd s2c s2q
+permutation s1b s2rr s2cur s1upd s1c s2curupd s2c s2q
+permutation s1b s2rc s2pcur s1pupd s1c s2pcurupd s2c s2pq
+permutation s1b s2rc s2pcur s1pmove s1c s2pcurupd s2c s2pq
+# It's not a conflict if the same transaction has changed the row
+permutation s2rc s2cur s2upd s2curupd s2c s2q
+permutation s2rc s2cur s2portion s2curupd s2c s2q
