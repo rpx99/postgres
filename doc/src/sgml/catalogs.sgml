@@ -10461,6 +10461,18 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
        What was given <literal>WITH REASON</literal>, or null
       </para></entry>
      </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>herestored</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the role that has restored this entry from a dump without being
+       a superuser, or null.  If there is a name, the server can't vouch for
+       the rest of the entry, because the owner of a table can restore any
+       entry for it before the table gets system versioning.
+      </para></entry>
+     </row>
     </tbody>
    </tgroup>
   </table>
@@ -10542,6 +10554,18 @@ SCRAM-SHA-256$<replaceable>&lt;iteration count&gt;</replaceable>:<replaceable>&l
       <para>
        Time when system versioning was resumed, or <literal>infinity</literal>
        if it is still suspended
+      </para></entry>
+     </row>
+
+     <row>
+      <entry role="catalog_table_entry"><para role="column_definition">
+       <structfield>vgrestored</structfield> <type>name</type>
+      </para>
+      <para>
+       Name of the role that has restored this entry from a dump without being
+       a superuser, or null.  If there is a name, the server can't vouch for
+       the rest of the entry, because the owner of a table can restore any
+       entry for it before the table gets system versioning.
       </para></entry>
      </row>
     </tbody>

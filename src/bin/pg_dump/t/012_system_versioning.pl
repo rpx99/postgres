@@ -165,14 +165,14 @@ SELECT relacl FROM pg_class WHERE oid = 'cust'::regclass;
 SELECT svrelid::regclass, svsuspended, svvalid, svsince,
        pg_history_complete(svrelid, '2022-01-01'), pg_history_complete(svrelid, now())
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
-SELECT vgrelid::regclass, vgrole, vgstart, vgend FROM pg_versioning_gap ORDER BY vgstart;
+SELECT vgrelid::regclass, vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap ORDER BY vgstart;
 SELECT relname, relversioning, pg_get_expr(relpartbound, oid) FROM pg_class
   WHERE relispartition AND relkind = 'r' ORDER BY relname COLLATE "C";
 SELECT herelid::regclass, heschema, hetable, hekind, herole, hetime, hecurrent, hehistory,
-       hestart, heend, hereason FROM pg_history_erasure WHERE hetable <> 'gone'
+       hestart, heend, hereason, herestored FROM pg_history_erasure WHERE hetable <> 'gone'
   UNION ALL
 SELECT NULL, heschema, hetable, hekind, herole, hetime, hecurrent, hehistory,
-       hestart, heend, hereason FROM pg_history_erasure WHERE hetable = 'gone'
+       hestart, heend, hereason, herestored FROM pg_history_erasure WHERE hetable = 'gone'
   ORDER BY hetime;
 SELECT i.indexrelid::regclass, pg_get_indexdef(i.indexrelid), i.indisreplident, c.relreplident,
        (SELECT d.refclassid::regclass || ' ' ||
@@ -416,6 +416,8 @@ $node->safe_psql(
 CREATE TABLE t (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
 INSERT INTO t VALUES (1, 'a');
 UPDATE t SET x = 'b';
+CREATE TABLE gaps (id int, s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
 }, extra_params => [ '--username' => 'owner' ]);
 $node->command_checks_all(
 	[
@@ -437,6 +439,14 @@ $node->command_ok(
 my $query = "SELECT id, x, sys_start, sys_end FROM t FOR SYSTEM_TIME ALL ORDER BY sys_start";
 is($node->safe_psql('owned2', $query), $node->safe_psql('owned', $query),
 	'same contents for ordinary user');
+$query = "SELECT vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap";
+is( $node->safe_psql(
+		'owned',
+		"SELECT pg_restore_versioning_gap('gaps', 'postgres', '2020-01-01', '2020-02-01', 'postgres'); $query",
+		extra_params => [ '--username' => 'owner' ]) =~ s/^\n//r,
+	'postgres|2020-01-01 00:00:00+00|2020-02-01 00:00:00+00|owner',
+	'ordinary users cannot hide that they have added a gap');
+$node->safe_psql('owned', 'DROP TABLE gaps');
 $node->safe_psql('owned',
 	'CREATE ROLE reader LOGIN; GRANT SELECT ON t TO reader');
 $node->command_fails_like(

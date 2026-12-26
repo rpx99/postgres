@@ -124,7 +124,8 @@ extern void SetSystemVersioningSuspended(Oid relid, bool suspended);
 extern bool HasOpenVersioningGap(Oid relid);
 extern void SuspendSystemVersioning(Oid relid, TimestampTz start);
 extern void StoreVersioningGap(Oid relid, const char *rolename,
-							   TimestampTz start, TimestampTz end);
+							   TimestampTz start, TimestampTz end,
+							   const char *restoredby);
 extern void RemoveVersioningGaps(Oid relid);
 extern void ResumeSystemVersioning(Oid relid, TimestampTz end);
 extern void RemoveSystemVersioning(Oid relid);

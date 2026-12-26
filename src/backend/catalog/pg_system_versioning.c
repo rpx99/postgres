@@ -378,7 +378,7 @@ void
 SuspendSystemVersioning(Oid relid, TimestampTz start)
 {
 	StoreVersioningGap(relid, GetUserNameFromId(GetUserId(), false),
-					   start, DT_NOEND);
+					   start, DT_NOEND, NULL);
 	SetSystemVersioningSuspended(relid, true);
 }
 
@@ -415,16 +415,19 @@ HasOpenVersioningGap(Oid relid)
 /*
  * StoreVersioningGap
  *		Add an entry for a gap in the history of a table.
+ *
+ * "restoredby" is the name of the role that is restoring it, or NULL.
  */
 void
 StoreVersioningGap(Oid relid, const char *rolename, TimestampTz start,
-				   TimestampTz end)
+				   TimestampTz end, const char *restoredby)
 {
 	Relation	pg_versioning_gap;
 	HeapTuple	tuple;
 	Datum		values[Natts_pg_versioning_gap];
 	bool		nulls[Natts_pg_versioning_gap] = {0};
 	NameData	vgrole;
+	NameData	vgrestored;
 
 	namestrcpy(&vgrole, rolename);
 
@@ -438,6 +441,13 @@ StoreVersioningGap(Oid relid, const char *rolename, TimestampTz start,
 	values[Anum_pg_versioning_gap_vgrole - 1] = NameGetDatum(&vgrole);
 	values[Anum_pg_versioning_gap_vgstart - 1] = TimestampTzGetDatum(start);
 	values[Anum_pg_versioning_gap_vgend - 1] = TimestampTzGetDatum(end);
+	if (restoredby)
+	{
+		namestrcpy(&vgrestored, restoredby);
+		values[Anum_pg_versioning_gap_vgrestored - 1] = NameGetDatum(&vgrestored);
+	}
+	else
+		nulls[Anum_pg_versioning_gap_vgrestored - 1] = true;
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_versioning_gap),
 							values, nulls);

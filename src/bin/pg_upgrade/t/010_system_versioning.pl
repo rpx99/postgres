@@ -97,9 +97,9 @@ SELECT *, tableoid::regclass, ctid, xmin, sys_start, sys_end FROM part FOR SYSTE
   ORDER BY id, sys_start;
 SELECT * FROM pg_system_versioning ORDER BY svrelid;
 SELECT *, tableoid::regclass, ctid, xmin FROM part_hist_old ORDER BY id, sys_end;
-SELECT vgrelid, vgrole, vgstart, vgend FROM pg_versioning_gap;
+SELECT vgrelid, vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap;
 SELECT nullif(herelid::regclass::text, herelid::text), heschema, hetable, hekind, herole, hetime,
-       hecurrent, hehistory, hestart, heend, hereason FROM pg_history_erasure
+       hecurrent, hehistory, hestart, heend, hereason, herestored FROM pg_history_erasure
   WHERE hetable <> 'gone';
 SELECT hetable, hetime FROM pg_history_erasure WHERE hetable = 'gone';
 SELECT oid, relname, relversioning, relreplident, relfilenode FROM pg_class

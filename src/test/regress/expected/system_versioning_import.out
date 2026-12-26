@@ -689,45 +689,53 @@ CREATE TABLE svi_plain (id int);
 ALTER TABLE svi_dump OWNER TO regress_svi_owner;
 GRANT CREATE ON SCHEMA public TO regress_svi_owner;
 SET ROLE regress_svi_user;
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01', NULL);
 ERROR:  must be owner of table svi_dump
 SET ROLE regress_svi_owner;
 INSERT INTO svi_dump (id, sys_start) OVERRIDING SYSTEM VALUE VALUES (1, '2020-01-01');
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01', NULL);
  pg_restore_versioning_gap 
 ---------------------------
  
 (1 row)
 
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-05-01', '2020-04-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-05-01', '2020-04-01', NULL);
 ERROR:  start of the gap must not be after its end
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2021-01-01', 'infinity');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2021-01-01', 'infinity', NULL);
  pg_restore_versioning_gap 
 ---------------------------
  
 (1 row)
 
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2022-01-01', 'infinity');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2022-01-01', 'infinity', NULL);
 ERROR:  cannot add a gap without an end to the history of table "svi_dump"
 SELECT pg_restore_history_erasure('svi_dump', 'public', 'svi_dump', 'd', 'somebody', '2020-05-01',
-                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', NULL);
+ pg_restore_history_erasure 
+----------------------------
+ 
+(1 row)
+
+-- the owner can't pretend to be somebody else, or talk about another table
+SELECT pg_restore_history_erasure('svi_dump', 'pg_catalog', 'pg_class', 'e', 'somebody', '2020-06-01',
+                                  0, 0, NULL, NULL, 'forged', 'somebody');
  pg_restore_history_erasure 
 ----------------------------
  
 (1 row)
 
 SELECT pg_restore_history_erasure('svi_dump', 'public', 'svi_dump', 'x', 'somebody', '2020-05-01',
-                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', NULL);
 ERROR:  invalid kind of history erasure: "x"
 SELECT pg_restore_history_erasure('svi_dump', 'public', NULL, 'd', 'somebody', '2020-05-01',
-                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', NULL);
 ERROR:  argument 3 must not be null
 SELECT pg_restore_history_erasure(NULL, 'public', 'svi_gone', 'd', 'somebody', '2020-05-01',
-                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', NULL);
 ERROR:  permission denied to restore information about the history of a dropped table
 DETAIL:  Only superusers can do that.
 ALTER TABLE svi_dump SET SYSTEM VERSIONING (HISTORY FROM '2020-01-01');
-SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01');
+SELECT pg_restore_versioning_gap('svi_dump', 'somebody', '2020-01-01', '2020-02-01', NULL);
 ERROR:  permission denied to restore information about the history of table "svi_dump"
 DETAIL:  Only superusers can do that while the table has system versioning.
 ALTER TABLE svi_dump SET SYSTEM VERSIONING (HISTORY FROM '2019-01-01');
@@ -735,10 +743,19 @@ ERROR:  permission denied for table svi_dump
 INSERT INTO svi_dump (id, sys_start) OVERRIDING SYSTEM VALUE VALUES (2, '2020-01-01');
 ERROR:  permission denied for table svi_dump
 RESET ROLE;
-SELECT pg_restore_versioning_gap('svi_plain', 'somebody', '2020-01-01', '2020-02-01');
+SELECT pg_restore_versioning_gap('svi_dump', NULL, '2020-01-01', '2020-02-01', NULL);
+ERROR:  argument 2 must not be null
+SELECT pg_restore_versioning_gap('svi_plain', 'somebody', '2020-01-01', '2020-02-01', NULL);
 ERROR:  table "svi_plain" does not have a system-time period of its own
 SELECT pg_restore_history_erasure(NULL, 'public', 'svi_gone', 'd', 'somebody', '2020-05-01',
-                                  0, 3, '2020-04-01', '2020-04-10', 'why not');
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', NULL);
+ pg_restore_history_erasure 
+----------------------------
+ 
+(1 row)
+
+SELECT pg_restore_history_erasure(NULL, 'public', 'svi_gone', 'd', 'somebody', '2020-06-01',
+                                  0, 3, '2020-04-01', '2020-04-10', 'why not', 'someone');
  pg_restore_history_erasure 
 ----------------------------
  
@@ -750,22 +767,25 @@ SELECT svsuspended, svsince FROM pg_system_versioning WHERE svrelid = 'svi_dump'
  t           | 2020-01-01 00:00:00+00
 (1 row)
 
-SELECT vgrole, vgstart, vgend FROM pg_versioning_gap
+SELECT vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap
   WHERE vgrelid = 'svi_dump'::regclass ORDER BY vgstart;
-  vgrole  |        vgstart         |         vgend          
-----------+------------------------+------------------------
- somebody | 2020-01-01 00:00:00+00 | 2020-02-01 00:00:00+00
- somebody | 2021-01-01 00:00:00+00 | infinity
+  vgrole  |        vgstart         |         vgend          |    vgrestored     
+----------+------------------------+------------------------+-------------------
+ somebody | 2020-01-01 00:00:00+00 | 2020-02-01 00:00:00+00 | regress_svi_owner
+ somebody | 2021-01-01 00:00:00+00 | infinity               | regress_svi_owner
 (2 rows)
 
-SELECT heschema, hetable, hekind, herole, hetime, hecurrent, hehistory, hestart, heend, hereason
+SELECT heschema, hetable, hekind, herole, hetime, hecurrent, hehistory, hestart, heend, hereason,
+       herestored
   FROM pg_history_erasure
-  WHERE herelid = 'svi_dump'::regclass OR hetable = 'svi_gone' ORDER BY hetable COLLATE "C";
- heschema | hetable  | hekind |  herole  |         hetime         | hecurrent | hehistory |        hestart         |         heend          | hereason 
-----------+----------+--------+----------+------------------------+-----------+-----------+------------------------+------------------------+----------
- public   | svi_dump | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not
- public   | svi_gone | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not
-(2 rows)
+  WHERE herelid = 'svi_dump'::regclass OR hetable = 'svi_gone' ORDER BY hetable COLLATE "C", hetime;
+ heschema | hetable  | hekind |  herole  |         hetime         | hecurrent | hehistory |        hestart         |         heend          | hereason |    herestored     
+----------+----------+--------+----------+------------------------+-----------+-----------+------------------------+------------------------+----------+-------------------
+ public   | svi_dump | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not  | regress_svi_owner
+ public   | svi_dump | e      | somebody | 2020-06-01 00:00:00+00 |         0 |         0 |                        |                        | forged   | regress_svi_owner
+ public   | svi_gone | d      | somebody | 2020-05-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not  | 
+ public   | svi_gone | d      | somebody | 2020-06-01 00:00:00+00 |         0 |         3 | 2020-04-01 00:00:00+00 | 2020-04-10 00:00:00+00 | why not  | someone
+(4 rows)
 
 DROP TABLE svi_dump;
 SELECT count(*) FROM pg_versioning_gap WHERE vgrole = 'somebody';
