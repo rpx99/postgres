@@ -1,0 +1,192 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1 upd1 year2 c1 q
+step b1: BEGIN;
+step upd1: UPDATE parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET x = 1;
+step year2: INSERT INTO child VALUES ('[1,1]', '2020-01-01', '2021-01-01'); <waiting ...>
+step c1: COMMIT;
+step year2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[01-01-2020,01-01-2021)
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[02-01-2020,03-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(4 rows)
+
+
+starting permutation: b1 upd1 june2 c1 q
+step b1: BEGIN;
+step upd1: UPDATE parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET x = 1;
+step june2: INSERT INTO child VALUES ('[1,1]', '2020-06-01', '2020-07-01'); <waiting ...>
+step c1: COMMIT;
+step june2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[06-01-2020,07-01-2020)
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[02-01-2020,03-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(4 rows)
+
+
+starting permutation: b1 upd1 upd1b year2 c1 q
+step b1: BEGIN;
+step upd1: UPDATE parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET x = 1;
+step upd1b: UPDATE parent FOR PORTION OF p FROM '2020-07-01' TO '2020-08-01' SET x = 2;
+step year2: INSERT INTO child VALUES ('[1,1]', '2020-01-01', '2021-01-01'); <waiting ...>
+step c1: COMMIT;
+step year2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[01-01-2020,01-01-2021)
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[02-01-2020,03-01-2020)
+parent|[1,2)|[03-01-2020,07-01-2020)
+parent|[1,2)|[07-01-2020,08-01-2020)
+parent|[1,2)|[08-01-2020,01-01-2021)
+(6 rows)
+
+
+starting permutation: b1 upd1 year2 r1 q
+step b1: BEGIN;
+step upd1: UPDATE parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET x = 1;
+step year2: INSERT INTO child VALUES ('[1,1]', '2020-01-01', '2021-01-01'); <waiting ...>
+step r1: ROLLBACK;
+step year2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[01-01-2020,01-01-2021)
+parent|[1,2)|[01-01-2020,01-01-2021)
+(2 rows)
+
+
+starting permutation: b1 del1 june2 c1 q
+step b1: BEGIN;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01';
+step june2: INSERT INTO child VALUES ('[1,1]', '2020-06-01', '2020-07-01'); <waiting ...>
+step c1: COMMIT;
+step june2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[06-01-2020,07-01-2020)
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(3 rows)
+
+
+starting permutation: b1 del1 feb2 c1 q
+step b1: BEGIN;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01';
+step feb2: INSERT INTO child VALUES ('[1,1]', '2020-02-10', '2020-02-20'); <waiting ...>
+step c1: COMMIT;
+step feb2: <... completed>
+ERROR:  insert or update on table "child" violates foreign key constraint "child_id_p_fkey"
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(2 rows)
+
+
+starting permutation: b1 del1 year2 c1 q
+step b1: BEGIN;
+step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01';
+step year2: INSERT INTO child VALUES ('[1,1]', '2020-01-01', '2021-01-01'); <waiting ...>
+step c1: COMMIT;
+step year2: <... completed>
+ERROR:  insert or update on table "child" violates foreign key constraint "child_id_p_fkey"
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(2 rows)
+
+
+starting permutation: b1 rr2 upd1 year2 c1 c2 q
+step b1: BEGIN;
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1 AS x;
+x
+-
+1
+(1 row)
+
+step upd1: UPDATE parent FOR PORTION OF p FROM '2020-02-01' TO '2020-03-01' SET x = 1;
+step year2: INSERT INTO child VALUES ('[1,1]', '2020-01-01', '2021-01-01'); <waiting ...>
+step c1: COMMIT;
+step year2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+parent|[1,2)|[01-01-2020,02-01-2020)
+parent|[1,2)|[02-01-2020,03-01-2020)
+parent|[1,2)|[03-01-2020,01-01-2021)
+(3 rows)
+
+
+starting permutation: june2 b1 rem1 pdel2 c1 q
+step june2: INSERT INTO child VALUES ('[1,1]', '2020-06-01', '2020-07-01');
+step b1: BEGIN;
+step rem1: DELETE FROM child;
+step pdel2: DELETE FROM parent; <waiting ...>
+step c1: COMMIT;
+step pdel2: <... completed>
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t|id|p
+-+--+-
+(0 rows)
+
+
+starting permutation: june2 b1 rem1 pdel2 r1 q
+step june2: INSERT INTO child VALUES ('[1,1]', '2020-06-01', '2020-07-01');
+step b1: BEGIN;
+step rem1: DELETE FROM child;
+step pdel2: DELETE FROM parent; <waiting ...>
+step r1: ROLLBACK;
+step pdel2: <... completed>
+ERROR:  update or delete on table "parent" violates foreign key constraint "child_id_p_fkey" on table "child"
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+child |[1,2)|[06-01-2020,07-01-2020)
+parent|[1,2)|[01-01-2020,01-01-2021)
+(2 rows)
+
+
+starting permutation: b1 split1 cdel2 c1 cq
+step b1: BEGIN;
+step split1: UPDATE cchild FOR PORTION OF p FROM '2020-05-01' TO '2020-06-01' SET x = 1;
+step cdel2: DELETE FROM cparent FOR PORTION OF p FROM '2020-04-01' TO '2020-09-01'; <waiting ...>
+step c1: COMMIT;
+step cdel2: <... completed>
+step cq: SELECT 'cparent' AS t, id, p, x FROM cparent UNION ALL SELECT 'cchild', id, p, x FROM cchild ORDER BY t, p;
+t      |id   |p                      |x
+-------+-----+-----------------------+-
+cchild |[1,2)|[02-01-2020,04-01-2020)|0
+cchild |[1,2)|[09-01-2020,12-01-2020)|0
+cparent|[1,2)|[01-01-2020,04-01-2020)|0
+cparent|[1,2)|[09-01-2020,01-01-2021)|0
+(4 rows)
+
+
+starting permutation: b2 june2 pdel2 c2 q
+step b2: BEGIN;
+step june2: INSERT INTO child VALUES ('[1,1]', '2020-06-01', '2020-07-01');
+step pdel2: DELETE FROM parent;
+ERROR:  update or delete on table "parent" violates foreign key constraint "child_id_p_fkey" on table "child"
+step c2: COMMIT;
+step q: SELECT 'parent' AS t, id, p FROM parent UNION ALL SELECT 'child', id, p FROM child ORDER BY t, p;
+t     |id   |p                      
+------+-----+-----------------------
+parent|[1,2)|[01-01-2020,01-01-2021)
+(1 row)
+
