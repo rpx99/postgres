@@ -78,6 +78,7 @@
 #include "catalog/namespace.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_namespace.h"
+#include "commands/historymaint.h"
 #include "commands/vacuum.h"
 #include "common/int.h"
 #include "funcapi.h"
@@ -392,6 +393,7 @@ static void autovacuum_do_vac_analyze(autovac_table *tab,
 									  BufferAccessStrategy bstrategy);
 static AutoVacOpts *extract_autovac_opts(HeapTuple tup,
 										 TupleDesc pg_class_desc);
+static void maintain_histories(void);
 static void perform_work_item(AutoVacuumWorkItem *workitem);
 static void autovac_report_activity(autovac_table *tab);
 static void autovac_report_workitem(AutoVacuumWorkItem *workitem,
@@ -2653,6 +2655,13 @@ deleted:
 	LWLockRelease(AutovacuumLock);
 
 	/*
+	 * Take care of the history of system-versioned tables, unless we are here
+	 * only to prevent wraparound.
+	 */
+	if (AutoVacuumingActive())
+		maintain_histories();
+
+	/*
 	 * We leak table_toast_map here (among other things), but since we're
 	 * going away soon, it's not a problem normally.  But when using Valgrind,
 	 * release some stuff to reduce complaints about leaked storage.
@@ -2692,6 +2701,82 @@ deleted:
 
 	/* Finally close out the last transaction. */
 	CommitTransactionCommand();
+}
+
+/*
+ * Create partitions for the history of system-versioned tables, and delete old
+ * versions of rows after their maximum retention period.
+ *
+ * Each step is a transaction of its own, so that one that has to wait for a
+ * lock doesn't get in the way of the others.  What fails is tried again by the
+ * next worker for this database.
+ */
+static void
+maintain_histories(void)
+{
+	static const int steps[] = {HISTORY_MAINT_PARTITIONS, HISTORY_MAINT_ROWS};
+	List	   *relids;
+	MemoryContext oldcontext;
+
+	oldcontext = MemoryContextSwitchTo(AutovacMemCxt);
+	relids = GetHistoriesToMaintain();
+
+	foreach_oid(relid, relids)
+	{
+		for (int i = 0; i < lengthof(steps); i++)
+		{
+			CommitTransactionCommand();
+			CHECK_FOR_INTERRUPTS();
+			StartTransactionCommand();
+
+			PG_TRY();
+			{
+				/* Use PortalContext for any per-table allocations */
+				MemoryContextReset(PortalContext);
+				MemoryContextSwitchTo(PortalContext);
+				PushActiveSnapshot(GetTransactionSnapshot());
+				MaintainHistory(relid, steps[i], true);
+				PopActiveSnapshot();
+				QueryCancelPending = false;
+			}
+			PG_CATCH();
+			{
+				ErrorData  *edata;
+
+				HOLD_INTERRUPTS();
+				MemoryContextSwitchTo(AutovacMemCxt);
+				edata = CopyErrorData();
+
+				/* It's normal that others have a lock */
+				if (edata->sqlerrcode == ERRCODE_LOCK_NOT_AVAILABLE ||
+					edata->sqlerrcode == ERRCODE_QUERY_CANCELED)
+				{
+					FlushErrorState();
+					ereport(LOG,
+							(errmsg("skipping automatic maintenance of the history of table with OID %u --- lock not available",
+									relid)));
+				}
+				else
+				{
+					errcontext("automatic maintenance of the history of table with OID %u",
+							   relid);
+					EmitErrorReport();
+					FlushErrorState();
+				}
+				FreeErrorData(edata);
+
+				AbortOutOfAnyTransaction();
+				MemoryContextReset(PortalContext);
+				StartTransactionCommand();
+				RESUME_INTERRUPTS();
+			}
+			PG_END_TRY();
+			MemoryContextSwitchTo(AutovacMemCxt);
+		}
+	}
+
+	list_free(relids);
+	MemoryContextSwitchTo(oldcontext);
 }
 
 /*

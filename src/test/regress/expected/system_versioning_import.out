@@ -380,7 +380,7 @@ ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY FROM '2999-01-01');
 ERROR:  start of the history must not be in the future
 ALTER TABLE svi_old SET SYSTEM VERSIONING (HISTORY NOT VALID);
 ERROR:  table "svi_old" already has system versioning
-DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
+DETAIL:  Only TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, and HISTORY FROM can be changed.
 ALTER TABLE svi_old DROP SYSTEM VERSIONING KEEP HISTORY;
 -- what is there is used again
 \d svi_old_history

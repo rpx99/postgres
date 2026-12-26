@@ -288,6 +288,23 @@ transformCreateStmt(CreateStmt *stmt, const char *queryString)
 					 errmsg("cannot create partitioned table as inheritance child")));
 	}
 
+	/* The system takes care of the partitions of a history table */
+	if (stmt->partbound)
+	{
+		RangeVar   *parent = linitial_node(RangeVar, stmt->inhRelations);
+		Oid			parentId = RangeVarGetRelid(parent, NoLock, true);
+
+		if (OidIsValid(parentId) &&
+			get_rel_versioning(parentId) == RELVERSIONING_HISTORY)
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("cannot create a partition of history table \"%s\"",
+							parent->relname),
+					 errhint("Use %s to create missing partitions.",
+							 "pg_maintain_history()"),
+					 parser_errposition(pstate, parent->location)));
+	}
+
 	/*
 	 * Run through each primary element in the table creation clause. Separate
 	 * column defs from constraints, and do preliminary analysis.

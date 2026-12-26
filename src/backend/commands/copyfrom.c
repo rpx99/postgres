@@ -949,7 +949,8 @@ CopyFrom(CopyFromState cstate)
 	import_history = resultRelInfo->ri_systemTimeSource == SYSTEM_TIME_IMPORTED &&
 		cstate->rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
 	if (import_history)
-		LockRelation(cstate->rel, ShareRowExclusiveLock);
+		LockRelationOid(GetHistoryTable(GetSystemVersionedTable(RelationGetRelid(cstate->rel))),
+						ShareRowExclusiveLock);
 
 	/* System versioning can add rows of its own to the history */
 	estate->es_output_cid = mycid;

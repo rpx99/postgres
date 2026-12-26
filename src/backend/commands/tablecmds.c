@@ -67,6 +67,7 @@
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
 #include "commands/historycmds.h"
+#include "commands/historymaint.h"
 #include "commands/policy.h"
 #include "commands/repack.h"
 #include "commands/sequence.h"
@@ -580,10 +581,13 @@ static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *
 											   Relation rel, SystemVersioningDef *def,
 											   bool recurse, LOCKMODE lockmode);
 static void CheckVersioningPrivilege(Relation rel, AclMode mode);
+static void CheckHistoryRetentionAll(Oid histrelid);
+static void CheckRetentionForAttach(Relation rel, Relation attachrel);
 static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
 static void CheckPartitionVersioning(Relation rel);
 static void CheckNoPartitionForVersioning(Relation rel);
 static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
+							   const HistoryOptions *options,
 							   Relation template);
 static Oid	FindHistoryTable(Relation rel, RangeVar *histrel);
 static void CheckHistoryTable(Relation rel, Relation histrel);
@@ -592,6 +596,13 @@ static bool IsPrimaryKeyIndex(Oid indexoid);
 static void SetHistoryReplicaIdentity(Oid histrelid, Oid indexoid);
 static void relation_mark_replica_identity(Relation rel, char ri_type,
 										   Oid indexOid, bool is_internal);
+static bool IsHistoryRewritten(List *wqueue, Oid histrelid);
+static void CheckHistoryIsPartitioned(Oid histrelid);
+static const char *CheckHistoryPartitions(Relation histrel,
+										  const char *endcolname);
+static bool HasConstraintsOfItsOwn(Relation partrel);
+static bool MoveHistoryRowsFrom(Relation from, List *targets, EState *estate,
+								List *qual);
 static Oid	FindHistoryIndex(Oid histrelid, IndexStmt *stmt);
 static ObjectAddress DefineHistoryIndex(Oid histrelid, IndexStmt *stmt,
 										bool adopt, bool skip_build);
@@ -1805,6 +1816,15 @@ RemoveRelations(DropStmt *drop)
 			get_rel_versioning(relOid) == RELVERSIONING_CURRENT &&
 			get_rel_relispartition(relOid))
 			versionedparts = lappend_oid(versionedparts, relOid);
+		if (relkind == RELKIND_RELATION &&
+			get_rel_versioning(relOid) == RELVERSIONING_HISTORY &&
+			get_rel_relispartition(relOid))
+			ereport(ERROR,
+					(errcode(ERRCODE_WRONG_OBJECT_TYPE),
+					 errmsg("cannot drop partition \"%s\" of a history table",
+							get_rel_name(relOid)),
+					 errhint("Use %s to delete old versions.",
+							 "DELETE HISTORY")));
 
 		/*
 		 * Decide if concurrent mode needs to be used here or not.  The
@@ -4277,9 +4297,13 @@ renameatt_internal(Oid myrelid,
 	/* The column of the history table must have the same name */
 	if (targetrelation->rd_rel->relversioning == RELVERSIONING_CURRENT &&
 		!recursing)
-		(void) renameatt_internal(GetHistoryTable(myrelid),
-								  oldattname, newattname,
-								  false, true, 0, behavior);
+	{
+		Oid			histrelid = GetHistoryTable(myrelid);
+
+		(void) renameatt_internal(histrelid, oldattname, newattname,
+								  get_rel_relkind(histrelid) == RELKIND_PARTITIONED_TABLE,
+								  true, 0, behavior);
+	}
 
 	relation_close(targetrelation, NoLock); /* close rel but keep lock */
 
@@ -11225,12 +11249,30 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	TimestampTz svsince = 0;
 	bool		valid = true;
 	bool		adopt = false;
+	bool		partition = false;
+	bool		retention = false;
+	char	   *timezone = NULL;
+	HistoryOptions options;
 	Oid			histrelid = InvalidOid;
 	List	   *partitions = NIL;
 	ObjectAddress address;
 	ObjectAddress histaddress;
 
 	CheckNoPartitionForVersioning(rel);
+
+	/*
+	 * What has been set before stays unless it's mentioned.  The time zone is
+	 * that of the session when it is set for the first time.
+	 */
+	if (!GetHistoryOptions(relid, &options))
+	{
+		const char *tzname = pg_get_timezone_name(session_timezone);
+
+		memset(&options, 0, sizeof(options));
+		strlcpy(options.timezone,
+				tzname && strlen(tzname) < NAMEDATALEN ? tzname : "GMT",
+				NAMEDATALEN);
+	}
 
 	foreach_node(DefElem, defel, def->options)
 	{
@@ -11283,6 +11325,61 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				errorConflictingDefElem(defel, NULL);
 			valid = false;
 		}
+		else if (strcmp(defel->defname, "history_partition") == 0)
+		{
+			if (partition)
+				errorConflictingDefElem(defel, NULL);
+			partition = true;
+			options.has_partition = true;
+			options.partition = *DatumGetIntervalP(DirectFunctionCall3(interval_in,
+																	   CStringGetDatum(defGetString(defel)),
+																	   ObjectIdGetDatum(InvalidOid),
+																	   Int32GetDatum(-1)));
+		}
+		else if (strcmp(defel->defname, "history_retention") == 0)
+		{
+			if (retention)
+				errorConflictingDefElem(defel, NULL);
+			retention = true;
+			options.has_minimum = options.has_maximum = false;
+			options.minalign = options.maxalign = false;
+			foreach_node(DefElem, limit, (List *) defel->arg)
+			{
+				Interval	interval;
+
+				interval = *DatumGetIntervalP(DirectFunctionCall3(interval_in,
+																  CStringGetDatum(defGetString(limit)),
+																  ObjectIdGetDatum(InvalidOid),
+																  Int32GetDatum(-1)));
+				if (strcmp(limit->defname, "minimum") == 0)
+				{
+					if (options.has_minimum)
+						errorConflictingDefElem(limit, NULL);
+					options.has_minimum = true;
+					options.minimum = interval;
+					options.minalign = (limit->defnamespace != NULL);
+				}
+				else
+				{
+					if (options.has_maximum)
+						errorConflictingDefElem(limit, NULL);
+					options.has_maximum = true;
+					options.maximum = interval;
+					options.maxalign = (limit->defnamespace != NULL);
+				}
+			}
+		}
+		else if (strcmp(defel->defname, "history_time_zone") == 0)
+		{
+			if (timezone)
+				errorConflictingDefElem(defel, NULL);
+			timezone = defGetString(defel);
+			if (strlen(timezone) >= NAMEDATALEN)
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						 errmsg("time zone \"%s\" not recognized", timezone)));
+			strlcpy(options.timezone, timezone, NAMEDATALEN);
+		}
 		else
 			elog(ERROR, "unrecognized system versioning option \"%s\"",
 				 defel->defname);
@@ -11290,17 +11387,32 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	ObjectAddressSet(address, RelationRelationId, relid);
 
+	if (partition || retention || timezone)
+		CheckHistoryOptions(&options);
+
 	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
 	{
 		/* The only things that can be changed later on */
-		if ((conflict == NULL && !from) || histrel != NULL ||
-			histspace != NULL || !valid)
+		if ((conflict == NULL && !from && !partition && !retention &&
+			 timezone == NULL) ||
+			histrel != NULL || histspace != NULL || !valid)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 errmsg("table \"%s\" already has system versioning",
 							RelationGetRelationName(rel)),
-					 errdetail("Only %s and %s can be changed.",
-							   "TIME CONFLICT", "HISTORY FROM")));
+					 errdetail("Only %s can be changed.",
+							   "TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, and HISTORY FROM")));
+		if (partition || retention || timezone)
+		{
+			/* This can make old versions disappear, or keep them from it */
+			CheckVersioningPrivilege(rel, ACL_SYSTEM_VERSIONING);
+			if (partition)
+				CheckHistoryIsPartitioned(GetHistoryTable(relid));
+			UpdateHistoryOptions(relid, &options);
+			CommandCounterIncrement();
+			if (partition)
+				CreateHistoryPartitions(GetHistoryTable(relid), &options);
+		}
 		if (from)
 		{
 			/* Reports trust this */
@@ -11365,6 +11477,8 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 				 errmsg("%s can only be used with an existing history table",
 						"HISTORY NOT VALID")));
+	if (adopt && partition)
+		CheckHistoryIsPartitioned(histrelid);
 
 	/*
 	 * If the table is older than our transaction, other transactions can have
@@ -11404,7 +11518,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 	/* Create the history table, and make it part of this one */
 	if (!adopt)
-		histrelid = CreateHistoryTable(rel, histrel, histspace, NULL);
+		histrelid = CreateHistoryTable(rel, histrel, histspace, &options, NULL);
 	else
 	{
 		Relation	history = table_open(histrelid, NoLock);
@@ -11432,7 +11546,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	CreateHistoryIndexes(rel, histrelid, valid, adopt);
 
 	StoreSystemVersioning(relid, histrelid, svconflict, valid,
-						  from ? svsince : GetSystemTime());
+						  from ? svsince : GetSystemTime(), &options);
 	CommandCounterIncrement();
 	if (HasOpenVersioningGap(relid))
 		SetSystemVersioningSuspended(relid, true);
@@ -11455,6 +11569,22 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 }
 
 /*
+ * CheckHistoryIsPartitioned
+ *		Complain if a history table can't get more partitions.
+ */
+static void
+CheckHistoryIsPartitioned(Oid histrelid)
+{
+	if (get_rel_relkind(histrelid) != RELKIND_PARTITIONED_TABLE)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("history table \"%s\" is not partitioned",
+						get_rel_name(histrelid)),
+				 errhint("Drop system versioning with %s, move the old versions to a partitioned table, and set system versioning with that table.",
+						 "KEEP HISTORY")));
+}
+
+/*
  * CreateHistoryTable
  *		Create the history table for a table that gets system versioning.
  *
@@ -11464,11 +11594,12 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
  * from the old values, so they stay as they are.
  *
  * If "template" is given, the history table also gets the columns that only
- * this other history table has, because they were dropped from its table.
+ * this other history table has, because they were dropped from its table, and
+ * the same partitions.
  */
 static Oid
 CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
-				   Relation template)
+				   const HistoryOptions *options, Relation template)
 {
 	Oid			relid = RelationGetRelid(rel);
 	TupleDesc	tupdesc = RelationGetDescr(rel);
@@ -11478,6 +11609,9 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
 	AttrNumber	histattno = 0;
 	ObjectAddress address;
 	Datum		toast_options;
+	bool		partitioned = template ?
+		template->rd_rel->relkind == RELKIND_PARTITIONED_TABLE :
+		options->has_partition;
 
 	if (!GetSystemPeriod(relid, &period))
 		elog(ERROR, "cache lookup failed for system-time period of relation %u",
@@ -11545,14 +11679,40 @@ CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
 	else if (OidIsValid(rel->rd_rel->reltablespace))
 		stmt->tablespacename = get_tablespace_name(rel->rd_rel->reltablespace);
 
+	/*
+	 * Rows are written at the end of their system time, so that's what the
+	 * partitions are for.
+	 */
+	if (partitioned)
+	{
+		PartitionElem *elem = makeNode(PartitionElem);
+
+		elem->name = get_attname(relid, period.perend, false);
+		elem->location = -1;
+		stmt->partspec = makeNode(PartitionSpec);
+		stmt->partspec->strategy = PARTITION_STRATEGY_RANGE;
+		stmt->partspec->partParams = list_make1(elem);
+		stmt->partspec->location = -1;
+	}
+
 	address = DefineRelation(stmt, RELKIND_RELATION, rel->rd_rel->relowner,
 							 NULL, NULL);
 	CommandCounterIncrement();
 
-	toast_options = transformRelOptions((Datum) 0, NIL, "toast", NULL,
-										true, false);
-	NewRelationCreateToastTable(address.objectId, toast_options);
-	CommandCounterIncrement();
+	if (template && partitioned)
+		CopyHistoryPartitions(address.objectId, template);
+	else if (partitioned)
+	{
+		CreateDefaultHistoryPartition(address.objectId);
+		CreateHistoryPartitions(address.objectId, options);
+	}
+	else
+	{
+		toast_options = transformRelOptions((Datum) 0, NIL, "toast", NULL,
+											true, false);
+		NewRelationCreateToastTable(address.objectId, toast_options);
+		CommandCounterIncrement();
+	}
 
 	free_attrmap(attmap);
 
@@ -11660,7 +11820,9 @@ ATPrepHistoryTable(List **wqueue, Relation rel, AlterTableCmd *cmd,
 									 lockmode);
 
 	CheckAlterTableIsSafe(histrel);
-	ATPrepCmd(wqueue, histrel, cmd, false, true, lockmode, context);
+	ATPrepCmd(wqueue, histrel, cmd,
+			  histrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE, true,
+			  lockmode, context);
 	table_close(histrel, NoLock);
 }
 
@@ -11683,7 +11845,6 @@ ATAddHistoryColumn(List **wqueue, Relation rel, AttrNumber attnum,
 	AlterTableCmd *cmd;
 	ColumnDef  *column;
 	AttrMap    *attmap;
-	ObjectAddress address;
 
 	CheckAlterTableIsSafe(histrel);
 	histtab = ATGetQueueEntry(wqueue, histrel);
@@ -11705,35 +11866,69 @@ ATAddHistoryColumn(List **wqueue, Relation rel, AttrNumber attnum,
 	cmd = makeNode(AlterTableCmd);
 	cmd->subtype = AT_AddColumn;
 	cmd->def = (Node *) column;
-	address = ATExecAddColumn(wqueue, histtab, histrel, &cmd, false, false,
-							  lockmode, AT_PASS_ADD_COL, NULL);
+	(void) ATExecAddColumn(wqueue, histtab, histrel, &cmd,
+						   histrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE,
+						   false, lockmode, AT_PASS_ADD_COL, NULL);
 	CommandCounterIncrement();
-
-	if (column->generated)
-	{
-		StoreAttrDefault(histrel, address.objectSubId, column->cooked_default,
-						 false);
-		CommandCounterIncrement();
-	}
-	else if (GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
-			 period.perrange == attnum)
-	{
-		NewColumnValue *newval;
-		bool		found_whole_row;
-
-		newval = palloc0_object(NewColumnValue);
-		newval->attnum = address.objectSubId;
-		newval->expr = (Expr *)
-			map_variable_attnos(TupleDescGetDefault(RelationGetDescr(rel), attnum),
-								1, 0, attmap, InvalidOid, &found_whole_row);
-		newval->expr = expression_planner(newval->expr);
-		newval->is_generated = true;
-		histtab->newvals = lappend(histtab->newvals, newval);
-		histtab->rewrite |= AT_REWRITE_DEFAULT_VAL;
-	}
-
 	free_attrmap(attmap);
+
+	/* Its partitions, if any, can have other column numbers */
+	foreach_oid(partrelid, find_all_inheritors(RelationGetRelid(histrel),
+											   NoLock, NULL))
+	{
+		Relation	partrel = table_open(partrelid, NoLock);
+		AttrNumber	partattnum = get_attnum(partrelid, colname);
+
+		attmap = build_attrmap_by_name(RelationGetDescr(partrel),
+									   RelationGetDescr(rel), false);
+		if (column->generated)
+		{
+			ColumnDef  *partcolumn = makeHistoryColumn(rel, attnum, attmap);
+
+			StoreAttrDefault(partrel, partattnum, partcolumn->cooked_default,
+							 false);
+			CommandCounterIncrement();
+		}
+		else if (GetPeriodUsingColumn(RelationGetRelid(rel), attnum, &period) &&
+				 period.perrange == attnum &&
+				 RELKIND_HAS_STORAGE(partrel->rd_rel->relkind))
+		{
+			AlteredTableInfo *parttab = ATGetQueueEntry(wqueue, partrel);
+			NewColumnValue *newval;
+			bool		found_whole_row;
+
+			newval = palloc0_object(NewColumnValue);
+			newval->attnum = partattnum;
+			newval->expr = (Expr *)
+				map_variable_attnos(TupleDescGetDefault(RelationGetDescr(rel), attnum),
+									1, 0, attmap, InvalidOid, &found_whole_row);
+			newval->expr = expression_planner(newval->expr);
+			newval->is_generated = true;
+			parttab->newvals = lappend(parttab->newvals, newval);
+			parttab->rewrite |= AT_REWRITE_DEFAULT_VAL;
+		}
+		free_attrmap(attmap);
+		table_close(partrel, NoLock);
+	}
 	table_close(histrel, NoLock);
+}
+
+/*
+ * CheckHistoryRetentionAll
+ *		Complain if a history table has rows that must be kept.
+ */
+static void
+CheckHistoryRetentionAll(Oid histrelid)
+{
+	LockRelationOid(histrelid, AccessExclusiveLock);
+	foreach_oid(relid, find_all_inheritors(histrelid, AccessExclusiveLock,
+										   NULL))
+	{
+		Relation	rel = table_open(relid, NoLock);
+
+		CheckHistoryRetention(rel);
+		table_close(rel, NoLock);
+	}
 }
 
 /*
@@ -11777,6 +11972,7 @@ ATPrepDropHistoryColumns(List **wqueue, AlteredTableInfo *tab, Relation rel,
 			return NIL;
 
 		CheckVersioningPrivilege(rel, ACL_DELETE_HISTORY);
+		CheckHistoryRetentionAll(GetHistoryTable(RelationGetRelid(rel)));
 
 		/* The values must disappear from the files, too */
 		foreach_oid(relid, find_all_inheritors(RelationGetRelid(rel),
@@ -11820,7 +12016,7 @@ ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
 					 AlterTableCmd *cmd, LOCKMODE lockmode)
 {
 	Relation	histrel;
-	AlteredTableInfo *histtab;
+	List	   *histrelids;
 
 	if (colnames == NIL)
 		return;
@@ -11828,7 +12024,7 @@ ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
 	CommandCounterIncrement();
 	histrel = table_open(GetHistoryTable(RelationGetRelid(rel)), lockmode);
 	CheckAlterTableIsSafe(histrel);
-	histtab = ATGetQueueEntry(wqueue, histrel);
+	histrelids = find_all_inheritors(RelationGetRelid(histrel), lockmode, NULL);
 	foreach_ptr(char, colname, colnames)
 	{
 		if (get_attnum(RelationGetRelid(rel), colname) != InvalidAttrNumber ||
@@ -11836,10 +12032,18 @@ ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
 			continue;
 
 		(void) ATExecDropColumn(wqueue, histrel, colname, cmd->behavior,
-								false, false, false, lockmode, NULL);
+								histrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE,
+								false, false, lockmode, NULL);
 		CommandCounterIncrement();
-		if (cmd->subtype == AT_DropColumn)
-			histtab->rewrite |= AT_REWRITE_DROP_COLUMN;
+		if (cmd->subtype != AT_DropColumn)
+			continue;
+		foreach_oid(partrelid, histrelids)
+		{
+			Relation	partrel = table_open(partrelid, NoLock);
+
+			ATGetQueueEntry(wqueue, partrel)->rewrite |= AT_REWRITE_DROP_COLUMN;
+			table_close(partrel, NoLock);
+		}
 	}
 	table_close(histrel, NoLock);
 }
@@ -12214,6 +12418,41 @@ SetHistoryReplicaIdentity(Oid histrelid, Oid indexoid)
 								   indexoid, true);
 	table_close(histrel, NoLock);
 	CommandCounterIncrement();
+
+	/* Changes are published with the identity of the partition */
+	foreach_oid(partrelid, find_all_inheritors(histrelid,
+											   ShareRowExclusiveLock, NULL))
+	{
+		if (partrelid != histrelid)
+			CopyHistoryReplicaIdentity(histrelid, partrelid);
+	}
+}
+
+/*
+ * CopyHistoryReplicaIdentity
+ *		Set the replica identity of a partition of a history table to the one
+ *		that the history table has.
+ */
+void
+CopyHistoryReplicaIdentity(Oid histrelid, Oid partrelid)
+{
+	Relation	histrel = table_open(histrelid, AccessShareLock);
+	Relation	partrel = table_open(partrelid, ShareRowExclusiveLock);
+	Oid			identity = InvalidOid;
+
+	foreach_oid(indexoid, RelationGetIndexList(histrel))
+	{
+		if (get_index_isreplident(indexoid))
+			identity = index_get_partition(partrel, indexoid);
+	}
+	relation_mark_replica_identity(partrel,
+								   OidIsValid(identity) ?
+								   REPLICA_IDENTITY_INDEX :
+								   REPLICA_IDENTITY_FULL,
+								   identity, true);
+	table_close(partrel, NoLock);
+	table_close(histrel, NoLock);
+	CommandCounterIncrement();
 }
 
 /*
@@ -12269,7 +12508,8 @@ CheckHistoryTable(Relation rel, Relation histrel)
 
 	if (relid == histrelid)
 		reason = gettext_noop("It is the table itself.");
-	else if (histrel->rd_rel->relkind != RELKIND_RELATION)
+	else if (histrel->rd_rel->relkind != RELKIND_RELATION &&
+			 histrel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 		reason = gettext_noop("It is not an ordinary table.");
 	else if (IsSystemRelation(histrel))
 		reason = gettext_noop("It is a system catalog.");
@@ -12279,7 +12519,8 @@ CheckHistoryTable(Relation rel, Relation histrel)
 		reason = gettext_noop("It has system versioning or a period, or is the history of another table.");
 	else if (OidIsValid(histrel->rd_rel->reloftype) ||
 			 histrel->rd_rel->relispartition || has_superclass(histrelid) ||
-			 find_inheritance_children(histrelid, NoLock) != NIL)
+			 (histrel->rd_rel->relkind == RELKIND_RELATION &&
+			  find_inheritance_children(histrelid, NoLock) != NIL))
 		reason = gettext_noop("It is a typed table, a partition, or takes part in inheritance.");
 	else if (histrel->rd_rel->relowner != rel->rd_rel->relowner)
 		reason = gettext_noop("The tables have different owners.");
@@ -12291,6 +12532,9 @@ CheckHistoryTable(Relation rel, Relation histrel)
 	else if (GetRelationIncludedPublications(histrelid) != NIL ||
 			 GetRelationExcludedPublications(histrelid) != NIL)
 		reason = gettext_noop("It is mentioned in a publication.");
+	else if (histrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		reason = CheckHistoryPartitions(histrel,
+										get_attname(relid, period.perend, false));
 	if (reason)
 		ereport(ERROR,
 				(errcode(ERRCODE_WRONG_OBJECT_TYPE),
@@ -12398,6 +12642,98 @@ CheckHistoryTable(Relation rel, Relation histrel)
 }
 
 /*
+ * CheckHistoryPartitions
+ *		Tell why the partitions of a table don't allow it to become a history
+ *		table, or return NULL if they do.
+ *
+ * What is checked for the partitioned table itself holds for its partitions,
+ * too, unless they can have something of their own.
+ */
+static const char *
+CheckHistoryPartitions(Relation histrel, const char *endcolname)
+{
+	PartitionKey key = RelationGetPartitionKey(histrel);
+	bool		has_default = false;
+
+	if (key->strategy != PARTITION_STRATEGY_RANGE || key->partnatts != 1 ||
+		key->partattrs[0] != get_attnum(RelationGetRelid(histrel), endcolname) ||
+		key->partopfamily[0] != lookup_type_cache(TIMESTAMPTZOID, TYPECACHE_BTREE_OPFAMILY)->btree_opf)
+		return gettext_noop("It is not partitioned by the range of the end of system time.");
+
+	foreach_ptr(HistoryPartition, part, GetHistoryPartitions(histrel))
+	{
+		Relation	partrel = table_open(part->relid, AccessExclusiveLock);
+		const char *reason = NULL;
+
+		CheckAlterTableIsSafe(partrel);
+		has_default |= part->isdefault;
+		if (partrel->rd_rel->relkind != RELKIND_RELATION)
+			reason = gettext_noop("It has a partition that is not an ordinary table.");
+		else if (partrel->rd_rel->relowner != histrel->rd_rel->relowner)
+			reason = gettext_noop("It has a partition with a different owner.");
+		else if (partrel->trigdesc || partrel->rd_rules ||
+				 partrel->rd_rel->relrowsecurity || relation_has_policies(partrel))
+			reason = gettext_noop("It has a partition with triggers, rules, or row-level security policies.");
+		else if (GetRelationIncludedPublications(part->relid) != NIL ||
+				 GetRelationExcludedPublications(part->relid) != NIL)
+			reason = gettext_noop("It has a partition that is mentioned in a publication.");
+		else if (HasConstraintsOfItsOwn(partrel))
+			reason = gettext_noop("It has a partition with constraints of its own.");
+		table_close(partrel, NoLock);
+		if (reason)
+			return reason;
+	}
+	if (!has_default)
+		return gettext_noop("It has no default partition.");
+
+	return NULL;
+}
+
+/*
+ * HasConstraintsOfItsOwn
+ *		Does a partition have a constraint or a unique index that the
+ *		partitioned table doesn't have?
+ */
+static bool
+HasConstraintsOfItsOwn(Relation partrel)
+{
+	Relation	conrel;
+	ScanKeyData key;
+	SysScanDesc scan;
+	HeapTuple	tuple;
+	bool		result = false;
+
+	conrel = table_open(ConstraintRelationId, AccessShareLock);
+	ScanKeyInit(&key,
+				Anum_pg_constraint_conrelid,
+				BTEqualStrategyNumber, F_OIDEQ,
+				ObjectIdGetDatum(RelationGetRelid(partrel)));
+	scan = systable_beginscan(conrel, ConstraintRelidTypidNameIndexId, true,
+							  NULL, 1, &key);
+	while (HeapTupleIsValid(tuple = systable_getnext(scan)))
+	{
+		Form_pg_constraint con = (Form_pg_constraint) GETSTRUCT(tuple);
+
+		if (con->coninhcount == 0 && !OidIsValid(con->conparentid))
+			result = true;
+	}
+	systable_endscan(scan);
+	table_close(conrel, AccessShareLock);
+
+	foreach_oid(indexoid, RelationGetIndexList(partrel))
+	{
+		Relation	index = index_open(indexoid, AccessShareLock);
+
+		if ((index->rd_index->indisunique || index->rd_index->indisexclusion) &&
+			!index->rd_rel->relispartition)
+			result = true;
+		index_close(index, NoLock);
+	}
+
+	return result;
+}
+
+/*
  * CheckHistoryTableIndexes
  *		Complain if a former ordinary table has unique indexes besides those
  *		that we want.
@@ -12460,6 +12796,24 @@ GetInternalDependency(Oid classId, Oid objectId)
 }
 
 /*
+ * IsHistoryRewritten
+ *		Is ALTER TABLE going to rewrite a history table, or partitions of it?
+ */
+static bool
+IsHistoryRewritten(List *wqueue, Oid histrelid)
+{
+	foreach_ptr(AlteredTableInfo, tab, wqueue)
+	{
+		if (tab->rewrite > 0 &&
+			(tab->relid == histrelid ||
+			 (get_rel_relispartition(tab->relid) &&
+			  llast_oid(get_partition_ancestors(tab->relid)) == histrelid)))
+			return true;
+	}
+	return false;
+}
+
+/*
  * CreateHistoryFKIndexes
  *		Create indexes of history tables for foreign keys of or to a table.
  *
@@ -12507,7 +12861,6 @@ CreateHistoryFKIndexes(List **wqueue, Oid relid, bool adopt)
 		Oid			conpfeqop[INDEX_MAX_KEYS];
 		ObjectAddress histaddress;
 		ObjectAddress address;
-		bool		skip_build = false;
 		bool		versioned = true;
 
 		/* There can be one if the other table had system versioning before */
@@ -12559,12 +12912,8 @@ CreateHistoryFKIndexes(List **wqueue, Oid relid, bool adopt)
 														 period.perend, false),
 											 NIL, NIL));
 
-		foreach_ptr(AlteredTableInfo, histtab, *wqueue)
-		{
-			if (histtab->relid == histrelid)
-				skip_build = histtab->rewrite > 0;
-		}
-		histaddress = DefineHistoryIndex(histrelid, stmt, adopt, skip_build);
+		histaddress = DefineHistoryIndex(histrelid, stmt, adopt,
+										 IsHistoryRewritten(*wqueue, histrelid));
 		recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
 		CommandCounterIncrement();
 	}
@@ -12617,9 +12966,31 @@ SeparateHistoryTable(Oid relid, Relation histrel)
 										DEPENDENCY_INTERNAL);
 	}
 	CommandCounterIncrement();
-	relation_mark_replica_identity(histrel, REPLICA_IDENTITY_DEFAULT,
-								   InvalidOid, true);
+	foreach_oid(partrelid, find_all_inheritors(RelationGetRelid(histrel),
+											   AccessExclusiveLock, NULL))
+	{
+		Relation	partrel = table_open(partrelid, NoLock);
+
+		relation_mark_replica_identity(partrel, REPLICA_IDENTITY_DEFAULT,
+									   InvalidOid, true);
+		table_close(partrel, NoLock);
+	}
 }
+
+/*
+ * Where MoveHistoryRows() puts rows: a history table or a partition of it
+ */
+typedef struct HistoryMoveTarget
+{
+	Relation	rel;
+	TimestampTz lower;			/* bounds, unless it's for all other rows */
+	TimestampTz upper;
+	bool		isdefault;
+	AttrNumber *attmap;			/* for the current source table */
+	TupleTableSlot *slot;
+	ResultRelInfo *resultRelInfo;
+	BulkInsertState bistate;
+} HistoryMoveTarget;
 
 /*
  * MoveHistoryRows
@@ -12632,44 +13003,134 @@ SeparateHistoryTable(Oid relid, Relation histrel)
 static bool
 MoveHistoryRows(Relation from, Relation to, List *qual)
 {
-	TupleDesc	fromdesc = RelationGetDescr(from);
-	TupleDesc	todesc = RelationGetDescr(to);
-	AttrNumber *attmap = palloc0_array(AttrNumber, todesc->natts);
 	EState	   *estate = CreateExecutorState();
+	List	   *targets = NIL;
+	bool		moved = false;
+
+	if (to->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+	{
+		LockDefaultHistoryPartition(to, RowExclusiveLock);
+		foreach_ptr(HistoryPartition, part, GetHistoryPartitions(to))
+		{
+			HistoryMoveTarget *target = palloc0_object(HistoryMoveTarget);
+
+			target->rel = table_open(part->relid, RowExclusiveLock);
+			target->lower = part->lower;
+			target->upper = part->upper;
+			target->isdefault = part->isdefault;
+			targets = lappend(targets, target);
+		}
+	}
+	else
+	{
+		HistoryMoveTarget *target = palloc0_object(HistoryMoveTarget);
+
+		target->rel = table_open(RelationGetRelid(to), NoLock);
+		target->isdefault = true;
+		targets = list_make1(target);
+	}
+
+	foreach_ptr(HistoryMoveTarget, target, targets)
+	{
+		target->slot = table_slot_create(target->rel, NULL);
+		target->bistate = GetBulkInsertState();
+		target->resultRelInfo = makeNode(ResultRelInfo);
+		InitResultRelInfo(target->resultRelInfo, target->rel, 0, NULL, 0);
+		ExecOpenIndices(target->resultRelInfo, false);
+	}
+
+	if (from->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+	{
+		LockDefaultHistoryPartition(from, RowExclusiveLock);
+		foreach_ptr(HistoryPartition, part, GetHistoryPartitions(from))
+		{
+			Relation	partrel = table_open(part->relid, RowExclusiveLock);
+			List	   *partqual;
+
+			partqual = map_partition_varattnos(copyObject(qual), 1, partrel,
+											   from);
+			moved |= MoveHistoryRowsFrom(partrel, targets, estate, partqual);
+			table_close(partrel, NoLock);
+		}
+	}
+	else
+		moved = MoveHistoryRowsFrom(from, targets, estate, qual);
+
+	foreach_ptr(HistoryMoveTarget, target, targets)
+	{
+		ExecCloseIndices(target->resultRelInfo);
+		FreeBulkInsertState(target->bistate);
+		ExecDropSingleTupleTableSlot(target->slot);
+		table_close(target->rel, NoLock);
+	}
+	FreeExecutorState(estate);
+
+	CommandCounterIncrement();
+
+	return moved;
+}
+
+/*
+ * MoveHistoryRowsFrom
+ *		Subroutine of MoveHistoryRows() for a table that has rows.
+ */
+static bool
+MoveHistoryRowsFrom(Relation from, List *targets, EState *estate, List *qual)
+{
+	TupleDesc	fromdesc = RelationGetDescr(from);
+	AttrNumber	endattno;
 	ExprContext *econtext = GetPerTupleExprContext(estate);
 	ExprState  *qualstate = NULL;
-	ResultRelInfo *resultRelInfo = makeNode(ResultRelInfo);
 	TupleTableSlot *fromslot = table_slot_create(from, NULL);
-	TupleTableSlot *toslot = table_slot_create(to, NULL);
-	BulkInsertState bistate = GetBulkInsertState();
 	CommandId	cid = GetCurrentCommandId(true);
 	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
 	TableScanDesc scan;
 	bool		moved = false;
 
-	for (int i = 0; i < fromdesc->natts; i++)
+	endattno = InvalidAttrNumber;
+	foreach_ptr(HistoryMoveTarget, target, targets)
 	{
-		Form_pg_attribute fromatt = TupleDescAttr(fromdesc, i);
-		Form_pg_attribute toatt;
-		AttrNumber	attnum;
+		Relation	to = target->rel;
+		TupleDesc	todesc = RelationGetDescr(to);
 
-		if (fromatt->attisdropped)
-			continue;
-		attnum = get_attnum(RelationGetRelid(to), NameStr(fromatt->attname));
-		toatt = attnum > 0 ? TupleDescAttr(todesc, attnum - 1) : NULL;
-		if (toatt == NULL ||
-			fromatt->atttypid != toatt->atttypid ||
-			fromatt->atttypmod != toatt->atttypmod ||
-			fromatt->attcollation != toatt->attcollation ||
-			fromatt->attgenerated != toatt->attgenerated)
-			ereport(ERROR,
-					(errcode(ERRCODE_DATATYPE_MISMATCH),
-					 errmsg("column \"%s\" of history table \"%s\" has no counterpart in history table \"%s\"",
-							NameStr(fromatt->attname),
-							RelationGetRelationName(from),
-							RelationGetRelationName(to))));
-		if (fromatt->attgenerated != ATTRIBUTE_GENERATED_VIRTUAL)
-			attmap[attnum - 1] = i + 1;
+		target->attmap = palloc0_array(AttrNumber, todesc->natts);
+		for (int i = 0; i < fromdesc->natts; i++)
+		{
+			Form_pg_attribute fromatt = TupleDescAttr(fromdesc, i);
+			Form_pg_attribute toatt;
+			AttrNumber	attnum;
+
+			if (fromatt->attisdropped)
+				continue;
+			attnum = get_attnum(RelationGetRelid(to), NameStr(fromatt->attname));
+			toatt = attnum > 0 ? TupleDescAttr(todesc, attnum - 1) : NULL;
+			if (toatt == NULL ||
+				fromatt->atttypid != toatt->atttypid ||
+				fromatt->atttypmod != toatt->atttypmod ||
+				fromatt->attcollation != toatt->attcollation ||
+				fromatt->attgenerated != toatt->attgenerated)
+				ereport(ERROR,
+						(errcode(ERRCODE_DATATYPE_MISMATCH),
+						 errmsg("column \"%s\" of history table \"%s\" has no counterpart in history table \"%s\"",
+								NameStr(fromatt->attname),
+								RelationGetRelationName(from),
+								RelationGetRelationName(to))));
+			if (fromatt->attgenerated != ATTRIBUTE_GENERATED_VIRTUAL)
+				target->attmap[attnum - 1] = i + 1;
+		}
+
+		/* The partition key tells which column has the end of system time */
+		if (!target->isdefault || to->rd_rel->relispartition)
+		{
+			Oid			torootrelid = linitial_oid(get_partition_ancestors(RelationGetRelid(to)));
+			Relation	toroot = table_open(torootrelid, NoLock);
+
+			endattno = get_attnum(RelationGetRelid(from),
+								  get_attname(torootrelid,
+											  get_partition_col_attnum(RelationGetPartitionKey(toroot), 0),
+											  false));
+			table_close(toroot, NoLock);
+		}
 	}
 
 	if (qual != NIL)
@@ -12678,13 +13139,12 @@ MoveHistoryRows(Relation from, Relation to, List *qual)
 		qualstate = ExecPrepareCheck(qual, estate);
 	}
 
-	InitResultRelInfo(resultRelInfo, to, 0, NULL, 0);
-	ExecOpenIndices(resultRelInfo, false);
-
 	scan = table_beginscan(from, snapshot, 0, NULL, SO_NONE);
 	while (table_scan_getnextslot(scan, ForwardScanDirection, fromslot))
 	{
 		MemoryContext oldcontext;
+		HistoryMoveTarget *target = linitial(targets);
+		TupleTableSlot *toslot;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -12695,21 +13155,37 @@ MoveHistoryRows(Relation from, Relation to, List *qual)
 			continue;
 
 		slot_getallattrs(fromslot);
-		ExecClearTuple(toslot);
-		for (int i = 0; i < todesc->natts; i++)
+		if (endattno != InvalidAttrNumber)
 		{
-			toslot->tts_isnull[i] = attmap[i] == 0 ||
-				fromslot->tts_isnull[attmap[i] - 1];
+			TimestampTz end = DatumGetTimestampTz(fromslot->tts_values[endattno - 1]);
+
+			/* The default partition is the last one */
+			foreach_ptr(HistoryMoveTarget, t, targets)
+			{
+				target = t;
+				if (!t->isdefault && t->lower <= end && end < t->upper)
+					break;
+			}
+		}
+
+		toslot = target->slot;
+		ExecClearTuple(toslot);
+		for (int i = 0; i < toslot->tts_tupleDescriptor->natts; i++)
+		{
+			AttrNumber	attnum = target->attmap[i];
+
+			toslot->tts_isnull[i] = attnum == 0 ||
+				fromslot->tts_isnull[attnum - 1];
 			toslot->tts_values[i] = toslot->tts_isnull[i] ? (Datum) 0 :
-				fromslot->tts_values[attmap[i] - 1];
+				fromslot->tts_values[attnum - 1];
 		}
 		ExecStoreVirtualTuple(toslot);
 
 		oldcontext = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
-		table_tuple_insert(to, toslot, cid, 0, bistate);
+		table_tuple_insert(target->rel, toslot, cid, 0, target->bistate);
 		moved = true;
-		(void) ExecInsertIndexTuples(resultRelInfo, estate, 0, toslot, NIL,
-									 NULL);
+		(void) ExecInsertIndexTuples(target->resultRelInfo, estate, 0, toslot,
+									 NIL, NULL);
 		MemoryContextSwitchTo(oldcontext);
 
 		if (qual != NIL)
@@ -12717,14 +13193,7 @@ MoveHistoryRows(Relation from, Relation to, List *qual)
 	}
 	table_endscan(scan);
 	UnregisterSnapshot(snapshot);
-
-	ExecCloseIndices(resultRelInfo);
-	FreeBulkInsertState(bistate);
 	ExecDropSingleTupleTableSlot(fromslot);
-	ExecDropSingleTupleTableSlot(toslot);
-	FreeExecutorState(estate);
-
-	CommandCounterIncrement();
 
 	return moved;
 }
@@ -12738,12 +13207,29 @@ static bool
 HasRowsSince(Relation rel, const char *startcolname, TimestampTz since)
 {
 	AttrNumber	attnum = get_attnum(RelationGetRelid(rel), startcolname);
-	TupleTableSlot *slot = table_slot_create(rel, NULL);
-	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
+	TupleTableSlot *slot;
+	Snapshot	snapshot;
 	ScanKeyData key;
 	TableScanDesc scan;
-	bool		result;
+	bool		result = false;
 
+	if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+	{
+		foreach_oid(childrelid, find_inheritance_children(RelationGetRelid(rel),
+														  AccessShareLock))
+		{
+			Relation	childrel = table_open(childrelid, NoLock);
+
+			result = HasRowsSince(childrel, startcolname, since);
+			table_close(childrel, NoLock);
+			if (result)
+				break;
+		}
+		return result;
+	}
+
+	slot = table_slot_create(rel, NULL);
+	snapshot = RegisterSnapshot(GetLatestSnapshot());
 	ScanKeyInit(&key, attnum, BTLessEqualStrategyNumber, F_TIMESTAMPTZ_LE,
 				TimestampTzGetDatum(since));
 	scan = table_beginscan(rel, snapshot, 1, &key, SO_NONE);
@@ -12753,6 +13239,39 @@ HasRowsSince(Relation rel, const char *startcolname, TimestampTz since)
 	ExecDropSingleTupleTableSlot(slot);
 
 	return result;
+}
+
+/*
+ * CheckRetentionForAttach
+ *		Complain if a table that becomes a partition has to keep its old
+ *		versions for longer than the partitioned table does.
+ *
+ * Otherwise, that would be a way to get rid of them.
+ */
+static void
+CheckRetentionForAttach(Relation rel, Relation attachrel)
+{
+	HistoryOptions options;
+	HistoryOptions rootoptions;
+
+	if (!GetHistoryOptions(RelationGetRelid(attachrel), &options) ||
+		!options.has_minimum)
+		return;
+
+	if (GetHistoryOptions(GetSystemVersionedTable(GetHistoryTable(RelationGetRelid(rel))),
+						  &rootoptions) &&
+		rootoptions.has_minimum &&
+		(rootoptions.minalign || !options.minalign) &&
+		DatumGetBool(DirectFunctionCall2(interval_ge,
+										 IntervalPGetDatum(&rootoptions.minimum),
+										 IntervalPGetDatum(&options.minimum))))
+		return;
+
+	ereport(ERROR,
+			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+			 errmsg("cannot attach table \"%s\" because its minimum retention period is longer than that of table \"%s\"",
+					RelationGetRelationName(attachrel),
+					RelationGetRelationName(rel))));
 }
 
 /*
@@ -12867,8 +13386,13 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 	Relation	histrel;
 	RangeVar   *histname;
 	Oid			histrelid;
+	HistoryOptions options;
 	ObjectAddress address;
 	ObjectAddress histaddress;
+
+	if (!GetHistoryOptions(versioning->svrelid, &options))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 versioning->svrelid);
 
 	/*
 	 * Nobody may be in the middle of changing one of our partitions, as the
@@ -12925,7 +13449,8 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 											   RelationGetNamespace(partrel),
 											   false),
 							-1);
-	histrelid = CreateHistoryTable(partrel, histname, NULL, roothistrel);
+	histrelid = CreateHistoryTable(partrel, histname, NULL, &options,
+								   roothistrel);
 	ObjectAddressSet(address, RelationRelationId, partrelid);
 	ObjectAddressSet(histaddress, RelationRelationId, histrelid);
 	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
@@ -12955,7 +13480,7 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 
 	CreateHistoryIndexes(partrel, histrelid, versioning->svvalid, false);
 	StoreSystemVersioning(partrelid, histrelid, versioning->svconflict,
-						  versioning->svvalid, versioning->svsince);
+						  versioning->svvalid, versioning->svsince, &options);
 	CommandCounterIncrement();
 	if (versioning->svsuspended)
 		SetSystemVersioningSuspended(partrelid, true);
@@ -13049,6 +13574,8 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 
 	histrel = table_open(versioning.svhistrelid, AccessExclusiveLock);
 	CheckAlterTableIsSafe(histrel);
+	if (drop_history)
+		CheckHistoryRetentionAll(versioning.svhistrelid);
 
 	RemoveSystemVersioning(relid);
 	foreach_oid(childrelid, find_all_inheritors(relid, AccessExclusiveLock, NULL))
@@ -13063,7 +13590,9 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 		}
 		SetRelationVersioning(childrelid, RELVERSIONING_NONE);
 	}
-	SetRelationVersioning(versioning.svhistrelid, RELVERSIONING_NONE);
+	foreach_oid(histrelid, find_all_inheritors(versioning.svhistrelid,
+											   AccessExclusiveLock, NULL))
+		SetRelationVersioning(histrelid, RELVERSIONING_NONE);
 	SeparateHistoryTable(relid, histrel);
 	table_close(histrel, NoLock);
 	CommandCounterIncrement();
@@ -13463,13 +13992,8 @@ ATExecAddIndex(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 		if (OidIsValid(histrelid))
 		{
-			bool		rewrite = false;
+			bool		rewrite = IsHistoryRewritten(*wqueue, histrelid);
 
-			foreach_ptr(AlteredTableInfo, histtab, *wqueue)
-			{
-				if (histtab->relid == histrelid)
-					rewrite = histtab->rewrite > 0;
-			}
 			CommandCounterIncrement();
 			if (AddHistoryKeyIndex(rel, address.objectId, rewrite,
 								   rewrite || tab->rewrite > 0))
@@ -13602,18 +14126,13 @@ ATExecAddIndexConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		Oid			histrelid = GetHistoryTable(RelationGetRelid(rel));
 		ObjectAddress indexaddress;
 		ObjectAddress histindex;
-		bool		rewrite = false;
+		bool		rewrite = IsHistoryRewritten(*wqueue, histrelid);
 
 		ObjectAddressSet(indexaddress, RelationRelationId, index_oid);
 		ObjectAddressSet(histindex, RelationRelationId,
 						 GetInternalHistoryIndex(&indexaddress));
 		if (OidIsValid(histindex.objectId))
 		{
-			foreach_ptr(AlteredTableInfo, histtab, *wqueue)
-			{
-				if (histtab->relid == histrelid)
-					rewrite = histtab->rewrite > 0;
-			}
 			deleteDependencyRecordsForClass(RelationRelationId,
 											histindex.objectId,
 											RelationRelationId,
@@ -20840,8 +21359,9 @@ ATExecChangeOwner(Oid relationOid, Oid newOwnerId, bool recursing, LOCKMODE lock
 			if (!GetSystemVersioning(relationOid, &versioning))
 				elog(ERROR, "cache lookup failed for system versioning of relation %u",
 					 relationOid);
-			ATExecChangeOwner(versioning.svhistrelid, newOwnerId,
-							  true, lockmode);
+			foreach_oid(histrelid, find_all_inheritors(versioning.svhistrelid,
+													   lockmode, NULL))
+				ATExecChangeOwner(histrelid, newOwnerId, true, lockmode);
 		}
 
 		/* If it has dependent sequences, recurse to change them too */
@@ -25078,6 +25598,8 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 
 	/* Afterwards, this would be the versioning of the partitioned table */
 	versioned = GetSystemVersioning(RelationGetRelid(attachrel), &versioning);
+	if (versioned && get_rel_versioning(RelationGetRelid(rel)) == RELVERSIONING_CURRENT)
+		CheckRetentionForAttach(rel, attachrel);
 
 	/* OK to create inheritance.  Rest of the checks performed there */
 	CreateInheritance(attachrel, rel, true);

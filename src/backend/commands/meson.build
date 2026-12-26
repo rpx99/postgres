@@ -29,6 +29,7 @@ backend_sources += files(
   'functioncmds.c',
   'historycheck.c',
   'historycmds.c',
+  'historymaint.c',
   'indexcmds.c',
   'lockcmds.c',
   'matview.c',

@@ -33,7 +33,9 @@
 #include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
+#include "commands/historycmds.h"
 #include "nodes/makefuncs.h"
+#include "optimizer/clauses.h"
 #include "optimizer/optimizer.h"
 #include "parser/analyze.h"
 #include "parser/parse_clause.h"
@@ -143,6 +145,25 @@ transformHistoryStmt(ParseState *pstate, HistoryStmt *stmt)
 	else
 		qry = transformHistoryQuery(pstate, stmt, rel, histrelid);
 	qry->historyChange = change;
+
+	/*
+	 * If the command names nothing but a time, or not even that, the executor
+	 * can empty whole partitions, see ExecVersioningDeletePartitions().
+	 */
+	if (stmt->command == HISTORY_CMD_DELETE && stmt->whereClause == NULL &&
+		stmt->usingClause == NIL && stmt->withClause == NULL &&
+		stmt->returningClause == NULL)
+	{
+		change->whole = true;
+		if (stmt->before)
+		{
+			OpExpr	   *before = castNode(OpExpr, qry->jointree->quals);
+
+			change->before = copyObject(lsecond(before->args));
+			if (contain_subplans(change->before))
+				change->whole = false;
+		}
+	}
 
 	table_close(rel, NoLock);
 
@@ -262,7 +283,9 @@ transformHistoryQuery(ParseState *pstate, HistoryStmt *stmt,
 	pstate->p_target_relation = table_open(targetid, RowExclusiveLock);
 	nsitem = addRangeTableEntryForRelation(pstate, pstate->p_target_relation,
 										   RowExclusiveLock, alias,
-										   !history, false);
+										   !history ||
+										   pstate->p_target_relation->rd_rel->relkind == RELKIND_PARTITIONED_TABLE,
+										   false);
 	pstate->p_target_nsitem = nsitem;
 	qry->resultRelation = nsitem->p_rtindex;
 
@@ -272,6 +295,8 @@ transformHistoryQuery(ParseState *pstate, HistoryStmt *stmt,
 	 */
 	nsitem->p_perminfo->requiredPerms = history ? ACL_DELETE_HISTORY :
 		ACL_DELETE;
+	if (in_history_maintenance)
+		nsitem->p_perminfo->requiredPerms = 0;
 	addNSItemToQuery(pstate, nsitem, true, true, true);
 
 	/* from here on, this is like transformDeleteStmt() */

@@ -48,6 +48,14 @@ typedef struct HistoryChange
 	Oid			relid pg_node_attr(query_jumble_ignore);
 	/* WITH REASON, or NULL */
 	char	   *reason pg_node_attr(query_jumble_ignore);
+
+	/*
+	 * True if there is no other condition than BEFORE SYSTEM_TIME.  Then
+	 * partitions can be emptied as a whole.
+	 */
+	bool		whole pg_node_attr(query_jumble_ignore);
+	/* a copy of the time in BEFORE SYSTEM_TIME if so, or NULL for all rows */
+	Node	   *before pg_node_attr(query_jumble_ignore);
 } HistoryChange;
 
 typedef enum OverridingKind

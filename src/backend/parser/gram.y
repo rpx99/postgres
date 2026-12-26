@@ -542,7 +542,10 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <node>	columnDef columnOptions periodDef optionalPeriodName
 				SystemVersioning
 %type <list>	opt_system_versioning_options system_versioning_options
-%type <defelt>	system_versioning_option
+				history_retention history_limits
+%type <defelt>	system_versioning_option history_table history_partition
+				history_limit
+%type <boolean> opt_align_year
 %type <node>	opt_history_behavior
 %type <defelt>	def_elem reloption_elem old_aggr_elem operator_def_elem
 %type <node>	def_arg columnElem where_clause where_or_current_clause
@@ -733,7 +736,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 /* ordinary key words in alphabetical order */
 %token <keyword> ABORT_P ABSENT ABSOLUTE_P ACCESS ACTION ADD_P ADMIN AFTER
-	AGGREGATE ALL ALSO ALTER ALWAYS ANALYSE ANALYZE AND ANTI ANY ARRAY AS ASC
+	AGGREGATE ALIGN ALL ALSO ALTER ALWAYS ANALYSE ANALYZE AND ANTI ANY ARRAY AS ASC
 	ASENSITIVE ASSERTION ASSIGNMENT ASYMMETRIC ATOMIC AT ATTACH ATTRIBUTE AUTHORIZATION
 
 	BACKWARD BEFORE BEGIN_P BETWEEN BIGINT BINARY BIT
@@ -778,8 +781,8 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	LEADING LEAKPROOF LEAST LEFT LEVEL LIKE LIMIT LISTEN LOAD LOCAL
 	LOCALTIME LOCALTIMESTAMP LOCATION LOCK_P LOCKED LOGGED LSN_P
 
-	MAPPING MATCH MATCHED MATERIALIZED MAXVALUE MERGE MERGE_ACTION METHOD
-	MINUTE_P MINVALUE MODE MONTH_P MOVE
+	MAPPING MATCH MATCHED MATERIALIZED MAXIMUM MAXVALUE MERGE MERGE_ACTION METHOD
+	MINIMUM MINUTE_P MINVALUE MODE MONTH_P MOVE
 
 	NAME_P NAMES NATIONAL NATURAL NCHAR NESTED NEW NEXT NFC NFD NFKC NFKD NO
 	NONE NORMALIZE NORMALIZED
@@ -799,7 +802,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	RANGE READ REAL REASON REASSIGN RECURSIVE REDACT REF_P REFERENCES REFERENCING
 	REFRESH REINDEX RELATIVE_P RELEASE RENAME REPACK REPEATABLE REPLACE REPLICA
-	RESET RESPECT_P RESTART RESTRICT RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
+	RESET RESPECT_P RESTART RESTRICT RETENTION RETURN RETURNING RETURNS REVOKE RIGHT ROLE ROLLBACK ROLLUP
 	ROUTINE ROUTINES ROW ROWS RULE
 
 	SAVEPOINT SCALAR SCHEMA SCHEMAS SCROLL SEARCH SECOND_P SECURITY SELECT
@@ -4988,6 +4991,12 @@ SystemVersioning:
 
 opt_system_versioning_options:
 			'(' system_versioning_options ')'		{ $$ = $2; }
+			| HISTORY history_table					{ $$ = list_make1($2); }
+			| history_partition						{ $$ = list_make1($1); }
+			| HISTORY history_table history_partition
+				{
+					$$ = list_make2($2, $3);
+				}
 			| /*EMPTY*/								{ $$ = NIL; }
 		;
 
@@ -5003,9 +5012,9 @@ system_versioning_options:
 		;
 
 system_versioning_option:
-			HISTORY TABLE qualified_name
+			HISTORY history_table
 				{
-					$$ = makeDefElem("history_table", (Node *) $3, @1);
+					$$ = $2;
 				}
 			| HISTORY TABLESPACE name
 				{
@@ -5019,10 +5028,74 @@ system_versioning_option:
 				{
 					$$ = makeDefElem("history_not_valid", NULL, @1);
 				}
+			| HISTORY history_partition
+				{
+					$$ = $2;
+				}
+			| HISTORY RETENTION history_retention
+				{
+					$$ = makeDefElem("history_retention", (Node *) $3, @1);
+				}
+			| HISTORY TIME ZONE Sconst
+				{
+					$$ = makeDefElem("history_time_zone", (Node *) makeString($4), @1);
+				}
 			| TIME CONFLICT ColId
 				{
 					$$ = makeDefElem("time_conflict", (Node *) makeString($3), @1);
 				}
+		;
+
+history_table:
+			TABLE qualified_name
+				{
+					$$ = makeDefElem("history_table", (Node *) $2, @1);
+				}
+		;
+
+/* SYSTEM_TIME isn't a keyword, but the name of a period like others */
+history_partition:
+			PARTITION BY ColId INTERVAL Sconst
+				{
+					if (strcmp($3, "system_time") != 0)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("a history table can only be partitioned by %s",
+										"SYSTEM_TIME"),
+								 parser_errposition(@3)));
+					$$ = makeDefElem("history_partition", (Node *) makeString($5), @1);
+				}
+		;
+
+history_retention:
+			NONE									{ $$ = NIL; }
+			| history_limits						{ $$ = $1; }
+		;
+
+history_limits:
+			history_limit							{ $$ = list_make1($1); }
+			| history_limits history_limit			{ $$ = lappend($1, $2); }
+		;
+
+/* The namespace of the DefElem tells whether there is an ALIGN YEAR */
+history_limit:
+			MINIMUM Sconst opt_align_year
+				{
+					$$ = makeDefElemExtended($3 ? "year" : NULL, "minimum",
+											 (Node *) makeString($2),
+											 DEFELEM_UNSPEC, @1);
+				}
+			| MAXIMUM Sconst opt_align_year
+				{
+					$$ = makeDefElemExtended($3 ? "year" : NULL, "maximum",
+											 (Node *) makeString($2),
+											 DEFELEM_UNSPEC, @1);
+				}
+		;
+
+opt_align_year:
+			ALIGN YEAR_P							{ $$ = true; }
+			| /*EMPTY*/								{ $$ = false; }
 		;
 
 OptWith:
@@ -18646,6 +18719,7 @@ unreserved_keyword:
 			| ADMIN
 			| AFTER
 			| AGGREGATE
+			| ALIGN
 			| ALSO
 			| ALTER
 			| ALWAYS
@@ -18802,9 +18876,11 @@ unreserved_keyword:
 			| MATCH
 			| MATCHED
 			| MATERIALIZED
+			| MAXIMUM
 			| MAXVALUE
 			| MERGE
 			| METHOD
+			| MINIMUM
 			| MINUTE_P
 			| MINVALUE
 			| MODE
@@ -18890,6 +18966,7 @@ unreserved_keyword:
 			| RESPECT_P
 			| RESTART
 			| RESTRICT
+			| RETENTION
 			| RETURN
 			| RETURNS
 			| REVOKE
@@ -19208,6 +19285,7 @@ bare_label_keyword:
 			| ADMIN
 			| AFTER
 			| AGGREGATE
+			| ALIGN
 			| ALL
 			| ALSO
 			| ALTER
@@ -19437,10 +19515,12 @@ bare_label_keyword:
 			| MATCH
 			| MATCHED
 			| MATERIALIZED
+			| MAXIMUM
 			| MAXVALUE
 			| MERGE
 			| MERGE_ACTION
 			| METHOD
+			| MINIMUM
 			| MINVALUE
 			| MODE
 			| MOVE
@@ -19541,6 +19621,7 @@ bare_label_keyword:
 			| RESET
 			| RESTART
 			| RESTRICT
+			| RETENTION
 			| RETURN
 			| RETURNS
 			| REVOKE

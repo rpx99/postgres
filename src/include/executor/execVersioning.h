@@ -28,15 +28,21 @@ typedef struct HistoryChangeCounts
 {
 	int64		ncurrent;		/* number of current rows */
 	int64		nhistory;		/* number of old versions */
+	int64		nremoved;		/* how many of them were in partitions that
+								 * have been emptied as a whole */
 	TimestampTz start;			/* lowest start of system time of them */
 	TimestampTz end;			/* highest end of the old versions */
 	List	   *relids;			/* OIDs of the tables with changes */
+	TimestampTz protected;		/* old versions that end at this time or later
+								 * must be kept */
 } HistoryChangeCounts;
 
 extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
 									 EState *estate);
+extern void ExecVersioningDeletePartitions(EState *estate,
+										   HistoryChange *change);
 extern void ExecVersioningBeginReplace(ResultRelInfo *resultRelInfo,
 									   EState *estate);
 extern void ExecVersioningEndReplace(EState *estate);

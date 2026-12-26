@@ -1,0 +1,954 @@
+--
+-- Partitioned history tables
+--
+-- The names and bounds of the partitions for the present depend on the date,
+-- so this only shows those of the past.
+--
+SET timezone = 'UTC';
+SET datestyle = 'ISO, YMD';
+CREATE VIEW hp_partitions AS
+  SELECT i.inhparent::regclass::text COLLATE "C" AS parent,
+         c.relname::text COLLATE "C" AS relname,
+         pg_get_expr(c.relpartbound, c.oid) AS bound
+  FROM pg_class c JOIN pg_inherits i ON i.inhrelid = c.oid
+  WHERE c.relispartition AND c.relkind = 'r' AND c.relversioning = 'h' AND
+        c.relname ~ '^hp' AND
+        (pg_get_expr(c.relpartbound, c.oid) = 'DEFAULT' OR
+         substring(pg_get_expr(c.relpartbound, c.oid) FROM 'TO \(''(\d+)')::int <= 2025);
+-- how many are ready for the future?
+CREATE FUNCTION hp_ready(hist regclass) RETURNS bigint LANGUAGE sql AS $$
+  SELECT count(*) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+  WHERE i.inhparent = hist AND pg_get_expr(c.relpartbound, c.oid) <> 'DEFAULT' AND
+        substring(pg_get_expr(c.relpartbound, c.oid) FROM 'TO \(''([^'']+)')::timestamptz > now();
+$$;
+--
+-- options
+--
+CREATE TABLE hp (id int PRIMARY KEY, x text)
+  WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        3
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |  bound  
+------------+--------------------+---------
+ hp_history | hp_history_default | DEFAULT
+(1 row)
+
+SELECT svpartition, svminimum, svmaximum, svtimezone FROM pg_system_versioning
+  WHERE svrelid = 'hp'::regclass;
+ svpartition | svminimum | svmaximum | svtimezone 
+-------------+-----------+-----------+------------
+ @ 1 year    |           |           | UTC
+(1 row)
+
+SELECT relkind, relversioning, pg_get_partkeydef(oid) FROM pg_class
+  WHERE oid = 'hp_history'::regclass;
+ relkind | relversioning | pg_get_partkeydef 
+---------+---------------+-------------------
+ p       | h             | RANGE (sys_end)
+(1 row)
+
+DROP TABLE hp;
+SELECT count(*) FROM pg_class WHERE relname LIKE 'hp\_%history%';
+ count 
+-------
+     0
+(1 row)
+
+-- other ways to write it
+CREATE TABLE hp1 (id int) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL '1 month';
+CREATE TABLE hp2 (id int) WITH SYSTEM VERSIONING HISTORY TABLE hp2_old;
+CREATE TABLE hp3 (id int) WITH SYSTEM VERSIONING HISTORY TABLE hp3_old PARTITION BY SYSTEM_TIME INTERVAL '7 days';
+CREATE TABLE hp4 (id int);
+ALTER TABLE hp4 SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '6 hours', HISTORY TIME ZONE 'Asia/Tokyo');
+SELECT svrelid::regclass, svhistrelid::regclass, svpartition, svtimezone,
+       hp_ready(svhistrelid)
+  FROM pg_system_versioning WHERE svrelid::regclass::text ~ '^hp\d$'
+  ORDER BY svrelid::regclass::text COLLATE "C";
+ svrelid | svhistrelid | svpartition | svtimezone | hp_ready 
+---------+-------------+-------------+------------+----------
+ hp1     | hp1_history | @ 1 mon     | UTC        |        3
+ hp2     | hp2_old     |             | UTC        |        0
+ hp3     | hp3_old     | @ 7 days    | UTC        |        3
+ hp4     | hp4_history | @ 6 hours   | Asia/Tokyo |        3
+(4 rows)
+
+DROP TABLE hp1, hp2, hp3, hp4;
+-- errors
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 month 1 day');
+ERROR:  invalid interval for partitions of the history: "@ 1 mon 1 day"
+DETAIL:  It must be at least one hour, and consist only of years and months, only of days, or only of hours and smaller units.
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '-1 month');
+ERROR:  invalid interval for partitions of the history: "@ 1 mon ago"
+DETAIL:  It must be at least one hour, and consist only of years and months, only of days, or only of hours and smaller units.
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '0');
+ERROR:  invalid interval for partitions of the history: "@ 0"
+DETAIL:  It must be at least one hour, and consist only of years and months, only of days, or only of hours and smaller units.
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '10 minutes');
+ERROR:  invalid interval for partitions of the history: "@ 10 mins"
+DETAIL:  It must be at least one hour, and consist only of years and months, only of days, or only of hours and smaller units.
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL 'infinity');
+ERROR:  invalid interval for partitions of the history: "infinity"
+DETAIL:  It must be at least one hour, and consist only of years and months, only of days, or only of hours and smaller units.
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL 'x');
+ERROR:  invalid input syntax for type interval: "x"
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY id INTERVAL '1 month');
+ERROR:  a history table can only be partitioned by SYSTEM_TIME
+LINE 1: ...int) WITH SYSTEM VERSIONING (HISTORY PARTITION BY id INTERVA...
+                                                             ^
+CREATE TABLE hpe (id int) WITH SYSTEM VERSIONING (HISTORY TIME ZONE 'nowhere');
+ERROR:  time zone "nowhere" not recognized
+CREATE UNLOGGED TABLE hpe (id int) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL '1 month';
+ERROR:  partitioned tables cannot be unlogged
+--
+-- rows go to the right partition
+--
+CREATE TABLE hp (id int PRIMARY KEY, x text)
+  WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+INSERT INTO hp SELECT g, 'a' FROM generate_series(1, 5) g;
+UPDATE hp SET x = 'b' WHERE id <= 3;
+DELETE FROM hp WHERE id = 5;
+SELECT id, x, tableoid = 'hp_history_default'::regclass AS isdefault
+  FROM hp_history ORDER BY id;
+ id | x | isdefault 
+----+---+-----------
+  1 | a | f
+  2 | a | f
+  3 | a | f
+  5 | a | f
+(4 rows)
+
+-- there is no partition for these yet
+INSERT INTO hp (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'old', '2010-01-01', '2010-06-01'),
+         (1, 'old2', '2010-06-01', '2012-01-01'),
+         (2, 'old', '2010-01-01', '2011-01-01'),
+         (3, 'old', '2010-01-01', '2010-12-31 23:59:59.999999');
+SELECT id, x, tableoid::regclass FROM hp_history WHERE x ~ 'old' ORDER BY id, sys_end;
+ id |  x   |      tableoid      
+----+------+--------------------
+  1 | old  | hp_history_default
+  1 | old2 | hp_history_default
+  2 | old  | hp_history_default
+  3 | old  | hp_history_default
+(4 rows)
+
+SELECT id, x FROM hp FOR SYSTEM_TIME AS OF '2010-07-01' ORDER BY id;
+ id |  x   
+----+------
+  1 | old2
+  2 | old
+  3 | old
+(3 rows)
+
+-- the maintenance moves them
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |                                  bound                                   
+------------+--------------------+--------------------------------------------------------------------------
+ hp_history | hp_history_default | DEFAULT
+ hp_history | hp_history_p2010   | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2011-01-01 00:00:00+00')
+ hp_history | hp_history_p2011   | FOR VALUES FROM ('2011-01-01 00:00:00+00') TO ('2012-01-01 00:00:00+00')
+ hp_history | hp_history_p2012   | FOR VALUES FROM ('2012-01-01 00:00:00+00') TO ('2013-01-01 00:00:00+00')
+(4 rows)
+
+SELECT id, x, sys_start, sys_end, tableoid::regclass FROM hp_history
+  WHERE x ~ 'old' ORDER BY id, sys_end;
+ id |  x   |       sys_start        |            sys_end            |     tableoid     
+----+------+------------------------+-------------------------------+------------------
+  1 | old  | 2010-01-01 00:00:00+00 | 2010-06-01 00:00:00+00        | hp_history_p2010
+  1 | old2 | 2010-06-01 00:00:00+00 | 2012-01-01 00:00:00+00        | hp_history_p2012
+  2 | old  | 2010-01-01 00:00:00+00 | 2011-01-01 00:00:00+00        | hp_history_p2011
+  3 | old  | 2010-01-01 00:00:00+00 | 2010-12-31 23:59:59.999999+00 | hp_history_p2010
+(4 rows)
+
+SELECT id, x FROM hp FOR SYSTEM_TIME AS OF '2010-07-01' ORDER BY id;
+ id |  x   
+----+------
+  1 | old2
+  2 | old
+  3 | old
+(3 rows)
+
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        3
+(1 row)
+
+-- nothing to do the next time
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |                                  bound                                   
+------------+--------------------+--------------------------------------------------------------------------
+ hp_history | hp_history_default | DEFAULT
+ hp_history | hp_history_p2010   | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2011-01-01 00:00:00+00')
+ hp_history | hp_history_p2011   | FOR VALUES FROM ('2011-01-01 00:00:00+00') TO ('2012-01-01 00:00:00+00')
+ hp_history | hp_history_p2012   | FOR VALUES FROM ('2012-01-01 00:00:00+00') TO ('2013-01-01 00:00:00+00')
+(4 rows)
+
+SELECT pg_check_versioning('hp');
+ pg_check_versioning 
+---------------------
+(0 rows)
+
+-- overlaps are found no matter in which partition they are
+INSERT INTO hp (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'bad', '2010-02-01', '2013-01-01');
+ERROR:  system time of a row for table "hp" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2010-02-01 00:00:00+00 to 2013-01-01 00:00:00+00, and the other version one from 2010-01-01 00:00:00+00 to 2010-06-01 00:00:00+00.
+INSERT INTO hp (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'bad', '2010-05-01', '2010-07-01');
+ERROR:  system time of a row for table "hp" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2010-05-01 00:00:00+00 to 2010-07-01 00:00:00+00, and the other version one from 2010-01-01 00:00:00+00 to 2010-06-01 00:00:00+00.
+INSERT INTO hp (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'bad', '2009-05-01', '2010-02-01');
+ERROR:  system time of a row for table "hp" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2009-05-01 00:00:00+00 to 2010-02-01 00:00:00+00, and the other version one from 2010-01-01 00:00:00+00 to 2010-06-01 00:00:00+00.
+\set VERBOSITY terse
+INSERT INTO hp (id, x, sys_start) OVERRIDING SYSTEM VALUE VALUES (5, 'bad', '2010-05-01');
+ERROR:  system time of a row for table "hp" overlaps that of another version with the same key
+\set VERBOSITY default
+INSERT INTO hp (id, x, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'older', '2009-05-01', '2010-01-01');
+SELECT id, x, tableoid::regclass FROM hp_history WHERE x ~ 'old' ORDER BY id, sys_end;
+ id |   x   |     tableoid     
+----+-------+------------------
+  1 | older | hp_history_p2010
+  1 | old   | hp_history_p2010
+  1 | old2  | hp_history_p2012
+  2 | old   | hp_history_p2011
+  3 | old   | hp_history_p2010
+(5 rows)
+
+-- queries for a time only read the partitions that can have rows for it
+EXPLAIN (COSTS OFF)
+  SELECT * FROM hp_history WHERE sys_end > '2011-06-01' AND sys_end < '2012-06-01';
+                                                                     QUERY PLAN                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+ Append
+   ->  Seq Scan on hp_history_p2011 hp_history_1
+         Filter: ((sys_end > '2011-06-01 00:00:00+00'::timestamp with time zone) AND (sys_end < '2012-06-01 00:00:00+00'::timestamp with time zone))
+   ->  Seq Scan on hp_history_p2012 hp_history_2
+         Filter: ((sys_end > '2011-06-01 00:00:00+00'::timestamp with time zone) AND (sys_end < '2012-06-01 00:00:00+00'::timestamp with time zone))
+(5 rows)
+
+-- changes of the table reach all partitions
+ALTER TABLE hp ADD COLUMN y int DEFAULT 7, ALTER COLUMN x TYPE varchar(20);
+ALTER TABLE hp RENAME COLUMN y TO z;
+UPDATE hp SET z = 8 WHERE id = 1;
+SELECT id, x, z FROM hp_history WHERE id = 1 ORDER BY sys_end;
+ id |   x   | z 
+----+-------+---
+  1 | older |  
+  1 | old   |  
+  1 | old2  |  
+  1 | a     |  
+  1 | b     | 7
+(5 rows)
+
+SELECT format_type(atttypid, atttypmod), count(*) > 5 AS many FROM pg_attribute
+  WHERE attrelid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent = 'hp_history'::regclass)
+    AND attname = 'x' GROUP BY 1;
+      format_type      | many 
+-----------------------+------
+ character varying(20) | t
+(1 row)
+
+ALTER TABLE hp DROP COLUMN z DROP HISTORY;
+ALTER TABLE hp DROP COLUMN x KEEP HISTORY;
+SELECT * FROM hp_history WHERE id = 3 AND sys_end < '2020-01-01';
+ id |  x  |       sys_start        |            sys_end            
+----+-----+------------------------+-------------------------------
+  3 | old | 2010-01-01 00:00:00+00 | 2010-12-31 23:59:59.999999+00
+(1 row)
+
+SELECT pg_check_versioning('hp');
+ pg_check_versioning 
+---------------------
+(0 rows)
+
+CREATE ROLE regress_hp_user;
+ALTER TABLE hp OWNER TO regress_hp_user;
+SELECT count(*) FROM pg_class WHERE relname ~ '^hp_history' AND relkind IN ('p', 'r')
+  AND relowner <> 'regress_hp_user'::regrole;
+ count 
+-------
+     0
+(1 row)
+
+ALTER TABLE hp OWNER TO CURRENT_USER;
+-- the partitions belong to the system
+INSERT INTO hp_history_p2010 VALUES (1);
+ERROR:  cannot change history table "hp_history_p2010"
+DETAIL:  The rows of a history table are written by system versioning only.
+DELETE FROM hp_history_default;
+ERROR:  cannot change history table "hp_history_default"
+DETAIL:  The rows of a history table are written by system versioning only.
+TRUNCATE hp_history_p2010;
+ERROR:  cannot truncate history table "hp_history_p2010"
+DROP TABLE hp_history_p2010;
+ERROR:  cannot drop partition "hp_history_p2010" of a history table
+HINT:  Use DELETE HISTORY to delete old versions.
+DROP TABLE hp_history;
+ERROR:  cannot drop table hp_history because table hp requires it
+HINT:  You can drop table hp instead.
+ALTER TABLE hp_history DETACH PARTITION hp_history_p2010;
+ERROR:  ALTER action DETACH PARTITION cannot be performed on history table "hp_history"
+CREATE TABLE hp_part PARTITION OF hp_history FOR VALUES FROM ('1999-01-01') TO ('2000-01-01');
+ERROR:  cannot create a partition of history table "hp_history"
+LINE 1: CREATE TABLE hp_part PARTITION OF hp_history FOR VALUES FROM...
+                                          ^
+HINT:  Use pg_maintain_history() to create missing partitions.
+CREATE TABLE hp_part (LIKE hp_history);
+ALTER TABLE hp_history ATTACH PARTITION hp_part FOR VALUES FROM ('1999-01-01') TO ('2000-01-01');
+ERROR:  ALTER action ATTACH PARTITION cannot be performed on history table "hp_history"
+ALTER TABLE hp_part INHERIT hp_history_p2010;
+ERROR:  cannot inherit from a partition
+DROP TABLE hp_part;
+ALTER TABLE hp_history_p2010 ADD COLUMN foo int;
+ERROR:  ALTER action ADD COLUMN cannot be performed on history table "hp_history_p2010"
+-- another interval applies to new partitions, and fills gaps
+INSERT INTO hp (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, '2008-01-01', '2008-02-03');
+ALTER TABLE hp SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '5 years');
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |                                  bound                                   
+------------+--------------------+--------------------------------------------------------------------------
+ hp_history | hp_history_default | DEFAULT
+ hp_history | hp_history_p2005   | FOR VALUES FROM ('2005-01-01 00:00:00+00') TO ('2010-01-01 00:00:00+00')
+ hp_history | hp_history_p2010   | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2011-01-01 00:00:00+00')
+ hp_history | hp_history_p2011   | FOR VALUES FROM ('2011-01-01 00:00:00+00') TO ('2012-01-01 00:00:00+00')
+ hp_history | hp_history_p2012   | FOR VALUES FROM ('2012-01-01 00:00:00+00') TO ('2013-01-01 00:00:00+00')
+(5 rows)
+
+ALTER TABLE hp SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 month');
+INSERT INTO hp (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, '2003-01-01', '2003-02-03');
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |       relname       |                                  bound                                   
+------------+---------------------+--------------------------------------------------------------------------
+ hp_history | hp_history_default  | DEFAULT
+ hp_history | hp_history_p2003_02 | FOR VALUES FROM ('2003-02-01 00:00:00+00') TO ('2003-03-01 00:00:00+00')
+ hp_history | hp_history_p2005    | FOR VALUES FROM ('2005-01-01 00:00:00+00') TO ('2010-01-01 00:00:00+00')
+ hp_history | hp_history_p2010    | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2011-01-01 00:00:00+00')
+ hp_history | hp_history_p2011    | FOR VALUES FROM ('2011-01-01 00:00:00+00') TO ('2012-01-01 00:00:00+00')
+ hp_history | hp_history_p2012    | FOR VALUES FROM ('2012-01-01 00:00:00+00') TO ('2013-01-01 00:00:00+00')
+(6 rows)
+
+-- without the maintenance, everything goes to the default partition
+BEGIN;
+ALTER TABLE hp DROP SYSTEM VERSIONING KEEP HISTORY;
+DO $$
+DECLARE part regclass;
+BEGIN
+  FOR part IN SELECT i.inhrelid FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+    WHERE inhparent = 'hp_history'::regclass AND
+      substring(pg_get_expr(c.relpartbound, c.oid) FROM 'TO \(''([^'']+)')::timestamptz > now()
+  LOOP
+    EXECUTE format('DROP TABLE %s', part);
+  END LOOP;
+END $$;
+ALTER TABLE hp SET SYSTEM VERSIONING (HISTORY TABLE hp_history, HISTORY FROM '2000-01-01');
+COMMIT;
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        0
+(1 row)
+
+UPDATE hp SET id = id + 100;
+SELECT tableoid::regclass, count(*) FROM hp_history WHERE sys_end > '2020-01-01' GROUP BY 1;
+      tableoid      | count 
+--------------------+-------
+ hp_history_default |     4
+(1 row)
+
+-- it needs to be told again
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        0
+(1 row)
+
+ALTER TABLE hp SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        3
+(1 row)
+
+SELECT count(*) FROM hp_history_default;
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM hp_history WHERE sys_end > '2020-01-01';
+ count 
+-------
+     4
+(1 row)
+
+SELECT pg_check_versioning('hp');
+ pg_check_versioning 
+---------------------
+(0 rows)
+
+--
+-- DELETE HISTORY
+--
+CREATE FUNCTION hp_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% % % ON % %: % versions left', TG_NAME, TG_WHEN, TG_OP,
+    TG_TABLE_NAME, TG_LEVEL, (SELECT count(*) FROM hp_history);
+  RETURN NULL;
+END $$;
+CREATE TRIGGER hp_delete AFTER DELETE HISTORY ON hp
+  FOR EACH STATEMENT EXECUTE FUNCTION hp_trigger();
+CREATE TRIGGER hp_both AFTER TRUNCATE OR DELETE HISTORY OR INSERT ON hp
+  EXECUTE FUNCTION hp_trigger();
+SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'hp'::regclass ORDER BY tgname;
+                                                        pg_get_triggerdef                                                        
+---------------------------------------------------------------------------------------------------------------------------------
+ CREATE TRIGGER hp_both AFTER INSERT OR TRUNCATE OR DELETE HISTORY ON public.hp FOR EACH STATEMENT EXECUTE FUNCTION hp_trigger()
+ CREATE TRIGGER hp_delete AFTER DELETE HISTORY ON public.hp FOR EACH STATEMENT EXECUTE FUNCTION hp_trigger()
+(2 rows)
+
+CREATE TRIGGER hp_bad BEFORE DELETE HISTORY ON hp EXECUTE FUNCTION hp_trigger();
+ERROR:  DELETE HISTORY triggers must be AFTER triggers FOR EACH STATEMENT
+CREATE TRIGGER hp_bad AFTER DELETE HISTORY ON hp FOR EACH ROW EXECUTE FUNCTION hp_trigger();
+ERROR:  DELETE HISTORY triggers must be AFTER triggers FOR EACH STATEMENT
+CREATE TRIGGER hp_bad AFTER DELETE HISTORY ON hp REFERENCING OLD TABLE AS o
+  EXECUTE FUNCTION hp_trigger();
+ERROR:  DELETE HISTORY triggers with transition tables are not supported
+CREATE TRIGGER hp_bad AFTER DELETE HISTORY ON hp_partitions EXECUTE FUNCTION hp_trigger();
+ERROR:  "hp_partitions" is a view
+DETAIL:  Views cannot have DELETE HISTORY triggers.
+CREATE TRIGGER hp_bad AFTER DELETE HISTORY OR DELETE HISTORY ON hp EXECUTE FUNCTION hp_trigger();
+ERROR:  duplicate trigger events specified at or near "HISTORY"
+LINE 1: ...ATE TRIGGER hp_bad AFTER DELETE HISTORY OR DELETE HISTORY ON...
+                                                             ^
+DELETE HISTORY FROM hp WHERE id = 77;
+NOTICE:  hp_both AFTER DELETE HISTORY ON hp STATEMENT: 11 versions left
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 11 versions left
+ALTER TABLE hp DISABLE TRIGGER hp_both;
+-- the partition for 2010 is empty then, the one for 2011 isn't deleted from
+SELECT pg_relation_size('hp_history_p2010') > 0 AS used;
+ used 
+------
+ t
+(1 row)
+
+BEGIN;
+DELETE HISTORY FROM hp BEFORE SYSTEM_TIME '2010-12-31 23:59:59.999999';
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 6 versions left
+SELECT pg_relation_size('hp_history_p2010') > 0 AS used;
+ used 
+------
+ f
+(1 row)
+
+SELECT id, sys_end FROM hp_history WHERE sys_end < '2020-01-01' ORDER BY sys_end;
+ id |        sys_end         
+----+------------------------
+  2 | 2011-01-01 00:00:00+00
+  1 | 2012-01-01 00:00:00+00
+(2 rows)
+
+ROLLBACK;
+SELECT id, sys_end FROM hp_history WHERE sys_end < '2020-01-01' ORDER BY sys_end;
+ id |            sys_end            
+----+-------------------------------
+  1 | 2003-02-03 00:00:00+00
+  1 | 2008-02-03 00:00:00+00
+  1 | 2010-01-01 00:00:00+00
+  1 | 2010-06-01 00:00:00+00
+  3 | 2010-12-31 23:59:59.999999+00
+  2 | 2011-01-01 00:00:00+00
+  1 | 2012-01-01 00:00:00+00
+(7 rows)
+
+-- not the whole partition
+BEGIN;
+DELETE HISTORY FROM hp BEFORE SYSTEM_TIME '2010-12-31 23:59:59.999998';
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 7 versions left
+SELECT id, sys_end FROM hp_history WHERE sys_end < '2020-01-01' ORDER BY sys_end;
+ id |            sys_end            
+----+-------------------------------
+  3 | 2010-12-31 23:59:59.999999+00
+  2 | 2011-01-01 00:00:00+00
+  1 | 2012-01-01 00:00:00+00
+(3 rows)
+
+ROLLBACK;
+-- a cursor uses it, so this takes the slow way
+BEGIN;
+DECLARE c CURSOR FOR SELECT id FROM hp_history_p2010 ORDER BY id;
+DELETE HISTORY FROM hp BEFORE SYSTEM_TIME '2011-01-01';
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 5 versions left
+FETCH ALL FROM c;
+ id 
+----
+  1
+  1
+  3
+(3 rows)
+
+SELECT count(*) FROM hp_history_p2010;
+ count 
+-------
+     0
+(1 row)
+
+ROLLBACK;
+-- so does a transaction with a snapshot
+BEGIN ISOLATION LEVEL REPEATABLE READ;
+DELETE HISTORY FROM hp BEFORE SYSTEM_TIME '2011-01-01';
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 5 versions left
+SELECT pg_relation_size('hp_history_p2010') > 0 AS used;
+ used 
+------
+ t
+(1 row)
+
+ROLLBACK;
+-- EXPLAIN doesn't delete anything
+EXPLAIN (COSTS OFF) DELETE HISTORY FROM hp BEFORE SYSTEM_TIME '2005-01-01';
+                                      QUERY PLAN                                       
+---------------------------------------------------------------------------------------
+ Delete on hp_history hp
+   Delete on hp_history_p2003_02 hp_1
+   Delete on hp_history_p2005 hp_2
+   Delete on hp_history_default hp_3
+   ->  Append
+         ->  Seq Scan on hp_history_p2003_02 hp_1
+               Filter: (sys_end <= '2005-01-01 00:00:00+00'::timestamp with time zone)
+         ->  Seq Scan on hp_history_p2005 hp_2
+               Filter: (sys_end <= '2005-01-01 00:00:00+00'::timestamp with time zone)
+         ->  Seq Scan on hp_history_default hp_3
+               Filter: (sys_end <= '2005-01-01 00:00:00+00'::timestamp with time zone)
+(11 rows)
+
+SELECT count(*) FROM hp_history WHERE sys_end < '2020-01-01';
+ count 
+-------
+     7
+(1 row)
+
+PREPARE hp_del(timestamptz) AS DELETE HISTORY FROM hp BEFORE SYSTEM_TIME $1;
+EXECUTE hp_del('2005-01-01');
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 10 versions left
+EXECUTE hp_del('2011-12-31');
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 5 versions left
+DO $$
+DECLARE t timestamptz := '2012-01-01'; n int;
+BEGIN
+  DELETE HISTORY FROM hp BEFORE SYSTEM_TIME t;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  RAISE NOTICE '% rows', n;
+END $$;
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 4 versions left
+NOTICE:  1 rows
+SELECT hekind, hecurrent, hehistory, hestart, heend FROM pg_history_erasure
+  WHERE herelid = 'hp'::regclass ORDER BY hetime;
+ hekind | hecurrent | hehistory |        hestart         |         heend          
+--------+-----------+-----------+------------------------+------------------------
+ d      |         0 |         0 |                        | 
+ d      |         0 |         1 | 2003-01-01 00:00:00+00 | 2003-02-03 00:00:00+00
+ d      |         0 |         5 | 2008-01-01 00:00:00+00 | 2011-01-01 00:00:00+00
+ d      |         0 |         1 | 2010-06-01 00:00:00+00 | 2012-01-01 00:00:00+00
+(4 rows)
+
+SELECT pg_history_complete('hp', '2010-01-01'), pg_history_complete('hp', '2015-01-01');
+ pg_history_complete | pg_history_complete 
+---------------------+---------------------
+ f                   | t
+(1 row)
+
+-- the empty partitions go away
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |  bound  
+------------+--------------------+---------
+ hp_history | hp_history_default | DEFAULT
+(1 row)
+
+DELETE HISTORY FROM hp;
+NOTICE:  hp_delete AFTER DELETE HISTORY ON hp STATEMENT: 0 versions left
+SELECT count(*) FROM hp_history;
+ count 
+-------
+     0
+(1 row)
+
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT hp_ready('hp_history');
+ hp_ready 
+----------
+        3
+(1 row)
+
+--
+-- statistics
+--
+SELECT pg_stat_force_next_flush();
+ pg_stat_force_next_flush 
+--------------------------
+ 
+(1 row)
+
+SELECT relid = 'hp'::regclass AS relid, schemaname, relname, histrelname,
+       partitions > 1 AS partitions, n_live_tup, n_default_tup, total_size > 0 AS size,
+       oldest_version, last_expiry
+  FROM pg_stat_history WHERE relname = 'hp';
+ relid | schemaname | relname | histrelname | partitions | n_live_tup | n_default_tup | size | oldest_version | last_expiry 
+-------+------------+---------+-------------+------------+------------+---------------+------+----------------+-------------
+ t     | public     | hp      | hp_history  | t          |          0 |             0 | t    |                | 
+(1 row)
+
+INSERT INTO hp (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, '2003-01-01', '2003-02-03'), (1, '2001-01-01', '2002-02-03'), (2, '2011-01-01', '2012-02-03');
+ANALYZE hp_history;
+SELECT oldest_version FROM pg_stat_history WHERE relname = 'hp';
+     oldest_version     
+------------------------
+ 2001-01-01 00:00:00+00
+(1 row)
+
+SET ROLE regress_hp_user;
+SELECT relname, oldest_version FROM pg_stat_history WHERE relname = 'hp';
+ relname | oldest_version 
+---------+----------------
+ hp      | 
+(1 row)
+
+SELECT pg_maintain_history('hp');
+ERROR:  permission denied for table hp
+RESET ROLE;
+GRANT MAINTAIN ON hp TO regress_hp_user;
+SET ROLE regress_hp_user;
+SELECT pg_maintain_history('hp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+RESET ROLE;
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent   |      relname       |                                  bound                                   
+------------+--------------------+--------------------------------------------------------------------------
+ hp_history | hp_history_default | DEFAULT
+ hp_history | hp_history_p2002   | FOR VALUES FROM ('2002-01-01 00:00:00+00') TO ('2003-01-01 00:00:00+00')
+ hp_history | hp_history_p2003   | FOR VALUES FROM ('2003-01-01 00:00:00+00') TO ('2004-01-01 00:00:00+00')
+ hp_history | hp_history_p2012   | FOR VALUES FROM ('2012-01-01 00:00:00+00') TO ('2013-01-01 00:00:00+00')
+(4 rows)
+
+DROP TABLE hp;
+SELECT * FROM hp_partitions;
+ parent | relname | bound 
+--------+---------+-------
+(0 rows)
+
+SELECT pg_maintain_history('pg_class');
+ERROR:  table "pg_class" does not have system versioning
+SELECT pg_maintain_history(0);
+ERROR:  relation with OID 0 does not exist
+--
+-- time zones
+--
+CREATE TABLE hptz (id int) WITH SYSTEM VERSIONING
+  (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 day', HISTORY TIME ZONE 'Europe/Berlin');
+INSERT INTO hptz (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (1, '2020-01-01', '2020-03-28 22:59:59'),
+  (2, '2020-01-01', '2020-03-29 00:00'),
+  (3, '2020-01-01', '2020-03-29 21:59:59'),
+  (4, '2020-01-01', '2020-03-29 22:00');
+SET timezone = 'America/New_York';
+SELECT pg_maintain_history('hptz');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SET timezone = 'UTC';
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+    parent    |         relname          |                                  bound                                   
+--------------+--------------------------+--------------------------------------------------------------------------
+ hptz_history | hptz_history_default     | DEFAULT
+ hptz_history | hptz_history_p2020_03_28 | FOR VALUES FROM ('2020-03-27 23:00:00+00') TO ('2020-03-28 23:00:00+00')
+ hptz_history | hptz_history_p2020_03_29 | FOR VALUES FROM ('2020-03-28 23:00:00+00') TO ('2020-03-29 22:00:00+00')
+ hptz_history | hptz_history_p2020_03_30 | FOR VALUES FROM ('2020-03-29 22:00:00+00') TO ('2020-03-30 22:00:00+00')
+(4 rows)
+
+SELECT id, tableoid::regclass FROM hptz_history ORDER BY id;
+ id |         tableoid         
+----+--------------------------
+  1 | hptz_history_p2020_03_28
+  2 | hptz_history_p2020_03_29
+  3 | hptz_history_p2020_03_29
+  4 | hptz_history_p2020_03_30
+(4 rows)
+
+ALTER TABLE hptz SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '6 hours');
+INSERT INTO hptz (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (1, '2010-01-01', '2010-03-28 05:59:59'),
+  (2, '2010-01-01', '2010-03-28 06:00:00');
+SELECT pg_maintain_history('hptz');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT id, tableoid::regclass FROM hptz_history WHERE sys_end < '2020-01-01' ORDER BY id;
+ id |           tableoid            
+----+-------------------------------
+  1 | hptz_history_p2010_03_28_0000
+  2 | hptz_history_p2010_03_28_0600
+(2 rows)
+
+DROP TABLE hptz;
+--
+-- other kinds of tables
+--
+CREATE TEMP TABLE hptemp (id int PRIMARY KEY) WITH SYSTEM VERSIONING
+  PARTITION BY SYSTEM_TIME INTERVAL '1 year';
+INSERT INTO hptemp (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, '2003-01-01', '2003-02-03');
+SELECT pg_maintain_history('hptemp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT tableoid::regclass, * FROM hptemp_history;
+       tableoid       | id |       sys_start        |        sys_end         
+----------------------+----+------------------------+------------------------
+ hptemp_history_p2003 |  1 | 2003-01-01 00:00:00+00 | 2003-02-03 00:00:00+00
+(1 row)
+
+DROP TABLE hptemp;
+-- a partitioned table with a partitioned history
+CREATE TABLE hpp (id int, x text) PARTITION BY RANGE (id);
+CREATE TABLE hpp1 PARTITION OF hpp FOR VALUES FROM (0) TO (10);
+ALTER TABLE hpp SET SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL '1 year';
+CREATE TABLE hpp2 (x text, id int) WITH SYSTEM VERSIONING
+  (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 month');
+INSERT INTO hpp2 (x, id, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  ('a', 11, '2015-01-01', '2015-02-03'), ('b', 11, '2015-02-03', '2016-04-05'),
+  ('c', 11, '2016-04-05', NULL);
+SELECT pg_maintain_history('hpp2');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+    parent    |        relname        |                                  bound                                   
+--------------+-----------------------+--------------------------------------------------------------------------
+ hpp2_history | hpp2_history_default  | DEFAULT
+ hpp2_history | hpp2_history_p2015_02 | FOR VALUES FROM ('2015-02-01 00:00:00+00') TO ('2015-03-01 00:00:00+00')
+ hpp2_history | hpp2_history_p2016_04 | FOR VALUES FROM ('2016-04-01 00:00:00+00') TO ('2016-05-01 00:00:00+00')
+ hpp_history  | hpp_history_default   | DEFAULT
+(4 rows)
+
+ALTER TABLE hpp ATTACH PARTITION hpp2 FOR VALUES FROM (10) TO (20);
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+   parent    |       relname       |  bound  
+-------------+---------------------+---------
+ hpp_history | hpp_history_default | DEFAULT
+(1 row)
+
+SELECT id, x, sys_end, tableoid::regclass FROM hpp_history ORDER BY sys_end;
+ id | x |        sys_end         |      tableoid       
+----+---+------------------------+---------------------
+ 11 | a | 2015-02-03 00:00:00+00 | hpp_history_default
+ 11 | b | 2016-04-05 00:00:00+00 | hpp_history_default
+(2 rows)
+
+UPDATE hpp SET x = 'd';
+SELECT pg_maintain_history('hpp2');
+ERROR:  cannot maintain the history of partition "hpp2" alone
+HINT:  Use the partitioned table "hpp" instead.
+SELECT pg_maintain_history('hpp');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT id, x, tableoid::regclass FROM hpp_history WHERE x < 'c' ORDER BY sys_end;
+ id | x |     tableoid      
+----+---+-------------------
+ 11 | a | hpp_history_p2015
+ 11 | b | hpp_history_p2016
+(2 rows)
+
+SELECT pg_check_versioning('hpp');
+ pg_check_versioning 
+---------------------
+(0 rows)
+
+ALTER TABLE hpp DETACH PARTITION hpp2;
+SELECT svrelid::regclass, svpartition FROM pg_system_versioning
+  WHERE svrelid::regclass::text ~ '^hpp' ORDER BY svrelid::regclass::text COLLATE "C";
+ svrelid | svpartition 
+---------+-------------
+ hpp     | @ 1 year
+ hpp2    | @ 1 year
+(2 rows)
+
+SELECT id, x FROM hpp2 FOR SYSTEM_TIME AS OF '2015-06-01';
+ id | x 
+----+---
+ 11 | b
+(1 row)
+
+SELECT count(*) FROM hpp_history;
+ count 
+-------
+     0
+(1 row)
+
+SELECT pg_check_versioning('hpp2');
+ pg_check_versioning 
+---------------------
+(0 rows)
+
+DROP TABLE hpp, hpp2;
+-- foreign keys to old versions
+CREATE TABLE hpfk_p (id int PRIMARY KEY) WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL '1 year';
+CREATE TABLE hpfk_c (id int PRIMARY KEY, pid int REFERENCES hpfk_p ON DELETE CASCADE)
+  WITH SYSTEM VERSIONING PARTITION BY SYSTEM_TIME INTERVAL '1 year';
+INSERT INTO hpfk_p VALUES (1), (2);
+INSERT INTO hpfk_c VALUES (1, 1), (2, 2);
+DELETE FROM hpfk_p WHERE id = 1;
+SELECT id, pid FROM hpfk_c_history;
+ id | pid 
+----+-----
+  1 |   1
+(1 row)
+
+SELECT pg_check_versioning('hpfk_p'), pg_check_versioning('hpfk_c');
+ pg_check_versioning | pg_check_versioning 
+---------------------+---------------------
+(0 rows)
+
+DROP TABLE hpfk_p, hpfk_c;
+--
+-- existing tables
+--
+CREATE TABLE hpa_old (id int, sys_start timestamptz NOT NULL, sys_end timestamptz NOT NULL)
+  PARTITION BY RANGE (sys_end);
+CREATE TABLE hpa_old1 PARTITION OF hpa_old FOR VALUES FROM ('2010-01-01') TO ('2013-04-05');
+INSERT INTO hpa_old VALUES (1, '2009-01-01', '2010-01-01'), (1, '2010-01-01', '2012-01-01');
+CREATE TABLE hpa (id int PRIMARY KEY);
+-- there must be a place for all rows
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old, HISTORY FROM '2009-01-01');
+ERROR:  cannot use "hpa_old" as the history table of "hpa"
+DETAIL:  It has no default partition.
+CREATE TABLE hpa_rest PARTITION OF hpa_old DEFAULT;
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old, HISTORY FROM '2009-01-01',
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+ parent  | relname  |                                  bound                                   
+---------+----------+--------------------------------------------------------------------------
+ hpa_old | hpa_old1 | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2013-04-05 00:00:00+00')
+ hpa_old | hpa_rest | DEFAULT
+(2 rows)
+
+SELECT pg_maintain_history('hpa');
+ pg_maintain_history 
+---------------------
+ 
+(1 row)
+
+SELECT * FROM hp_partitions ORDER BY parent, relname;
+ parent  | relname  |                                  bound                                   
+---------+----------+--------------------------------------------------------------------------
+ hpa_old | hpa_old1 | FOR VALUES FROM ('2010-01-01 00:00:00+00') TO ('2013-04-05 00:00:00+00')
+ hpa_old | hpa_rest | DEFAULT
+(2 rows)
+
+ALTER TABLE hpa DROP SYSTEM VERSIONING KEEP HISTORY;
+SELECT relversioning, count(*) > 3 AS many FROM pg_class
+  WHERE relkind IN ('p', 'r') AND relname ~ '^hpa_' GROUP BY 1;
+ relversioning | many 
+---------------+------
+ n             | t
+(1 row)
+
+DROP TABLE hpa_old;
+-- not partitioned the right way
+CREATE TABLE hpa_old (id int, sys_start timestamptz NOT NULL, sys_end timestamptz NOT NULL)
+  PARTITION BY RANGE (sys_start);
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old);
+ERROR:  cannot use "hpa_old" as the history table of "hpa"
+DETAIL:  It is not partitioned by the range of the end of system time.
+DROP TABLE hpa_old;
+CREATE TABLE hpa_old (id int, sys_start timestamptz NOT NULL, sys_end timestamptz NOT NULL)
+  PARTITION BY LIST (sys_end);
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old);
+ERROR:  cannot use "hpa_old" as the history table of "hpa"
+DETAIL:  It is not partitioned by the range of the end of system time.
+DROP TABLE hpa_old;
+CREATE TABLE hpa_old (id int, sys_start timestamptz NOT NULL, sys_end timestamptz NOT NULL);
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old,
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
+ERROR:  history table "hpa_old" is not partitioned
+HINT:  Drop system versioning with KEEP HISTORY, move the old versions to a partitioned table, and set system versioning with that table.
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY TABLE hpa_old);
+ALTER TABLE hpa SET SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
+ERROR:  history table "hpa_old" is not partitioned
+HINT:  Drop system versioning with KEEP HISTORY, move the old versions to a partitioned table, and set system versioning with that table.
+DROP TABLE hpa;
+DROP VIEW hp_partitions;
+DROP FUNCTION hp_ready, hp_trigger;
+DROP ROLE regress_hp_user;

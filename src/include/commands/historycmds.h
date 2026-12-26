@@ -21,6 +21,9 @@
 /* GUC variable */
 extern PGDLLIMPORT bool log_history_changes;
 
+/* Is it the system that deletes old versions? */
+extern bool in_history_maintenance;
+
 extern void RecordHistoryChange(HistoryChange *change,
 								HistoryChangeCounts *counts);
 extern void PreCommit_HistoryChanges(void);

@@ -883,7 +883,9 @@ ri_CheckLaterFk(TriggerData *trigdata)
 		 */
 		initStringInfo(&querybuf);
 		quoteRelationName(histrelname, hist_rel);
-		appendStringInfo(&querybuf, "SELECT 1 FROM ONLY %s x", histrelname);
+		appendStringInfo(&querybuf, "SELECT 1 FROM %s%s x",
+						 hist_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+						 "" : "ONLY ", histrelname);
 		querysep = "WHERE";
 		for (int i = 0; i < riinfo->nkeys; i++)
 		{
@@ -992,8 +994,10 @@ ri_RemovalTime(const RI_ConstraintInfo *riinfo, Relation pk_rel,
 		quoteRelationName(histrelname, hist_rel);
 		quoteOneName(attname, RIAttName(pk_rel, pk_period.perend));
 		appendStringInfo(&querybuf,
-						 "SELECT pg_catalog.max(x.%s) FROM ONLY %s x",
-						 attname, histrelname);
+						 "SELECT pg_catalog.max(x.%s) FROM %s%s x",
+						 attname,
+						 hist_rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+						 "" : "ONLY ", histrelname);
 		querysep = "WHERE";
 		for (int i = 0; i < riinfo->nkeys; i++)
 		{

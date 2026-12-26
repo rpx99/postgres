@@ -27,6 +27,7 @@
 #include "catalog/indexing.h"
 #include "catalog/partition.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_system_versioning.h"
 #include "catalog/pg_versioning_gap.h"
 #include "miscadmin.h"
@@ -37,6 +38,10 @@
 #include "utils/rel.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
+
+static void HistoryOptionsGetDatums(const HistoryOptions *options,
+									NameData *svtimezone,
+									Datum *values, bool *nulls);
 
 
 /*
@@ -89,10 +94,12 @@ SetHistoryReplicaIdentityFull(Oid histrelid)
  */
 void
 StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
-					  bool valid, TimestampTz since)
+					  bool valid, TimestampTz since,
+					  const HistoryOptions *options)
 {
 	Relation	pg_system_versioning;
 	HeapTuple	tuple;
+	NameData	svtimezone;
 	Datum		values[Natts_pg_system_versioning];
 	bool		nulls[Natts_pg_system_versioning] = {0};
 
@@ -105,6 +112,7 @@ StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
 	values[Anum_pg_system_versioning_svsuspended - 1] = BoolGetDatum(false);
 	values[Anum_pg_system_versioning_svvalid - 1] = BoolGetDatum(valid);
 	values[Anum_pg_system_versioning_svsince - 1] = TimestampTzGetDatum(since);
+	HistoryOptionsGetDatums(options, &svtimezone, values, nulls);
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_system_versioning),
 							values, nulls);
@@ -114,7 +122,114 @@ StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
 	table_close(pg_system_versioning, RowExclusiveLock);
 
 	SetRelationVersioning(relid, RELVERSIONING_CURRENT);
-	SetRelationVersioning(histrelid, RELVERSIONING_HISTORY);
+	foreach_oid(partrelid, find_all_inheritors(histrelid, NoLock, NULL))
+		SetRelationVersioning(partrelid, RELVERSIONING_HISTORY);
+}
+
+/*
+ * HistoryOptionsGetDatums
+ *		Fill in the columns of pg_system_versioning for the given options.
+ */
+static void
+HistoryOptionsGetDatums(const HistoryOptions *options, NameData *svtimezone,
+						Datum *values, bool *nulls)
+{
+	namestrcpy(svtimezone, options->timezone);
+	values[Anum_pg_system_versioning_svtimezone - 1] = NameGetDatum(svtimezone);
+	values[Anum_pg_system_versioning_svminalign - 1] = BoolGetDatum(options->minalign);
+	values[Anum_pg_system_versioning_svmaxalign - 1] = BoolGetDatum(options->maxalign);
+	values[Anum_pg_system_versioning_svpartition - 1] = IntervalPGetDatum(&options->partition);
+	nulls[Anum_pg_system_versioning_svpartition - 1] = !options->has_partition;
+	values[Anum_pg_system_versioning_svminimum - 1] = IntervalPGetDatum(&options->minimum);
+	nulls[Anum_pg_system_versioning_svminimum - 1] = !options->has_minimum;
+	values[Anum_pg_system_versioning_svmaximum - 1] = IntervalPGetDatum(&options->maximum);
+	nulls[Anum_pg_system_versioning_svmaximum - 1] = !options->has_maximum;
+}
+
+/*
+ * UpdateHistoryOptions
+ *		Change how the history of a system-versioned table is stored, and for
+ *		how long.
+ */
+void
+UpdateHistoryOptions(Oid relid, const HistoryOptions *options)
+{
+	Relation	pg_system_versioning;
+	HeapTuple	tuple;
+	HeapTuple	newtuple;
+	NameData	svtimezone;
+	Datum		values[Natts_pg_system_versioning] = {0};
+	bool		nulls[Natts_pg_system_versioning] = {0};
+	bool		replaces[Natts_pg_system_versioning] = {0};
+
+	pg_system_versioning = table_open(SystemVersioningRelationId,
+									  RowExclusiveLock);
+
+	tuple = SearchSysCache1(SYSVERRELID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for system versioning of relation %u",
+			 relid);
+
+	HistoryOptionsGetDatums(options, &svtimezone, values, nulls);
+	for (int i = Anum_pg_system_versioning_svminalign;
+		 i <= Natts_pg_system_versioning; i++)
+		replaces[i - 1] = true;
+	newtuple = heap_modify_tuple(tuple, RelationGetDescr(pg_system_versioning),
+								 values, nulls, replaces);
+	CatalogTupleUpdate(pg_system_versioning, &newtuple->t_self, newtuple);
+
+	heap_freetuple(newtuple);
+	ReleaseSysCache(tuple);
+	table_close(pg_system_versioning, RowExclusiveLock);
+}
+
+/*
+ * GetHistoryOptions
+ *		Look up how the history of a system-versioned table is stored, and for
+ *		how long.
+ *
+ * Returns false if the table isn't system-versioned.
+ */
+bool
+GetHistoryOptions(Oid relid, HistoryOptions *options)
+{
+	HeapTuple	tuple;
+	Form_pg_system_versioning form;
+	Datum		value;
+	bool		isnull;
+
+	/* A partition shares the history of the topmost table */
+	if (get_rel_relispartition(relid))
+		relid = llast_oid(get_partition_ancestors(relid));
+
+	tuple = SearchSysCache1(SYSVERRELID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		return false;
+	form = (Form_pg_system_versioning) GETSTRUCT(tuple);
+
+	memset(options, 0, sizeof(HistoryOptions));
+	strlcpy(options->timezone, NameStr(form->svtimezone), NAMEDATALEN);
+	options->minalign = form->svminalign;
+	options->maxalign = form->svmaxalign;
+
+	value = SysCacheGetAttr(SYSVERRELID, tuple,
+							Anum_pg_system_versioning_svpartition, &isnull);
+	options->has_partition = !isnull;
+	if (!isnull)
+		options->partition = *DatumGetIntervalP(value);
+	value = SysCacheGetAttr(SYSVERRELID, tuple,
+							Anum_pg_system_versioning_svminimum, &isnull);
+	options->has_minimum = !isnull;
+	if (!isnull)
+		options->minimum = *DatumGetIntervalP(value);
+	value = SysCacheGetAttr(SYSVERRELID, tuple,
+							Anum_pg_system_versioning_svmaximum, &isnull);
+	options->has_maximum = !isnull;
+	if (!isnull)
+		options->maximum = *DatumGetIntervalP(value);
+	ReleaseSysCache(tuple);
+
+	return true;
 }
 
 /*
@@ -524,12 +639,22 @@ InvalidateHistoryRelcache(Oid relid)
  * GetSystemVersionedTable
  *		Return the system-versioned table that a history table belongs to, or
  *		InvalidOid if there is none.
+ *
+ * "histrelid" can also be a partition of the history table.
  */
 Oid
 GetSystemVersionedTable(Oid histrelid)
 {
 	HeapTuple	tuple;
 	Oid			result;
+
+	if (get_rel_relispartition(histrelid))
+	{
+		List	   *ancestors = get_partition_ancestors(histrelid);
+
+		if (ancestors != NIL)
+			histrelid = llast_oid(ancestors);
+	}
 
 	tuple = SearchSysCache1(SYSVERHISTRELID, ObjectIdGetDatum(histrelid));
 	if (!HeapTupleIsValid(tuple))

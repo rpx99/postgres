@@ -57,6 +57,7 @@
 #include "catalog/pg_tablespace.h"
 #include "catalog/pg_type.h"
 #include "catalog/storage.h"
+#include "commands/historymaint.h"
 #include "commands/tablecmds.h"
 #include "commands/typecmds.h"
 #include "common/int.h"
@@ -2210,6 +2211,11 @@ heap_drop_with_catalog(Oid relid)
 	 * the table.
 	 */
 	CheckTableForSerializableConflictIn(rel);
+
+	/*
+	 * Old versions of rows can have a minimum retention period.
+	 */
+	CheckHistoryRetention(rel);
 
 	/*
 	 * Delete pg_foreign_table tuple first.

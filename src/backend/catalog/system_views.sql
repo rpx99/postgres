@@ -803,6 +803,46 @@ CREATE VIEW pg_stat_xact_user_tables AS
     WHERE schemaname NOT IN ('pg_catalog', 'information_schema') AND
           schemaname !~ '^pg_toast';
 
+CREATE VIEW pg_stat_history AS
+    SELECT
+            C.oid AS relid,
+            N.nspname AS schemaname,
+            C.relname AS relname,
+            H.oid AS histrelid,
+            HN.nspname AS histschemaname,
+            H.relname AS histrelname,
+            S.partitions,
+            S.n_tup_ins,
+            S.n_tup_upd,
+            S.n_tup_del,
+            S.n_live_tup,
+            S.n_dead_tup,
+            CASE WHEN H.relkind = 'p' THEN
+                pg_stat_get_live_tuples(P.partdefid) END AS n_default_tup,
+            S.total_size,
+            pg_stat_get_history_start(H.oid) AS oldest_version,
+            (SELECT max(E.hetime) FROM pg_history_erasure E
+             WHERE E.herelid = C.oid AND E.hekind = 'm') AS last_expiry
+    FROM pg_system_versioning V
+         JOIN pg_class C ON (C.oid = V.svrelid)
+         JOIN pg_class H ON (H.oid = V.svhistrelid)
+         LEFT JOIN pg_namespace N ON (N.oid = C.relnamespace)
+         LEFT JOIN pg_namespace HN ON (HN.oid = H.relnamespace)
+         LEFT JOIN pg_partitioned_table P ON (P.partrelid = H.oid)
+         CROSS JOIN LATERAL (
+            SELECT
+                count(*) FILTER (WHERE T.relid <> V.svhistrelid) AS partitions,
+                sum(pg_stat_get_tuples_inserted(T.relid))::bigint AS n_tup_ins,
+                sum(pg_stat_get_tuples_updated(T.relid))::bigint AS n_tup_upd,
+                sum(pg_stat_get_tuples_deleted(T.relid))::bigint AS n_tup_del,
+                sum(pg_stat_get_live_tuples(T.relid))::bigint AS n_live_tup,
+                sum(pg_stat_get_dead_tuples(T.relid))::bigint AS n_dead_tup,
+                sum(pg_total_relation_size(T.relid))::bigint AS total_size
+            FROM (SELECT V.svhistrelid AS relid
+                  UNION ALL
+                  SELECT I.inhrelid FROM pg_inherits I
+                  WHERE I.inhparent = V.svhistrelid) T) S;
+
 CREATE VIEW pg_stat_autovacuum_scores AS
     SELECT
         s.oid AS relid,

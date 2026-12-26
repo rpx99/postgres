@@ -41,6 +41,7 @@ OBJS = \
 	functioncmds.o \
 	historycheck.o \
 	historycmds.o \
+	historymaint.o \
 	indexcmds.o \
 	lockcmds.o \
 	matview.o \

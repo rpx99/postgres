@@ -84,6 +84,7 @@ DECLARE_INDEX(pg_history_erasure_herelid_index, 8451, HistoryErasureRelidIndexId
 #define HISTORY_ERASURE_DELETE		'd' /* DELETE HISTORY */
 #define HISTORY_ERASURE_REDACT		'r' /* REDACT HISTORY */
 #define HISTORY_ERASURE_ERASE		'e' /* ERASE */
+#define HISTORY_ERASURE_MAXIMUM		'm' /* HISTORY RETENTION MAXIMUM */
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 

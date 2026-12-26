@@ -52,6 +52,23 @@ CATALOG(pg_system_versioning,8435,SystemVersioningRelationId)
 
 	/* system time from which on the history is complete */
 	TimestampTz svsince BKI_FORCE_NOT_NULL;
+
+	/* do the limits below count from the end of the year? */
+	bool		svminalign;
+	bool		svmaxalign;
+
+	/* time zone for these limits and for the bounds of partitions */
+	NameData	svtimezone;
+
+	/* The rest can be null.  See HistoryOptions for a convenient form. */
+#ifdef CATALOG_VARLEN
+	/* span of system time in a partition of the history */
+	interval	svpartition BKI_FORCE_NULL;
+
+	/* how long old versions are kept: at least that long, at most that long */
+	interval	svminimum BKI_FORCE_NULL;
+	interval	svmaximum BKI_FORCE_NULL;
+#endif
 } FormData_pg_system_versioning;
 
 END_CATALOG_STRUCT
@@ -76,11 +93,29 @@ MAKE_SYSCACHE(SYSVERHISTRELID, pg_system_versioning_svhistrelid_index, 8);
 
 #endif							/* EXPOSE_TO_CLIENT_CODE */
 
+/*
+ * How the history is stored, and for how long
+ */
+typedef struct HistoryOptions
+{
+	bool		has_partition;	/* create partitions? */
+	Interval	partition;		/* for that much system time each */
+	bool		has_minimum;	/* a minimum retention period? */
+	Interval	minimum;
+	bool		minalign;		/* counted from the end of the year? */
+	bool		has_maximum;	/* likewise for the maximum */
+	Interval	maximum;
+	bool		maxalign;
+	char		timezone[NAMEDATALEN];
+} HistoryOptions;
 
 extern void SetRelationVersioning(Oid relid, char versioning);
 extern void SetHistoryReplicaIdentityFull(Oid histrelid);
 extern void StoreSystemVersioning(Oid relid, Oid histrelid, char conflict,
-								  bool valid, TimestampTz since);
+								  bool valid, TimestampTz since,
+								  const HistoryOptions *options);
+extern void UpdateHistoryOptions(Oid relid, const HistoryOptions *options);
+extern bool GetHistoryOptions(Oid relid, HistoryOptions *options);
 extern void UpdateSystemVersioningConflict(Oid relid, char conflict);
 extern void UpdateSystemVersioningSince(Oid relid, TimestampTz since);
 extern void SetSystemVersioningNotValid(Oid relid);

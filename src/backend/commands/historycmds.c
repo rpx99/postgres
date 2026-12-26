@@ -65,6 +65,9 @@
 /* GUC variable */
 bool		log_history_changes = true;
 
+/* set by historymaint.c */
+bool		in_history_maintenance = false;
+
 /*
  * OIDs of the tables whose statistics have to be renewed before commit, in
  * TopTransactionContext.  A subtransaction that is rolled back leaves its
@@ -103,13 +106,21 @@ RecordHistoryChange(HistoryChange *change, HistoryChangeCounts *counts)
 				herole;
 	char		kind;
 
+	/*
+	 * It isn't worth mentioning if there was nothing to do for the automatic
+	 * deletion.
+	 */
+	if (in_history_maintenance && counts == NULL)
+		return;
+
 	if (relname == NULL || nspname == NULL)
 		elog(ERROR, "cache lookup failed for relation %u", change->relid);
 
 	switch (change->command)
 	{
 		case HISTORY_CMD_DELETE:
-			kind = HISTORY_ERASURE_DELETE;
+			kind = in_history_maintenance ? HISTORY_ERASURE_MAXIMUM :
+				HISTORY_ERASURE_DELETE;
 			break;
 		case HISTORY_CMD_REDACT:
 			kind = HISTORY_ERASURE_REDACT;
@@ -205,7 +216,12 @@ RecordHistoryChange(HistoryChange *change, HistoryChangeCounts *counts)
 		MemoryContextSwitchTo(oldcontext);
 	}
 
-	/* Subscribers may have copies that they don't get rid of */
+	/*
+	 * Subscribers may have copies that they don't get rid of.  If this is
+	 * automatic, there is nobody to tell, and it happens every day.
+	 */
+	if (in_history_maintenance)
+		return;
 	foreach_oid(pubid, GetHistoryPublications(histrelid, false))
 		ereport(WARNING,
 				(errmsg("publication \"%s\" does not publish this change of the history of table \"%s\"",
@@ -545,7 +561,7 @@ pg_restore_history_erasure(PG_FUNCTION_ARGS)
 	}
 	kind = PG_GETARG_CHAR(3);
 	if (kind != HISTORY_ERASURE_DELETE && kind != HISTORY_ERASURE_REDACT &&
-		kind != HISTORY_ERASURE_ERASE)
+		kind != HISTORY_ERASURE_ERASE && kind != HISTORY_ERASURE_MAXIMUM)
 		ereport(ERROR,
 				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
 				 errmsg("invalid kind of history erasure: \"%c\"", kind)));

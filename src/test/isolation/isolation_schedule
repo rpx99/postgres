@@ -148,6 +148,7 @@ test: system-versioning-suspend
 test: system-versioning-erase
 test: period-select
 test: system-versioning-partition
+test: system-versioning-maintenance
 test: ddl-dependency-locking
 test: tablespace-dependency-locking
 test: pub-concurrent-drop

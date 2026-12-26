@@ -33,9 +33,11 @@
 #include "access/table.h"
 #include "access/tableam.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
 #include "commands/historycmds.h"
+#include "commands/historymaint.h"
 #include "executor/execVersioning.h"
 #include "executor/executor.h"
 #include "executor/spi.h"
@@ -152,15 +154,24 @@ HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid)
 static bool
 IsHistoryEmpty(Relation histrel)
 {
-	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
-	TupleTableSlot *slot = table_slot_create(histrel, NULL);
-	TableScanDesc scan = table_beginscan(histrel, snapshot, 0, NULL, SO_NONE);
-	bool		result;
+	bool		result = true;
 
-	result = !table_scan_getnextslot(scan, ForwardScanDirection, slot);
-	table_endscan(scan);
-	ExecDropSingleTupleTableSlot(slot);
-	UnregisterSnapshot(snapshot);
+	if (histrel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		return HistoryTableIsEmpty(histrel);
+
+	foreach_oid(partrelid, find_all_inheritors(RelationGetRelid(histrel),
+											   AccessShareLock, NULL))
+	{
+		Relation	partrel;
+
+		if (partrelid == RelationGetRelid(histrel))
+			continue;
+		partrel = table_open(partrelid, NoLock);
+		result = HistoryTableIsEmpty(partrel);
+		table_close(partrel, NoLock);
+		if (!result)
+			break;
+	}
 
 	return result;
 }
@@ -226,9 +237,10 @@ StartChecks(HistoryCheck *check)
 												RelationGetRelationName(rel));
 	if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
 		check->relname = psprintf("ONLY %s", check->relname);
-	check->histname = psprintf("ONLY %s",
-							   quote_qualified_identifier(get_namespace_name(RelationGetNamespace(check->histrel)),
-														  RelationGetRelationName(check->histrel)));
+	check->histname = quote_qualified_identifier(get_namespace_name(RelationGetNamespace(check->histrel)),
+												 RelationGetRelationName(check->histrel));
+	if (check->histrel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		check->histname = psprintf("ONLY %s", check->histname);
 	check->startcol = quote_identifier(get_attname(relid, period.perstart, false));
 	check->endcol = quote_identifier(get_attname(relid, period.perend, false));
 

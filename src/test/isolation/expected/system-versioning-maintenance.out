@@ -1,0 +1,411 @@
+Parsed test spec with 3 sessions
+
+starting permutation: w1 w3 show m2 show w1 show
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step w3: UPDATE p SET x = x || ' s3' WHERE id = 2;
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |t         
+ 2|a  |t         
+(3 rows)
+
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+ 2|a  |f         
+(3 rows)
+
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step show: SELECT * FROM v;
+id|x   |in_default
+--+----+----------
+ 1|old |f         
+ 1|a   |f         
+ 1|a s1|f         
+ 2|a   |f         
+(4 rows)
+
+
+starting permutation: b1 w1 m2 c1 show
+step b1: BEGIN;
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step m2: SELECT pg_maintain_history('p'); <waiting ...>
+step c1: COMMIT;
+step m2: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+(2 rows)
+
+
+starting permutation: b1rr w1 m2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step m2: SELECT pg_maintain_history('p'); <waiting ...>
+step c1: COMMIT;
+step m2: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+(2 rows)
+
+
+starting permutation: b1ser w1 m2 c1 show
+step b1ser: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step m2: SELECT pg_maintain_history('p'); <waiting ...>
+step c1: COMMIT;
+step m2: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+(2 rows)
+
+
+starting permutation: b2 m2 w3 c2 show
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step w3: UPDATE p SET x = x || ' s3' WHERE id = 2; <waiting ...>
+step c2: COMMIT;
+step w3: <... completed>
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 2|a  |f         
+(2 rows)
+
+
+starting permutation: b2 m2 w3 a2 show
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step w3: UPDATE p SET x = x || ' s3' WHERE id = 2; <waiting ...>
+step a2: ROLLBACK;
+step w3: <... completed>
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 2|a  |t         
+(2 rows)
+
+
+starting permutation: b1rr w3 b2 m2 w1 c2 c1 show
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step w3: UPDATE p SET x = x || ' s3' WHERE id = 2;
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step w1: <... completed>
+step c1: COMMIT;
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+ 2|a  |f         
+(3 rows)
+
+
+starting permutation: b1ser w3 b2 m2 w1 c2 c1 show
+step b1ser: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step w3: UPDATE p SET x = x || ' s3' WHERE id = 2;
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1; <waiting ...>
+step c2: COMMIT;
+step w1: <... completed>
+step c1: COMMIT;
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+ 2|a  |f         
+(3 rows)
+
+
+starting permutation: b2 m2 m3 c2 ready
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step m3: SELECT pg_maintain_history('p'); <waiting ...>
+step c2: COMMIT;
+step m3: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step ready: SELECT count(*) FROM pg_inherits WHERE inhparent = 'p_old'::regclass;
+count
+-----
+    5
+(1 row)
+
+
+starting permutation: b2 m2 m3 a2 ready
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step m3: SELECT pg_maintain_history('p'); <waiting ...>
+step a2: ROLLBACK;
+step m3: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step ready: SELECT count(*) FROM pg_inherits WHERE inhparent = 'p_old'::regclass;
+count
+-----
+    5
+(1 row)
+
+
+starting permutation: w1 b1rr m2 r1 c1 show
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step r1: SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end;
+x  
+---
+old
+a  
+(2 rows)
+
+step c1: COMMIT;
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+(2 rows)
+
+
+starting permutation: b2 d2 s2 c2 show
+step b2: BEGIN;
+step d2: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step s2: SELECT pg_relation_size('p_2010') > 0 AS used;
+used
+----
+f   
+(1 row)
+
+step c2: COMMIT;
+step show: SELECT * FROM v;
+id|x|in_default
+--+-+----------
+(0 rows)
+
+
+starting permutation: b1 r1 b2 d2 s2 c2 r1 c1
+step b1: BEGIN;
+step r1: SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end;
+x  
+---
+old
+(1 row)
+
+step b2: BEGIN;
+step d2: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step s2: SELECT pg_relation_size('p_2010') > 0 AS used;
+used
+----
+t   
+(1 row)
+
+step c2: COMMIT;
+step r1: SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end;
+x
+-
+(0 rows)
+
+step c1: COMMIT;
+
+starting permutation: b1rr r1 b2 d2 s2 c2 r1 c1
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step r1: SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end;
+x  
+---
+old
+(1 row)
+
+step b2: BEGIN;
+step d2: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step s2: SELECT pg_relation_size('p_2010') > 0 AS used;
+used
+----
+t   
+(1 row)
+
+step c2: COMMIT;
+step r1: SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end;
+x  
+---
+old
+(1 row)
+
+step c1: COMMIT;
+
+starting permutation: b1ser d1 s2 c1 show
+step b1ser: BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step d1: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step s2: SELECT pg_relation_size('p_2010') > 0 AS used;
+used
+----
+t   
+(1 row)
+
+step c1: COMMIT;
+step show: SELECT * FROM v;
+id|x|in_default
+--+-+----------
+(0 rows)
+
+
+starting permutation: b1 d1 d2 c1 show
+step b1: BEGIN;
+step d1: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step d2: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC'; <waiting ...>
+step c1: COMMIT;
+step d2: <... completed>
+step show: SELECT * FROM v;
+id|x|in_default
+--+-+----------
+(0 rows)
+
+
+starting permutation: b1 d1 m2 c1 show
+step b1: BEGIN;
+step d1: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC';
+step m2: SELECT pg_maintain_history('p'); <waiting ...>
+step c1: COMMIT;
+step m2: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x|in_default
+--+-+----------
+(0 rows)
+
+
+starting permutation: b2 m2 d1 c2 show
+step b2: BEGIN;
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step d1: DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC'; <waiting ...>
+step c2: COMMIT;
+step d1: <... completed>
+step show: SELECT * FROM v;
+id|x|in_default
+--+-+----------
+(0 rows)
+

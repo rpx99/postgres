@@ -1206,7 +1206,13 @@ HIST_ENTRY
 HistoryChange
 HistoryChangeCounts
 HistoryCommand
+HistoryKeyIndex
+HistoryMoveTarget
+HistoryOptions
+HistoryPartition
 HistoryRowTimes
+HistoryTarget
+HistoryTargets
 HistoryStmt
 HKEY
 HLOCAL

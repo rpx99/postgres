@@ -401,6 +401,8 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 		if (estate->es_history_counts)
 			estate->es_processed += estate->es_history_counts->nhistory;
 	}
+	else if (estate->es_history_counts)
+		estate->es_processed += estate->es_history_counts->nremoved;
 
 	/*
 	 * Update es_total_processed to keep track of the number of tuples
@@ -481,7 +483,8 @@ standard_ExecutorFinish(QueryDesc *queryDesc)
 	{
 		RecordHistoryChange(queryDesc->plannedstmt->historyChange,
 							estate->es_history_counts);
-		if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS))
+		if (!(estate->es_top_eflags & EXEC_FLAG_SKIP_TRIGGERS) &&
+			!in_history_maintenance)
 			ExecASDeleteHistoryTriggers(estate,
 										queryDesc->plannedstmt->historyChange->relid);
 	}
@@ -947,6 +950,14 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	estate->es_part_prune_infos = plannedstmt->partPruneInfos;
 
 	/*
+	 * DELETE HISTORY can empty whole partitions of the history table.  This
+	 * must happen before they are opened.
+	 */
+	if (plannedstmt->historyChange && plannedstmt->historyChange->whole &&
+		!(eflags & EXEC_FLAG_EXPLAIN_ONLY))
+		ExecVersioningDeletePartitions(estate, plannedstmt->historyChange);
+
+	/*
 	 * Perform runtime "initial" pruning to identify which child subplans,
 	 * corresponding to the children of plan nodes that contain
 	 * PartitionPruneInfo such as Append, will not be executed. The results,
@@ -1181,7 +1192,7 @@ CheckValidResultRel(ResultRelInfo *resultRelInfo, CmdType operation,
 			 */
 			if (resultRel->rd_rel->relversioning == RELVERSIONING_HISTORY &&
 				(mtnode == NULL || mtnode->historyCommand == HISTORY_CMD_NONE) &&
-				resultRelInfo->ri_systemTimeSource == SYSTEM_TIME_GENERATED)
+				ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
 				ereport(ERROR,
 						(errcode(ERRCODE_WRONG_OBJECT_TYPE),
 						 errmsg("cannot change history table \"%s\"",

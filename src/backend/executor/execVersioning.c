@@ -59,6 +59,11 @@
  * of the user on it don't matter.  From the point of view of transactions, it
  * is a normal table: the history goes away if the change is rolled back.
  *
+ * Partitions.  The history can be partitioned by the end of system time.  We
+ * never create a partition here, since that takes strong locks in the middle
+ * of a transaction.  If there is none for a row, the default partition gets
+ * it.  See historymaint.c for the rest.
+ *
  *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
@@ -81,18 +86,24 @@
 #include "access/xact.h"
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_publication.h"
 #include "catalog/pg_system_versioning.h"
+#include "commands/historymaint.h"
+#include "commands/tablecmds.h"
+#include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
 #include "executor/nodeModifyTable.h"
 #include "miscadmin.h"
 #include "storage/latch.h"
+#include "storage/lmgr.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
+#include "utils/rls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
@@ -103,22 +114,73 @@
 #define MAX_HISTORY_BYTES		65535
 
 /*
- * What it takes to look for a key in the history table
+ * A unique key of the table that is looked for in the history, too
  */
 typedef struct HistoryKey
 {
+	int			number;			/* position in the list of keys */
 	Oid			uniqueindex;	/* the unique index of the table */
-	Relation	index;			/* index of the history on (key columns, end) */
 	bool		nullsnotdistinct;	/* are nulls equal? */
 	int			nkeys;			/* number of key columns */
 	AttrNumber	attnums[INDEX_MAX_KEYS];	/* their numbers in the table */
-	ScanKeyData skeys[INDEX_MAX_KEYS];	/* scan keys, without the values */
 
 	/* WITHOUT OVERLAPS column of the key, if any */
-	AttrNumber	rangeattno;		/* in the table */
-	AttrNumber	histrangeattno; /* in the history table */
+	AttrNumber	rangeattno;
 	FmgrInfo	overlaps;
 } HistoryKey;
+
+/*
+ * What it takes to look for such a key in a history table
+ */
+typedef struct HistoryKeyIndex
+{
+	Relation	index;			/* index of the history on (key columns, end) */
+	ScanKeyData skeys[INDEX_MAX_KEYS];	/* scan keys, without the values */
+	AttrNumber	rangeattno;		/* WITHOUT OVERLAPS column in the history */
+} HistoryKeyIndex;
+
+/*
+ * A table that has rows of the history: either the history table itself, or
+ * one of its partitions
+ *
+ * Partitions are opened when they are needed for the first time.
+ */
+typedef struct HistoryTarget
+{
+	Oid			relid;
+	TimestampTz lower;			/* the end of system time is in this range, */
+	TimestampTz upper;			/* or anywhere in the default partition */
+	bool		isdefault;
+
+	Relation	rel;			/* NULL if it isn't open */
+	AttrNumber	startattno;		/* start and end column */
+	AttrNumber	endattno;
+	AttrNumber *attmap;			/* maps columns to those of the table */
+	HistoryKeyIndex *keys;		/* one for each HistoryKey */
+	TupleTableSlot *keyslot;	/* for index scans */
+
+	/* rows to be written */
+	ResultRelInfo *relInfo;		/* for index insertions; NULL until needed */
+	TupleTableSlot **slots;
+	int			nslots;
+	Size		nbytes;
+	BulkInsertState bistate;
+} HistoryTarget;
+
+/*
+ * The history of a table
+ */
+typedef struct HistoryTargets
+{
+	Relation	rel;			/* the table */
+	Relation	histrel;		/* its history table, partitioned or not */
+	const char *startcol;		/* names of the columns for system time */
+	const char *endcol;
+	List	   *keys;			/* list of HistoryKey */
+	List	   *targets;		/* list of HistoryTarget, one of them for the
+								 * default partition */
+	MemoryContext context;		/* for all of this */
+} HistoryTargets;
 
 /*
  * State for one system-versioned result relation
@@ -133,14 +195,8 @@ typedef struct ResultRelVersioning
 								 * by this transaction, else 0 */
 	AttrNumber	startattno;		/* start column in the table */
 
-	Relation	histrel;
-	ResultRelInfo *histRelInfo; /* for index insertions; NULL until needed */
-	AttrNumber	histstartattno; /* start and end column in the history table */
-	AttrNumber	histendattno;
-	AttrNumber *attmap;			/* maps history columns to those of the table */
+	HistoryTargets *history;
 	bool		has_unversioned;	/* any columns WITHOUT SYSTEM VERSIONING? */
-	List	   *keys;			/* list of HistoryKey */
-	TupleTableSlot *keyslot;	/* for index scans on the history */
 
 	/* the row that is being changed */
 	TupleTableSlot *oldslot;
@@ -148,12 +204,6 @@ typedef struct ResultRelVersioning
 	bool		own;			/* is it a version of our own transaction? */
 	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
-
-	/* rows to be written */
-	TupleTableSlot **slots;
-	int			nslots;
-	Size		nbytes;
-	BulkInsertState bistate;
 } ResultRelVersioning;
 
 /*
@@ -168,12 +218,18 @@ typedef struct HistoryRowTimes
 
 static ResultRelVersioning *GetVersioning(ResultRelInfo *resultRelInfo,
 										  EState *estate);
-static HistoryKey *MakeHistoryKey(Relation rel, Relation uniqueindex,
-								  Relation histrel, AttrNumber histendattno);
-static TimestampTz LatestHistoryEnd(HistoryKey *key, Relation histrel,
-									AttrNumber histendattno,
-									TupleTableSlot *slot, TimestampTz start,
-									TupleTableSlot *keyslot);
+static HistoryTargets *OpenHistory(Relation rel, Oid histrelid,
+								   Oid indexoid, LOCKMODE lockmode);
+static void OpenHistoryTarget(HistoryTargets *history, HistoryTarget *target);
+static void CloseHistory(HistoryTargets *history);
+static HistoryTarget *GetHistoryTarget(HistoryTargets *history,
+									   TimestampTz end);
+static HistoryKey *MakeHistoryKey(Relation rel, Relation uniqueindex);
+static void MakeHistoryKeyIndex(HistoryTargets *history,
+								HistoryTarget *target, HistoryKey *key,
+								HistoryKeyIndex *keyindex);
+static TimestampTz LatestHistoryEnd(HistoryTargets *history, HistoryKey *key,
+									TupleTableSlot *slot, TimestampTz start);
 static bool KeyIsUnchanged(HistoryKey *key, TupleTableSlot *oldslot,
 						   TupleTableSlot *newslot);
 static bool OnlyUnversionedChanged(ResultRelVersioning *versioning,
@@ -185,9 +241,10 @@ static void WarnTimeAdjusted(Relation rel, TimestampTz systemtime);
 static void AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 						  TupleTableSlot *rowslot, TimestampTz end);
 static void CheckImportedRow(ResultRelVersioning *versioning,
-							 TupleTableSlot *histslot);
+							 HistoryTarget *target, TupleTableSlot *histslot);
 static bool FindOverlappingRow(ResultRelVersioning *versioning,
-							   HistoryKey *key, TupleTableSlot *histslot,
+							   HistoryKey *key, HistoryTarget *histtarget,
+							   TupleTableSlot *histslot,
 							   TimestampTz start, TimestampTz end,
 							   TimestampTz *otherstart, TimestampTz *otherend);
 pg_noreturn static void ReportImportConflict(Relation rel, TimestampTz start,
@@ -195,6 +252,7 @@ pg_noreturn static void ReportImportConflict(Relation rel, TimestampTz start,
 											 TimestampTz otherstart,
 											 TimestampTz otherend);
 static void FlushHistory(ResultRelVersioning *versioning, EState *estate);
+static void FlushHistoryTarget(HistoryTarget *target, EState *estate);
 static void WaitForSystemTime(Relation rel, TimestampTz start);
 
 
@@ -210,8 +268,6 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
 	FormData_pg_system_versioning form;
 	FormData_pg_period period;
-	TupleDesc	tupdesc;
-	int			ncolumns = 0;
 	MemoryContext oldcontext;
 
 	if (versioning)
@@ -243,20 +299,136 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 	versioning->import =
 		(ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED);
 
-	/* Match the columns by name */
-	versioning->histrel = table_open(form.svhistrelid, versioning->import ?
-									 ShareRowExclusiveLock : RowExclusiveLock);
-	tupdesc = RelationGetDescr(versioning->histrel);
+	versioning->history = OpenHistory(rel, form.svhistrelid, InvalidOid,
+									  versioning->import ?
+									  ShareRowExclusiveLock :
+									  RowExclusiveLock);
 
 	/*
 	 * DETACH PARTITION creates a history table, too, but the history itself
 	 * is an older one then.
 	 */
-	if (versioning->histrel->rd_createSubid != InvalidSubTransactionId &&
+	if (versioning->history->histrel->rd_createSubid != InvalidSubTransactionId &&
 		form.svsince >= GetInitialSystemTime())
 		versioning->newsince = form.svsince;
 
-	versioning->attmap = palloc0_array(AttrNumber, tupdesc->natts);
+	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (!att->attisdropped && !att->attversioned)
+			versioning->has_unversioned = true;
+	}
+
+	versioning->oldslot = table_slot_create(rel, &estate->es_tupleTable);
+
+	resultRelInfo->ri_Versioning = versioning;
+	estate->es_versioned_result_relations =
+		lappend(estate->es_versioned_result_relations, versioning);
+
+	MemoryContextSwitchTo(oldcontext);
+
+	return versioning;
+}
+
+/*
+ * OpenHistory
+ *		Open the history table of a table, and prepare for looking for keys and
+ *		for new rows.
+ *
+ * If "onlyindex" is valid, only the key with that unique index matters.
+ *
+ * If the history is partitioned, others can add partitions.  What makes sure
+ * that we don't miss any is that we lock the default partition first, since
+ * its rows would have to move to the new one.  Partitions can't go away while
+ * we have a lock on the partitioned table.
+ */
+static HistoryTargets *
+OpenHistory(Relation rel, Oid histrelid, Oid onlyindex, LOCKMODE lockmode)
+{
+	HistoryTargets *history = palloc0_object(HistoryTargets);
+	FormData_pg_period period;
+
+	if (!GetSystemPeriod(RelationGetRelid(rel), &period))
+		elog(ERROR, "cache lookup failed for system-time period of relation %u",
+			 RelationGetRelid(rel));
+
+	history->context = CurrentMemoryContext;
+	history->rel = rel;
+	history->histrel = table_open(histrelid, lockmode);
+	history->startcol = get_attname(RelationGetRelid(rel), period.perstart,
+									false);
+	history->endcol = get_attname(RelationGetRelid(rel), period.perend, false);
+
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		Relation	index;
+
+		if (OidIsValid(onlyindex) && indexoid != onlyindex)
+			continue;
+		index = index_open(indexoid, AccessShareLock);
+		if (IndexHasHistoryKey(index))
+		{
+			HistoryKey *key = MakeHistoryKey(rel, index);
+
+			key->number = list_length(history->keys);
+			history->keys = lappend(history->keys, key);
+		}
+		index_close(index, NoLock);
+	}
+
+	if (history->histrel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+	{
+		LockDefaultHistoryPartition(history->histrel, RowExclusiveLock);
+		foreach_ptr(HistoryPartition, part, GetHistoryPartitions(history->histrel))
+		{
+			HistoryTarget *target = palloc0_object(HistoryTarget);
+
+			target->relid = part->relid;
+			target->lower = part->lower;
+			target->upper = part->upper;
+			target->isdefault = part->isdefault;
+			history->targets = lappend(history->targets, target);
+		}
+	}
+	else
+	{
+		HistoryTarget *target = palloc0_object(HistoryTarget);
+
+		target->relid = histrelid;
+		target->isdefault = true;
+		OpenHistoryTarget(history, target);
+		history->targets = list_make1(target);
+	}
+
+	return history;
+}
+
+/*
+ * OpenHistoryTarget
+ *		Open one of the tables with rows of the history.
+ */
+static void
+OpenHistoryTarget(HistoryTargets *history, HistoryTarget *target)
+{
+	Relation	rel = history->rel;
+	Relation	histrel;
+	TupleDesc	tupdesc;
+	int			ncolumns = 0;
+	MemoryContext oldcontext;
+
+	if (target->rel)
+		return;
+
+	oldcontext = MemoryContextSwitchTo(history->context);
+
+	histrel = table_open(target->relid,
+						 target->relid == RelationGetRelid(history->histrel) ?
+						 NoLock : RowExclusiveLock);
+	tupdesc = RelationGetDescr(histrel);
+
+	/* Match the columns by name */
+	target->attmap = palloc0_array(AttrNumber, tupdesc->natts);
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
 		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
@@ -274,55 +446,92 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 			TupleDescAttr(RelationGetDescr(rel), attnum - 1)->atttypid != att->atttypid)
 			elog(ERROR, "column \"%s\" of history table \"%s\" does not match table \"%s\"",
 				 NameStr(att->attname),
-				 RelationGetRelationName(versioning->histrel),
+				 RelationGetRelationName(histrel),
 				 RelationGetRelationName(rel));
-		versioning->attmap[i] = attnum;
+		target->attmap[i] = attnum;
 		ncolumns++;
-		if (attnum == period.perstart)
-			versioning->histstartattno = i + 1;
-		if (attnum == period.perend)
-			versioning->histendattno = i + 1;
+		if (strcmp(NameStr(att->attname), history->startcol) == 0)
+			target->startattno = i + 1;
+		if (strcmp(NameStr(att->attname), history->endcol) == 0)
+			target->endattno = i + 1;
 	}
-	if (versioning->histstartattno == 0 || versioning->histendattno == 0)
+	if (target->startattno == 0 || target->endattno == 0)
 		elog(ERROR, "history table \"%s\" lacks the columns for system time",
-			 RelationGetRelationName(versioning->histrel));
+			 RelationGetRelationName(histrel));
 	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
 	{
-		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
-
-		if (att->attisdropped)
-			continue;
-		ncolumns--;
-		if (!att->attversioned)
-			versioning->has_unversioned = true;
+		if (!TupleDescAttr(RelationGetDescr(rel), i)->attisdropped)
+			ncolumns--;
 	}
 	if (ncolumns != 0)
 		elog(ERROR, "history table \"%s\" lacks a column of table \"%s\"",
-			 RelationGetRelationName(versioning->histrel),
+			 RelationGetRelationName(histrel),
 			 RelationGetRelationName(rel));
 
-	foreach_oid(indexoid, RelationGetIndexList(rel))
-	{
-		Relation	index = index_open(indexoid, AccessShareLock);
-
-		if (IndexHasHistoryKey(index))
-			versioning->keys = lappend(versioning->keys,
-									   MakeHistoryKey(rel, index,
-													  versioning->histrel,
-													  versioning->histendattno));
-		index_close(index, NoLock);
-	}
-	versioning->oldslot = table_slot_create(rel, &estate->es_tupleTable);
-	versioning->keyslot = table_slot_create(versioning->histrel,
-											&estate->es_tupleTable);
-
-	resultRelInfo->ri_Versioning = versioning;
-	estate->es_versioned_result_relations =
-		lappend(estate->es_versioned_result_relations, versioning);
+	target->rel = histrel;
+	target->keyslot = table_slot_create(histrel, NULL);
+	target->keys = palloc0_array(HistoryKeyIndex, list_length(history->keys));
+	foreach_ptr(HistoryKey, key, history->keys)
+		MakeHistoryKeyIndex(history, target, key, &target->keys[key->number]);
 
 	MemoryContextSwitchTo(oldcontext);
+}
 
-	return versioning;
+/*
+ * CloseHistory
+ *		Undo what OpenHistory() has done, except for the locks.
+ */
+static void
+CloseHistory(HistoryTargets *history)
+{
+	foreach_ptr(HistoryTarget, target, history->targets)
+	{
+		Assert(target->nslots == 0);
+
+		if (target->rel == NULL)
+			continue;
+		if (target->relInfo)
+		{
+			ExecCloseIndices(target->relInfo);
+			FreeBulkInsertState(target->bistate);
+		}
+		for (int i = 0; i < list_length(history->keys); i++)
+			index_close(target->keys[i].index, NoLock);
+		ExecDropSingleTupleTableSlot(target->keyslot);
+		table_close(target->rel, NoLock);
+		target->rel = NULL;
+	}
+	table_close(history->histrel, NoLock);
+}
+
+/*
+ * GetHistoryTarget
+ *		Find the table for an old version with the given end of system time.
+ */
+static HistoryTarget *
+GetHistoryTarget(HistoryTargets *history, TimestampTz end)
+{
+	HistoryTarget *result = NULL;
+
+	foreach_ptr(HistoryTarget, target, history->targets)
+	{
+		if (target->isdefault)
+		{
+			if (result == NULL)
+				result = target;
+		}
+		else if (target->lower <= end && end < target->upper)
+		{
+			result = target;
+			break;
+		}
+	}
+	if (result == NULL)
+		elog(ERROR, "history table \"%s\" has no default partition",
+			 RelationGetRelationName(history->histrel));
+	OpenHistoryTarget(history, result);
+
+	return result;
 }
 
 /*
@@ -355,12 +564,10 @@ IndexHasHistoryKey(Relation index)
 
 /*
  * MakeHistoryKey
- *		Find the index of the history table that corresponds to a unique
- *		index of the table, and prepare for using it.
+ *		Collect what we need to know about a unique index of the table.
  */
 static HistoryKey *
-MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
-			   AttrNumber histendattno)
+MakeHistoryKey(Relation rel, Relation uniqueindex)
 {
 	HistoryKey *key = palloc0_object(HistoryKey);
 	Form_pg_index uniqueform = uniqueindex->rd_index;
@@ -376,16 +583,35 @@ MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
 
 		key->nkeys--;
 		key->rangeattno = key->attnums[key->nkeys];
-		key->histrangeattno =
-			get_attnum(RelationGetRelid(histrel),
-					   get_attname(RelationGetRelid(rel), key->rangeattno,
-								   false));
 		rangetype = getBaseType(TupleDescAttr(RelationGetDescr(rel),
 											  key->rangeattno - 1)->atttypid);
 		fmgr_info(type_is_multirange(rangetype) ?
 				  F_MULTIRANGE_OVERLAPS_MULTIRANGE : F_RANGE_OVERLAPS,
 				  &key->overlaps);
 	}
+
+	return key;
+}
+
+/*
+ * MakeHistoryKeyIndex
+ *		Find the index of a history table that corresponds to a unique index of
+ *		the table, and prepare for using it.
+ */
+static void
+MakeHistoryKeyIndex(HistoryTargets *history, HistoryTarget *target,
+					HistoryKey *key, HistoryKeyIndex *keyindex)
+{
+	Relation	rel = history->rel;
+	Relation	histrel = target->rel;
+	Relation	uniqueindex = index_open(key->uniqueindex, AccessShareLock);
+	bool		overlaps = uniqueindex->rd_index->indisexclusion;
+
+	if (key->rangeattno != 0)
+		keyindex->rangeattno =
+			get_attnum(RelationGetRelid(histrel),
+					   get_attname(RelationGetRelid(rel), key->rangeattno,
+								   false));
 
 	foreach_oid(indexoid, RelationGetIndexList(histrel))
 	{
@@ -397,16 +623,14 @@ MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
 			form->indisvalid &&
 			(form->indnkeyatts == key->nkeys + 1 || form->indisunique) &&
 			form->indnkeyatts > key->nkeys &&
-			form->indkey.values[key->nkeys] == histendattno &&
+			form->indkey.values[key->nkeys] == target->endattno &&
 			heap_attisnull(index->rd_indextuple, Anum_pg_index_indpred, NULL);
 		for (int i = 0; match && i < key->nkeys; i++)
 			match = form->indkey.values[i] > 0 &&
 				index->rd_indcollation[i] == uniqueindex->rd_indcollation[i] &&
-				(uniqueform->indisexclusion ||
+				(overlaps ||
 				 index->rd_opfamily[i] == uniqueindex->rd_opfamily[i]) &&
-				get_attnum(RelationGetRelid(rel),
-						   get_attname(RelationGetRelid(histrel),
-									   form->indkey.values[i], false)) == key->attnums[i];
+				target->attmap[form->indkey.values[i] - 1] == key->attnums[i];
 		if (!match)
 		{
 			index_close(index, NoLock);
@@ -425,16 +649,17 @@ MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
 				elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
 					 BTEqualStrategyNumber, index->rd_opcintype[i],
 					 index->rd_opcintype[i], index->rd_opfamily[i]);
-			ScanKeyEntryInitialize(&key->skeys[i], 0, i + 1,
+			ScanKeyEntryInitialize(&keyindex->skeys[i], 0, i + 1,
 								   BTEqualStrategyNumber, InvalidOid,
 								   index->rd_indcollation[i],
 								   get_opcode(opr), (Datum) 0);
 		}
-		ScanKeyInit(&key->skeys[key->nkeys], key->nkeys + 1,
+		ScanKeyInit(&keyindex->skeys[key->nkeys], key->nkeys + 1,
 					BTGreaterStrategyNumber, F_TIMESTAMPTZ_GT, (Datum) 0);
 
-		key->index = index;
-		return key;
+		keyindex->index = index;
+		index_close(uniqueindex, NoLock);
+		return;
 	}
 
 	elog(ERROR, "history table \"%s\" lacks an index that corresponds to index \"%s\"",
@@ -451,58 +676,83 @@ MakeHistoryKey(Relation rel, Relation uniqueindex, Relation histrel,
  * WITHOUT OVERLAPS, only rows with overlapping ranges count.
  */
 static TimestampTz
-LatestHistoryEnd(HistoryKey *key, Relation histrel, AttrNumber histendattno,
-				 TupleTableSlot *slot, TimestampTz start,
-				 TupleTableSlot *keyslot)
+LatestHistoryEnd(HistoryTargets *history, HistoryKey *key,
+				 TupleTableSlot *slot, TimestampTz start)
 {
-	IndexScanDesc scan;
+	Datum		values[INDEX_MAX_KEYS];
+	int			flags[INDEX_MAX_KEYS];
+	Datum		newrange = (Datum) 0;
 	TimestampTz result = 0;
 
 	for (int i = 0; i < key->nkeys; i++)
 	{
 		bool		isnull;
 
-		key->skeys[i].sk_argument = slot_getattr(slot, key->attnums[i],
-												 &isnull);
+		values[i] = slot_getattr(slot, key->attnums[i], &isnull);
 		if (isnull && !key->nullsnotdistinct)
 			return 0;
-		key->skeys[i].sk_flags = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
+		flags[i] = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
 	}
-	key->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
-
-	/*
-	 * We need to see what others have committed recently, no matter how old
-	 * our snapshot is.
-	 */
-	scan = index_beginscan(histrel, key->index, SnapshotSelf, NULL,
-						   key->nkeys + 1, 0, SO_NONE);
-	index_rescan(scan, key->skeys, key->nkeys + 1, NULL, 0);
-	while (index_getnext_slot(scan, ForwardScanDirection, keyslot))
+	if (key->rangeattno != 0)
 	{
-		TimestampTz rowend;
 		bool		isnull;
 
-		if (key->rangeattno != 0)
-		{
-			Datum		newrange;
-			Datum		oldrange;
-
-			newrange = slot_getattr(slot, key->rangeattno, &isnull);
-			if (isnull)
-				continue;
-			oldrange = slot_getattr(keyslot, key->histrangeattno, &isnull);
-			if (isnull ||
-				!DatumGetBool(FunctionCall2(&key->overlaps, newrange, oldrange)))
-				continue;
-		}
-
-		rowend = DatumGetTimestampTz(slot_getattr(keyslot, histendattno,
-												  &isnull));
-		Assert(!isnull);
-		result = Max(result, rowend);
+		newrange = slot_getattr(slot, key->rangeattno, &isnull);
+		if (isnull)
+			return 0;
 	}
-	index_endscan(scan);
-	ExecClearTuple(keyslot);
+
+	foreach_ptr(HistoryTarget, target, history->targets)
+	{
+		HistoryKeyIndex *keyindex;
+		IndexScanDesc scan;
+
+		/* Nothing in this partition ends later than that */
+		if (!target->isdefault && target->upper <= start)
+			continue;
+
+		OpenHistoryTarget(history, target);
+		keyindex = &target->keys[key->number];
+		for (int i = 0; i < key->nkeys; i++)
+		{
+			keyindex->skeys[i].sk_argument = values[i];
+			keyindex->skeys[i].sk_flags = flags[i];
+		}
+		keyindex->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
+
+		/*
+		 * We need to see what others have committed recently, no matter how
+		 * old our snapshot is.
+		 */
+		scan = index_beginscan(target->rel, keyindex->index, SnapshotSelf,
+							   NULL, key->nkeys + 1, 0, SO_NONE);
+		index_rescan(scan, keyindex->skeys, key->nkeys + 1, NULL, 0);
+		while (index_getnext_slot(scan, ForwardScanDirection, target->keyslot))
+		{
+			TimestampTz rowend;
+			bool		isnull;
+
+			if (key->rangeattno != 0)
+			{
+				Datum		oldrange;
+
+				oldrange = slot_getattr(target->keyslot, keyindex->rangeattno,
+										&isnull);
+				if (isnull ||
+					!DatumGetBool(FunctionCall2(&key->overlaps, newrange,
+												oldrange)))
+					continue;
+			}
+
+			rowend = DatumGetTimestampTz(slot_getattr(target->keyslot,
+													  target->endattno,
+													  &isnull));
+			Assert(!isnull);
+			result = Max(result, rowend);
+		}
+		index_endscan(scan);
+		ExecClearTuple(target->keyslot);
+	}
 
 	return result;
 }
@@ -714,18 +964,19 @@ static void
 AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 			  TupleTableSlot *rowslot, TimestampTz end)
 {
-	TupleDesc	tupdesc = RelationGetDescr(versioning->histrel);
+	HistoryTarget *target = GetHistoryTarget(versioning->history, end);
+	TupleDesc	tupdesc = RelationGetDescr(target->rel);
 	TupleTableSlot *slot;
 	MemoryContext oldcontext;
 
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
-	if (versioning->slots == NULL)
-		versioning->slots = palloc0_array(TupleTableSlot *, MAX_HISTORY_TUPLES);
-	slot = versioning->slots[versioning->nslots];
+	if (target->slots == NULL)
+		target->slots = palloc0_array(TupleTableSlot *, MAX_HISTORY_TUPLES);
+	slot = target->slots[target->nslots];
 	if (slot == NULL)
 	{
-		slot = table_slot_create(versioning->histrel, &estate->es_tupleTable);
-		versioning->slots[versioning->nslots] = slot;
+		slot = table_slot_create(target->rel, &estate->es_tupleTable);
+		target->slots[target->nslots] = slot;
 	}
 	MemoryContextSwitchTo(oldcontext);
 
@@ -733,7 +984,7 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 	ExecClearTuple(slot);
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
-		AttrNumber	attnum = versioning->attmap[i];
+		AttrNumber	attnum = target->attmap[i];
 
 		if (attnum == 0 ||
 			TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
@@ -747,24 +998,23 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 			slot->tts_isnull[i] = rowslot->tts_isnull[attnum - 1];
 		}
 	}
-	slot->tts_values[versioning->histendattno - 1] =
-		TimestampTzGetDatum(end);
-	slot->tts_isnull[versioning->histendattno - 1] = false;
+	slot->tts_values[target->endattno - 1] = TimestampTzGetDatum(end);
+	slot->tts_isnull[target->endattno - 1] = false;
 	ExecStoreVirtualTuple(slot);
 	ExecMaterializeSlot(slot);
-	versioning->nslots++;
+	target->nslots++;
 
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
 		CompactAttribute *att = TupleDescCompactAttr(tupdesc, i);
 
 		if (!slot->tts_isnull[i])
-			versioning->nbytes += att->attlen > 0 ? att->attlen :
+			target->nbytes += att->attlen > 0 ? att->attlen :
 				datumGetSize(slot->tts_values[i], att->attbyval, att->attlen);
 	}
 
-	if (versioning->nslots >= MAX_HISTORY_TUPLES ||
-		versioning->nbytes >= MAX_HISTORY_BYTES)
+	if (target->nslots >= MAX_HISTORY_TUPLES ||
+		target->nbytes >= MAX_HISTORY_BYTES)
 		FlushHistory(versioning, estate);
 }
 
@@ -835,7 +1085,7 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 	 * With TIME CONFLICT ADJUST, avoid conflicts between the key and the
 	 * history, as far as they can be seen already.
 	 */
-	foreach_ptr(HistoryKey, key, versioning->keys)
+	foreach_ptr(HistoryKey, key, versioning->history->keys)
 	{
 		TimestampTz latest;
 
@@ -845,9 +1095,7 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 			KeyIsUnchanged(key, versioning->oldslot, slot))
 			continue;
 
-		latest = LatestHistoryEnd(key, versioning->histrel,
-								  versioning->histendattno, slot, start,
-								  versioning->keyslot);
+		latest = LatestHistoryEnd(versioning->history, key, slot, start);
 		if (latest != 0)
 		{
 			AdvanceSystemTime(latest);
@@ -1076,25 +1324,25 @@ ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo, EState *estate,
  *		overlap another version with the same key.
  */
 static void
-CheckImportedRow(ResultRelVersioning *versioning, TupleTableSlot *histslot)
+CheckImportedRow(ResultRelVersioning *versioning, HistoryTarget *target,
+				 TupleTableSlot *histslot)
 {
 	TimestampTz start;
 	TimestampTz end;
 	bool		isnull;
 
-	start = DatumGetTimestampTz(slot_getattr(histslot,
-											 versioning->histstartattno,
+	start = DatumGetTimestampTz(slot_getattr(histslot, target->startattno,
 											 &isnull));
-	end = DatumGetTimestampTz(slot_getattr(histslot, versioning->histendattno,
+	end = DatumGetTimestampTz(slot_getattr(histslot, target->endattno,
 										   &isnull));
 
-	foreach_ptr(HistoryKey, key, versioning->keys)
+	foreach_ptr(HistoryKey, key, versioning->history->keys)
 	{
 		TimestampTz otherstart;
 		TimestampTz otherend;
 
-		if (FindOverlappingRow(versioning, key, histslot, start, end,
-							   &otherstart, &otherend))
+		if (FindOverlappingRow(versioning, key, target, histslot,
+							   start, end, &otherstart, &otherend))
 			ReportImportConflict(versioning->resultRelInfo->ri_RelationDesc,
 								 start, end, otherstart, otherend);
 	}
@@ -1104,15 +1352,21 @@ CheckImportedRow(ResultRelVersioning *versioning, TupleTableSlot *histslot)
  * FindOverlappingRow
  *		Look for another version with the same key as the given old version,
  *		both in the history and among the current rows.
+ *
+ * "histslot" has that version, which is a row of "histtarget".
  */
 static bool
 FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
-				   TupleTableSlot *histslot, TimestampTz start,
-				   TimestampTz end, TimestampTz *otherstart,
-				   TimestampTz *otherend)
+				   HistoryTarget *histtarget, TupleTableSlot *histslot,
+				   TimestampTz start, TimestampTz end,
+				   TimestampTz *otherstart, TimestampTz *otherend)
 {
+	HistoryTargets *history = versioning->history;
+	int			keyno = key->number;
+	HistoryKeyIndex *histindex = &histtarget->keys[keyno];
 	Relation	rel = versioning->resultRelInfo->ri_RelationDesc;
 	Datum		values[INDEX_MAX_KEYS];
+	int			flags[INDEX_MAX_KEYS];
 	Datum		range = (Datum) 0;
 	Relation	index;
 	ScanKeyData skeys[INDEX_MAX_KEYS];
@@ -1127,53 +1381,69 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 	for (int i = 0; i < key->nkeys; i++)
 	{
 		values[i] = slot_getattr(histslot,
-								 key->index->rd_index->indkey.values[i],
+								 histindex->index->rd_index->indkey.values[i],
 								 &isnull);
 		if (isnull && !key->nullsnotdistinct)
 			return false;
-		key->skeys[i].sk_argument = values[i];
-		key->skeys[i].sk_flags = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
+		flags[i] = isnull ? SK_ISNULL | SK_SEARCHNULL : 0;
 	}
-	key->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
 	if (key->rangeattno != 0)
 	{
-		range = slot_getattr(histslot, key->histrangeattno, &isnull);
+		range = slot_getattr(histslot, histindex->rangeattno, &isnull);
 		if (isnull)
 			return false;
 	}
 
-	scan = index_beginscan(versioning->histrel, key->index, SnapshotSelf, NULL,
-						   key->nkeys + 1, 0, SO_NONE);
-	index_rescan(scan, key->skeys, key->nkeys + 1, NULL, 0);
-	while (!found &&
-		   index_getnext_slot(scan, ForwardScanDirection, versioning->keyslot))
+	foreach_ptr(HistoryTarget, target, history->targets)
 	{
-		TupleTableSlot *slot = versioning->keyslot;
+		HistoryKeyIndex *keyindex;
+		TupleTableSlot *slot;
 
-		if (ItemPointerEquals(&slot->tts_tid, &histslot->tts_tid))
+		if (!target->isdefault && target->upper <= start)
 			continue;
-		*otherstart = DatumGetTimestampTz(slot_getattr(slot,
-													   versioning->histstartattno,
-													   &isnull));
-		*otherend = DatumGetTimestampTz(slot_getattr(slot,
-													 versioning->histendattno,
-													 &isnull));
-		if (*otherstart >= end)
-			continue;
-		if (key->rangeattno != 0)
+
+		OpenHistoryTarget(history, target);
+		keyindex = &target->keys[keyno];
+		slot = target->keyslot;
+		for (int i = 0; i < key->nkeys; i++)
 		{
-			Datum		other = slot_getattr(slot, key->histrangeattno, &isnull);
-
-			if (isnull ||
-				!DatumGetBool(FunctionCall2(&key->overlaps, range, other)))
-				continue;
+			keyindex->skeys[i].sk_argument = values[i];
+			keyindex->skeys[i].sk_flags = flags[i];
 		}
-		found = true;
+		keyindex->skeys[key->nkeys].sk_argument = TimestampTzGetDatum(start);
+
+		scan = index_beginscan(target->rel, keyindex->index, SnapshotSelf,
+							   NULL, key->nkeys + 1, 0, SO_NONE);
+		index_rescan(scan, keyindex->skeys, key->nkeys + 1, NULL, 0);
+		while (!found && index_getnext_slot(scan, ForwardScanDirection, slot))
+		{
+			if (target == histtarget &&
+				ItemPointerEquals(&slot->tts_tid, &histslot->tts_tid))
+				continue;
+			*otherstart = DatumGetTimestampTz(slot_getattr(slot,
+														   target->startattno,
+														   &isnull));
+			*otherend = DatumGetTimestampTz(slot_getattr(slot,
+														 target->endattno,
+														 &isnull));
+			if (*otherstart >= end)
+				continue;
+			if (key->rangeattno != 0)
+			{
+				Datum		other = slot_getattr(slot, keyindex->rangeattno,
+												 &isnull);
+
+				if (isnull ||
+					!DatumGetBool(FunctionCall2(&key->overlaps, range, other)))
+					continue;
+			}
+			found = true;
+		}
+		index_endscan(scan);
+		ExecClearTuple(slot);
+		if (found)
+			return true;
 	}
-	index_endscan(scan);
-	ExecClearTuple(versioning->keyslot);
-	if (found)
-		return true;
 
 	/* Now the current rows, using the unique index */
 	index = index_open(key->uniqueindex, AccessShareLock);
@@ -1196,7 +1466,7 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 												  BTEqualStrategyNumber));
 
 		ScanKeyEntryInitialize(&skeys[i],
-							   i < key->nkeys ? key->skeys[i].sk_flags : 0,
+							   i < key->nkeys ? flags[i] : 0,
 							   i + 1, strategy, InvalidOid,
 							   index->rd_indcollation[i], proc,
 							   i < key->nkeys ? values[i] : range);
@@ -1282,7 +1552,7 @@ ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
 	TimestampTz latest;
 	bool		isnull;
 
-	foreach_ptr(HistoryKey, k, versioning->keys)
+	foreach_ptr(HistoryKey, k, versioning->history->keys)
 	{
 		if (k->uniqueindex == RelationGetRelid(index))
 			key = k;
@@ -1303,9 +1573,7 @@ ExecVersioningCheckKey(ResultRelInfo *resultRelInfo, EState *estate,
 	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
 											 &isnull));
 	Assert(!isnull);
-	latest = LatestHistoryEnd(key, versioning->histrel,
-							  versioning->histendattno, slot, start,
-							  versioning->keyslot);
+	latest = LatestHistoryEnd(versioning->history, key, slot, start);
 	if (latest != 0 && versioning->import)
 		ReportImportConflict(resultRelInfo->ri_RelationDesc, start, DT_NOEND,
 							 0, latest);
@@ -1325,12 +1593,8 @@ ExecVersioningRecheckKey(Relation rel, Relation index, TupleTableSlot *slot)
 {
 	FormData_pg_system_versioning form;
 	FormData_pg_period period;
-	Relation	histrel;
-	AttrNumber	histendattno;
-	HistoryKey *key;
-	TupleTableSlot *keyslot;
+	HistoryTargets *history;
 	TimestampTz start;
-	TimestampTz latest;
 	bool		isnull;
 
 	if (!IndexHasHistoryKey(index))
@@ -1343,80 +1607,101 @@ ExecVersioningRecheckKey(Relation rel, Relation index, TupleTableSlot *slot)
 		elog(ERROR, "cache lookup failed for system-time period of relation %u",
 			 RelationGetRelid(rel));
 
-	histrel = table_open(form.svhistrelid, RowExclusiveLock);
-	histendattno = get_attnum(RelationGetRelid(histrel),
-							  get_attname(RelationGetRelid(rel),
-										  period.perend, false));
-	key = MakeHistoryKey(rel, index, histrel, histendattno);
-	keyslot = table_slot_create(histrel, NULL);
+	history = OpenHistory(rel, form.svhistrelid, RelationGetRelid(index),
+						  RowExclusiveLock);
 
 	start = DatumGetTimestampTz(slot_getattr(slot, period.perstart, &isnull));
 	Assert(!isnull);
-	latest = LatestHistoryEnd(key, histrel, histendattno, slot, start,
-							  keyslot);
-	if (latest != 0)
-		ReportTimeConflict(rel, latest, start);
+	foreach_ptr(HistoryKey, key, history->keys)
+	{
+		TimestampTz latest;
 
-	ExecDropSingleTupleTableSlot(keyslot);
-	index_close(key->index, NoLock);
-	table_close(histrel, NoLock);
+		latest = LatestHistoryEnd(history, key, slot, start);
+		if (latest != 0)
+			ReportTimeConflict(rel, latest, start);
+	}
+
+	CloseHistory(history);
 }
 
 /*
- * ExecVersioningCountChange
- *		Count a row that DELETE HISTORY, REDACT HISTORY or ERASE has just
- *		changed.  tupleid is its old version.
+ * GetHistoryChangeCounts
+ *		Get the counters of the current command, which has the given table or
+ *		history table as a target.
  */
-void
-ExecVersioningCountChange(ResultRelInfo *resultRelInfo, EState *estate,
-						  ItemPointer tupleid)
+static HistoryChangeCounts *
+GetHistoryChangeCounts(EState *estate, Relation rel)
 {
-	Relation	rel = resultRelInfo->ri_RelationDesc;
-	HistoryRowTimes *times = resultRelInfo->ri_HistoryRowTimes;
 	HistoryChangeCounts *counts = estate->es_history_counts;
-	TimestampTz start;
-	bool		isnull;
+	MemoryContext oldcontext;
 
-	if (times == NULL)
+	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
+
+	if (counts == NULL)
 	{
-		MemoryContext oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
-		bool		history = rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
 		Oid			relid = RelationGetRelid(rel);
-		FormData_pg_period period;
 
-		if (history)
-			relid = GetSystemVersionedTable(relid);
-		if (!GetSystemPeriod(relid, &period))
-			elog(ERROR, "table \"%s\" has no system-time period",
-				 RelationGetRelationName(rel));
+		if (rel->rd_rel->relversioning != RELVERSIONING_HISTORY)
+			relid = GetHistoryTable(relid);
+		relid = GetSystemVersionedTable(relid);
 
-		times = palloc0_object(HistoryRowTimes);
-		times->slot = table_slot_create(rel, &estate->es_tupleTable);
-		times->startattno = period.perstart;
-		if (history)
-		{
-			times->startattno = get_attnum(RelationGetRelid(rel),
-										   get_attname(relid, period.perstart, false));
-			times->endattno = get_attnum(RelationGetRelid(rel),
-										 get_attname(relid, period.perend, false));
-		}
-		resultRelInfo->ri_HistoryRowTimes = times;
+		counts = palloc0_object(HistoryChangeCounts);
+		TIMESTAMP_NOEND(counts->start);
+		TIMESTAMP_NOBEGIN(counts->end);
+		counts->protected = GetProtectedHistoryTime(relid);
+		estate->es_history_counts = counts;
+	}
+	counts->relids = list_append_unique_oid(counts->relids,
+											RelationGetRelid(rel));
 
-		if (counts == NULL)
-		{
-			counts = palloc0_object(HistoryChangeCounts);
-			TIMESTAMP_NOEND(counts->start);
-			TIMESTAMP_NOBEGIN(counts->end);
-			estate->es_history_counts = counts;
-		}
-		counts->relids = list_append_unique_oid(counts->relids,
-												RelationGetRelid(rel));
-		MemoryContextSwitchTo(oldcontext);
+	MemoryContextSwitchTo(oldcontext);
+	return counts;
+}
+
+/*
+ * GetHistoryRowTimes
+ *		Prepare for reading the system time of rows of a system-versioned table
+ *		or a history table.  The slot is added to the list, see
+ *		table_slot_create().
+ */
+static HistoryRowTimes *
+GetHistoryRowTimes(Relation rel, List **slots)
+{
+	bool		history = rel->rd_rel->relversioning == RELVERSIONING_HISTORY;
+	Oid			relid = RelationGetRelid(rel);
+	FormData_pg_period period;
+	HistoryRowTimes *times;
+
+	if (history)
+		relid = GetSystemVersionedTable(relid);
+	if (!GetSystemPeriod(relid, &period))
+		elog(ERROR, "table \"%s\" has no system-time period",
+			 RelationGetRelationName(rel));
+
+	times = palloc0_object(HistoryRowTimes);
+	times->slot = table_slot_create(rel, slots);
+	times->startattno = period.perstart;
+	if (history)
+	{
+		times->startattno = get_attnum(RelationGetRelid(rel),
+									   get_attname(relid, period.perstart, false));
+		times->endattno = get_attnum(RelationGetRelid(rel),
+									 get_attname(relid, period.perend, false));
 	}
 
-	if (!table_tuple_fetch_row_version(rel, tupleid, SnapshotAny, times->slot))
-		elog(ERROR, "failed to fetch old row of table \"%s\"",
-			 RelationGetRelationName(rel));
+	return times;
+}
+
+/*
+ * CountHistoryChange
+ *		Count the row in times->slot, and complain if it must be kept.
+ */
+static void
+CountHistoryChange(HistoryChangeCounts *counts, HistoryRowTimes *times,
+				   Relation rel)
+{
+	TimestampTz start;
+	bool		isnull;
 
 	start = DatumGetTimestampTz(slot_getattr(times->slot, times->startattno,
 											 &isnull));
@@ -1429,12 +1714,155 @@ ExecVersioningCountChange(ResultRelInfo *resultRelInfo, EState *estate,
 		end = DatumGetTimestampTz(slot_getattr(times->slot, times->endattno,
 											   &isnull));
 		Assert(!isnull);
+		if (end >= counts->protected)
+			ReportProtectedHistory(rel, end, counts->protected);
 		counts->end = Max(counts->end, end);
 		counts->nhistory++;
 	}
 	else
+	{
+		/* The retention period begins when the row isn't current anymore */
+		if (!TIMESTAMP_IS_NOEND(counts->protected))
+			ReportProtectedHistory(rel, DT_NOEND, counts->protected);
 		counts->ncurrent++;
+	}
+}
+
+/*
+ * ExecVersioningCountChange
+ *		Count a row that DELETE HISTORY, REDACT HISTORY or ERASE has just
+ *		changed.  tupleid is its old version.
+ *
+ * This is also what enforces the minimum retention period.  It fails after the
+ * fact, but so does the whole command.
+ */
+void
+ExecVersioningCountChange(ResultRelInfo *resultRelInfo, EState *estate,
+						  ItemPointer tupleid)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	HistoryRowTimes *times = resultRelInfo->ri_HistoryRowTimes;
+
+	if (times == NULL)
+	{
+		MemoryContext oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
+
+		(void) GetHistoryChangeCounts(estate, rel);
+		times = GetHistoryRowTimes(rel, &estate->es_tupleTable);
+		resultRelInfo->ri_HistoryRowTimes = times;
+		MemoryContextSwitchTo(oldcontext);
+	}
+
+	if (!table_tuple_fetch_row_version(rel, tupleid, SnapshotAny, times->slot))
+		elog(ERROR, "failed to fetch old row of table \"%s\"",
+			 RelationGetRelationName(rel));
+	CountHistoryChange(estate->es_history_counts, times, rel);
 	ExecClearTuple(times->slot);
+}
+
+/*
+ * ExecVersioningDeletePartitions
+ *		Empty those partitions of a history table whose rows are all covered by
+ *		a DELETE HISTORY command.
+ *
+ * That's a lot faster than deleting each row, and the space is available at
+ * once.  It isn't always possible, though.  Whatever remains is up to the plan
+ * of the command, so we can skip a partition for any reason.  In particular, we
+ * don't wait for others who use it: they might be waiting for us.
+ *
+ * The maintenance of the history drops the empty partitions later.  Doing that
+ * here would lock the whole history.
+ *
+ * As with TRUNCATE, a transaction that has an older snapshot doesn't see the
+ * rows anymore.
+ */
+void
+ExecVersioningDeletePartitions(EState *estate, HistoryChange *change)
+{
+	Oid			histrelid = GetHistoryTable(change->relid);
+	Relation	histrel;
+	TimestampTz before = DT_NOEND;
+	List	   *parts;
+
+	if (!OidIsValid(histrelid) ||
+		get_rel_relkind(histrelid) != RELKIND_PARTITIONED_TABLE)
+		return;
+
+	/*
+	 * There could be rows that our snapshot doesn't see, policies that hide
+	 * some, or subscribers who need to know about each row.
+	 */
+	if (IsolationUsesXactSnapshot() ||
+		check_enable_rls(change->relid, InvalidOid, true) == RLS_ENABLED ||
+		GetHistoryPublications(histrelid, true) != NIL)
+		return;
+
+	if (change->before)
+	{
+		ExprState  *exprstate = ExecPrepareExpr((Expr *) change->before, estate);
+		bool		isnull;
+		Datum		value;
+
+		value = ExecEvalExprSwitchContext(exprstate,
+										  GetPerTupleExprContext(estate),
+										  &isnull);
+		Assert(!isnull);
+		before = DatumGetTimestampTz(value);
+		ResetPerTupleExprContext(estate);
+	}
+
+	histrel = table_open(histrelid, NoLock);
+	parts = GetHistoryPartitions(histrel);
+	foreach_ptr(HistoryPartition, part, parts)
+	{
+		Relation	partrel;
+		HistoryChangeCounts *counts;
+		HistoryRowTimes *times;
+		Snapshot	snapshot;
+		TableScanDesc scan;
+		int64		nrows = 0;
+
+		/* The upper bound is exclusive, but the time in the command isn't */
+		if (part->isdefault ? change->before != NULL :
+			part->upper > before && part->upper - 1 > before)
+			continue;
+		if (!ConditionalLockRelationOid(part->relid, AccessExclusiveLock))
+			continue;
+		partrel = table_open(part->relid, NoLock);
+
+		/* Does our own session use it, or is there nothing to do? */
+		if (partrel->rd_refcnt != 1 ||
+			AfterTriggerPendingOnRel(part->relid) ||
+			RelationGetNumberOfBlocks(partrel) == 0)
+		{
+			table_close(partrel, NoLock);
+			continue;
+		}
+
+		counts = GetHistoryChangeCounts(estate, partrel);
+		times = GetHistoryRowTimes(partrel, NULL);
+		snapshot = RegisterSnapshot(GetLatestSnapshot());
+		scan = table_beginscan(partrel, snapshot, 0, NULL, SO_NONE);
+		while (table_scan_getnextslot(scan, ForwardScanDirection, times->slot))
+		{
+			CHECK_FOR_INTERRUPTS();
+			CountHistoryChange(counts, times, partrel);
+			nrows++;
+		}
+		table_endscan(scan);
+		UnregisterSnapshot(snapshot);
+		ExecDropSingleTupleTableSlot(times->slot);
+
+		if (nrows > 0)
+		{
+			ExecuteTruncateGuts(list_make1(partrel),
+								list_make1_oid(part->relid), NIL,
+								DROP_RESTRICT, false, false);
+			counts->nremoved += nrows;
+		}
+		table_close(partrel, NoLock);
+	}
+	table_close(histrel, NoLock);
 }
 
 /*
@@ -1444,20 +1872,48 @@ ExecVersioningCountChange(ResultRelInfo *resultRelInfo, EState *estate,
 static void
 FlushHistory(ResultRelVersioning *versioning, EState *estate)
 {
+	foreach_ptr(HistoryTarget, target, versioning->history->targets)
+		FlushHistoryTarget(target, estate);
+
+	/* What the system writes is right, what others give us might not be */
+	if (versioning->import)
+	{
+		foreach_ptr(HistoryTarget, target, versioning->history->targets)
+		{
+			for (int i = 0; i < target->nslots; i++)
+				CheckImportedRow(versioning, target, target->slots[i]);
+		}
+	}
+
+	foreach_ptr(HistoryTarget, target, versioning->history->targets)
+	{
+		for (int i = 0; i < target->nslots; i++)
+			ExecClearTuple(target->slots[i]);
+		target->nslots = 0;
+		target->nbytes = 0;
+	}
+}
+
+/*
+ * FlushHistoryTarget
+ *		Subroutine of FlushHistory() for the history table or a partition.
+ */
+static void
+FlushHistoryTarget(HistoryTarget *target, EState *estate)
+{
 	MemoryContext oldcontext;
 	MemoryContext flushcontext;
 
-	if (versioning->nslots == 0)
+	if (target->nslots == 0)
 		return;
 
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
-	if (versioning->histRelInfo == NULL)
+	if (target->relInfo == NULL)
 	{
-		versioning->histRelInfo = makeNode(ResultRelInfo);
-		InitResultRelInfo(versioning->histRelInfo, versioning->histrel,
-						  0, NULL, 0);
-		ExecOpenIndices(versioning->histRelInfo, false);
-		versioning->bistate = GetBulkInsertState();
+		target->relInfo = makeNode(ResultRelInfo);
+		InitResultRelInfo(target->relInfo, target->rel, 0, NULL, 0);
+		ExecOpenIndices(target->relInfo, false);
+		target->bistate = GetBulkInsertState();
 	}
 
 	/* table_multi_insert() leaks memory */
@@ -1465,29 +1921,14 @@ FlushHistory(ResultRelVersioning *versioning, EState *estate)
 										 "history rows",
 										 ALLOCSET_DEFAULT_SIZES);
 	MemoryContextSwitchTo(flushcontext);
-	table_multi_insert(versioning->histrel, versioning->slots,
-					   versioning->nslots, estate->es_output_cid, 0,
-					   versioning->bistate);
+	table_multi_insert(target->rel, target->slots, target->nslots,
+					   estate->es_output_cid, 0, target->bistate);
 	MemoryContextSwitchTo(oldcontext);
 	MemoryContextDelete(flushcontext);
 
-	for (int i = 0; i < versioning->nslots; i++)
-	{
-		(void) ExecInsertIndexTuples(versioning->histRelInfo, estate, 0,
-									 versioning->slots[i], NIL, NULL);
-		if (!versioning->import)
-			ExecClearTuple(versioning->slots[i]);
-	}
-
-	/* What the system writes is right, what others give us might not be */
-	for (int i = 0; versioning->import && i < versioning->nslots; i++)
-	{
-		CheckImportedRow(versioning, versioning->slots[i]);
-		ExecClearTuple(versioning->slots[i]);
-	}
-
-	versioning->nslots = 0;
-	versioning->nbytes = 0;
+	for (int i = 0; i < target->nslots; i++)
+		(void) ExecInsertIndexTuples(target->relInfo, estate, 0,
+									 target->slots[i], NIL, NULL);
 }
 
 /*
@@ -1512,16 +1953,7 @@ ExecVersioningClose(EState *estate)
 	foreach_ptr(ResultRelVersioning, versioning,
 				estate->es_versioned_result_relations)
 	{
-		Assert(versioning->nslots == 0);
-
-		if (versioning->histRelInfo)
-		{
-			ExecCloseIndices(versioning->histRelInfo);
-			FreeBulkInsertState(versioning->bistate);
-		}
-		foreach_ptr(HistoryKey, key, versioning->keys)
-			index_close(key->index, NoLock);
-		table_close(versioning->histrel, NoLock);
+		CloseHistory(versioning->history);
 		versioning->resultRelInfo->ri_Versioning = NULL;
 	}
 	estate->es_versioned_result_relations = NIL;

@@ -806,10 +806,10 @@ SELECT svconflict FROM pg_system_versioning WHERE svrelid = 'sv_short'::regclass
 
 ALTER TABLE sv_short SET SYSTEM VERSIONING (HISTORY TABLE foo);
 ERROR:  table "sv_short" already has system versioning
-DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
+DETAIL:  Only TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, and HISTORY FROM can be changed.
 ALTER TABLE sv_short SET SYSTEM VERSIONING;
 ERROR:  table "sv_short" already has system versioning
-DETAIL:  Only TIME CONFLICT and HISTORY FROM can be changed.
+DETAIL:  Only TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, and HISTORY FROM can be changed.
 -- existing tables
 CREATE TABLE sv_alter (id int PRIMARY KEY, x text);
 INSERT INTO sv_alter VALUES (1, 'a'), (2, 'b');

@@ -1947,6 +1947,45 @@ pg_stat_gssapi| SELECT pid,
     gss_delegation AS credentials_delegated
    FROM pg_stat_get_activity(NULL::integer) s(datid, pid, usesysid, application_name, state, query, wait_event_type, wait_event, xact_start, query_start, backend_start, state_change, client_addr, client_hostname, client_port, backend_xid, backend_xmin, backend_type, ssl, sslversion, sslcipher, sslbits, ssl_client_dn, ssl_client_serial, ssl_issuer_dn, gss_auth, gss_princ, gss_enc, gss_delegation, leader_pid, query_id)
   WHERE (client_port IS NOT NULL);
+pg_stat_history| SELECT c.oid AS relid,
+    n.nspname AS schemaname,
+    c.relname,
+    h.oid AS histrelid,
+    hn.nspname AS histschemaname,
+    h.relname AS histrelname,
+    s.partitions,
+    s.n_tup_ins,
+    s.n_tup_upd,
+    s.n_tup_del,
+    s.n_live_tup,
+    s.n_dead_tup,
+        CASE
+            WHEN (h.relkind = 'p'::"char") THEN pg_stat_get_live_tuples(p.partdefid)
+            ELSE NULL::bigint
+        END AS n_default_tup,
+    s.total_size,
+    pg_stat_get_history_start(h.oid) AS oldest_version,
+    ( SELECT max(e.hetime) AS max
+           FROM pg_history_erasure e
+          WHERE ((e.herelid = c.oid) AND (e.hekind = 'm'::"char"))) AS last_expiry
+   FROM ((((((pg_system_versioning v
+     JOIN pg_class c ON ((c.oid = v.svrelid)))
+     JOIN pg_class h ON ((h.oid = v.svhistrelid)))
+     LEFT JOIN pg_namespace n ON ((n.oid = c.relnamespace)))
+     LEFT JOIN pg_namespace hn ON ((hn.oid = h.relnamespace)))
+     LEFT JOIN pg_partitioned_table p ON ((p.partrelid = h.oid)))
+     CROSS JOIN LATERAL ( SELECT count(*) FILTER (WHERE (t.relid <> v.svhistrelid)) AS partitions,
+            (sum(pg_stat_get_tuples_inserted(t.relid)))::bigint AS n_tup_ins,
+            (sum(pg_stat_get_tuples_updated(t.relid)))::bigint AS n_tup_upd,
+            (sum(pg_stat_get_tuples_deleted(t.relid)))::bigint AS n_tup_del,
+            (sum(pg_stat_get_live_tuples(t.relid)))::bigint AS n_live_tup,
+            (sum(pg_stat_get_dead_tuples(t.relid)))::bigint AS n_dead_tup,
+            (sum(pg_total_relation_size((t.relid)::regclass)))::bigint AS total_size
+           FROM ( SELECT v.svhistrelid AS relid
+                UNION ALL
+                 SELECT i.inhrelid
+                   FROM pg_inherits i
+                  WHERE (i.inhparent = v.svhistrelid)) t) s);
 pg_stat_io| SELECT backend_type,
     object,
     context,
