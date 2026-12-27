@@ -56,22 +56,20 @@
  */
 static TimestampTz XactSystemTime = 0;
 
+/*
+ * How many times something has made use of it.  As long as this is 0, nobody
+ * can have seen the system time, so we may still take a later one.
+ */
+static uint64 XactSystemTimeUses = 0;
 
 /*
- * GetSystemTime
- *		Return the system time of the current transaction, assigning it if
- *		that hasn't happened yet.
- *
- * Call this only if the transaction is about to write.  The system time
- * survives the rollback of a subtransaction.
+ * AssignSystemTime
+ *		Take the current time as system time, but one after "last".
  */
-TimestampTz
-GetSystemTime(void)
+static void
+AssignSystemTime(TimestampTz last)
 {
 	TimestampTz now;
-
-	if (XactSystemTime != 0)
-		return XactSystemTime;
 
 	if (IsInParallelMode())
 		ereport(ERROR,
@@ -88,12 +86,98 @@ GetSystemTime(void)
 	LWLockAcquire(SystemTimeLock, LW_SHARED);
 	now = GetCurrentTimestamp();
 	now = Max(now, TransamVariables->lastSystemTimeHorizon);
+	now = Max(now, last + 1);
 	MyProc->systemTime = now;
 	LWLockRelease(SystemTimeLock);
 
 	XactSystemTime = now;
+}
 
-	return now;
+/*
+ * GetSystemTime
+ *		Return the system time of the current transaction, assigning it if
+ *		that hasn't happened yet.
+ *
+ * Call this only if the transaction is about to write.  The system time
+ * survives the rollback of a subtransaction.  It is fixed from now on, unless
+ * the caller takes that back with ReleaseSystemTimeUse().
+ */
+TimestampTz
+GetSystemTime(void)
+{
+	(void) PeekSystemTime();
+	XactSystemTimeUses++;
+
+	return XactSystemTime;
+}
+
+/*
+ * PeekSystemTime
+ *		Like GetSystemTime, but don't fix the system time.
+ *
+ * The result may only be used for comparisons.
+ */
+TimestampTz
+PeekSystemTime(void)
+{
+	if (XactSystemTime == 0)
+		AssignSystemTime(0);
+
+	return XactSystemTime;
+}
+
+/*
+ * RenewSystemTime
+ *		Try to get a system time later than the given one.
+ *
+ * This is possible only as long as the system time of the current transaction
+ * hasn't been used for anything.  Then the transaction looks as if it had
+ * started to write only now.  Returns false otherwise.
+ */
+bool
+RenewSystemTime(TimestampTz last)
+{
+	if (XactSystemTimeUses != 0)
+		return false;
+
+	AssignSystemTime(last);
+
+	return true;
+}
+
+/*
+ * GetSystemTimeUses
+ *		Return a token for the latest call of GetSystemTime().
+ */
+uint64
+GetSystemTimeUses(void)
+{
+	return XactSystemTimeUses;
+}
+
+/*
+ * ReleaseSystemTimeUse
+ *		Tell that the system time wasn't written anywhere after all.
+ *
+ * "use" comes from GetSystemTimeUses().  If there have been other uses since
+ * then, this does nothing, which is always safe.
+ */
+void
+ReleaseSystemTimeUse(uint64 use)
+{
+	if (use != 0 && use == XactSystemTimeUses)
+		XactSystemTimeUses--;
+}
+
+/*
+ * ResetSystemTimeUses
+ *		Take back all uses since GetSystemTimeUses() has returned "uses".
+ */
+void
+ResetSystemTimeUses(uint64 uses)
+{
+	Assert(uses <= XactSystemTimeUses);
+	XactSystemTimeUses = uses;
 }
 
 /*
@@ -122,7 +206,7 @@ AdvanceSystemTime(TimestampTz t)
 TimestampTz
 GetInitialSystemTime(void)
 {
-	(void) GetSystemTime();
+	(void) PeekSystemTime();
 
 	return MyProc->systemTime;
 }
@@ -151,6 +235,7 @@ void
 AtEOXact_SystemTime(void)
 {
 	XactSystemTime = 0;
+	XactSystemTimeUses = 0;
 }
 
 /*
@@ -190,7 +275,8 @@ pg_system_time(PG_FUNCTION_ARGS)
 	if (XactSystemTime == 0)
 		PG_RETURN_NULL();
 
-	PG_RETURN_TIMESTAMPTZ(XactSystemTime);
+	/* Now somebody knows it */
+	PG_RETURN_TIMESTAMPTZ(GetSystemTime());
 }
 
 /*

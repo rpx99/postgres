@@ -17,6 +17,11 @@
 #include "datatype/timestamp.h"
 
 extern TimestampTz GetSystemTime(void);
+extern TimestampTz PeekSystemTime(void);
+extern bool RenewSystemTime(TimestampTz last);
+extern uint64 GetSystemTimeUses(void);
+extern void ReleaseSystemTimeUse(uint64 use);
+extern void ResetSystemTimeUses(uint64 uses);
 extern TimestampTz GetInitialSystemTime(void);
 extern void AdvanceSystemTime(TimestampTz t);
 extern bool SystemTimeHasAdvanced(void);
