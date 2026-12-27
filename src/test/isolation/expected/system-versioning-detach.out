@@ -1,0 +1,39 @@
+Parsed test spec with 2 sessions
+
+starting permutation: b1 upd1 detach2 sel1 c1 identity
+step b1: BEGIN;
+step upd1: UPDATE d2 SET x = 'd';
+step detach2: ALTER TABLE d1 DETACH PARTITION d11;
+step sel1: SELECT count(*) FROM d;
+count
+-----
+    2
+(1 row)
+
+step c1: COMMIT;
+step identity: SELECT relname, relreplident FROM pg_class WHERE relname IN ('d_history', 'd11_history') ORDER BY relname;
+relname    |relreplident
+-----------+------------
+d11_history|f           
+d_history  |f           
+(2 rows)
+
+
+starting permutation: b1 upd1 sel1 c1 detach2 identity
+step b1: BEGIN;
+step upd1: UPDATE d2 SET x = 'd';
+step sel1: SELECT count(*) FROM d;
+count
+-----
+    3
+(1 row)
+
+step c1: COMMIT;
+step detach2: ALTER TABLE d1 DETACH PARTITION d11;
+step identity: SELECT relname, relreplident FROM pg_class WHERE relname IN ('d_history', 'd11_history') ORDER BY relname;
+relname    |relreplident
+-----------+------------
+d11_history|f           
+d_history  |i           
+(2 rows)
+

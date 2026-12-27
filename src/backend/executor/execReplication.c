@@ -1025,7 +1025,7 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		bool		conflict = false;
 
 		if (write_history)
-			ExecVersioningBeginChange(resultRelInfo, estate, tid);
+			ExecVersioningBeginChange(resultRelInfo, estate, tid, false);
 
 		/* Compute stored generated columns */
 		if (rel->rd_att->constr &&
@@ -1113,7 +1113,7 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 	if (!skip_tuple)
 	{
 		if (write_history)
-			ExecVersioningBeginChange(resultRelInfo, estate, tid);
+			ExecVersioningBeginChange(resultRelInfo, estate, tid, false);
 
 		/* OK, delete the tuple */
 		simple_table_tuple_delete(rel, tid, estate->es_snapshot);

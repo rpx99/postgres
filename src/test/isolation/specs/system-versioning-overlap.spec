@@ -2,7 +2,7 @@
 #
 # One command replaces several rows, and has to advance its system time for the
 # last one.  All of the new rows must begin when the old versions end.  If that
-# is too late for some of them, the history needs a version for the time between.
+# is too late for some of them, the command fails.
 
 setup
 {
@@ -15,7 +15,7 @@ setup
     WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
   INSERT INTO t VALUES ('[1,1]', '2020-01-01', '2021-01-01', 0);
 
-  CREATE TABLE u (id int4range, f date, t date, x int CONSTRAINT x_check CHECK (counted(x)),
+  CREATE TABLE u (id int4range, f date, t date, x int CONSTRAINT x_check CHECK (counted(x) AND x >= 0),
     days int GENERATED ALWAYS AS (t - f) STORED, PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS))
     WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
   INSERT INTO u VALUES ('[1,1]', '2020-01-01', '2020-06-01', 0);
@@ -26,12 +26,21 @@ setup
   CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (MINVALUE) TO ('[2,2]');
   CREATE TABLE p2 PARTITION OF p FOR VALUES FROM ('[2,2]') TO (MAXVALUE);
   INSERT INTO p VALUES ('[1,1]', '2020-01-01', '2020-06-01', 0);
+
+  -- with a key that doesn't allow to split rows, not even in the history
+  CREATE TABLE w (id int4range, f date, t date, code text UNIQUE,
+    PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS))
+    WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+  INSERT INTO w VALUES ('[1,1]', '2020-01-01', '2020-06-01', 'a'), ('[2,2]', '2020-01-01', '2020-06-01', 'b');
+  -- redirects what is left of row a
+  CREATE FUNCTION redirect() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN IF NEW.code = 'a' THEN NEW.id = '[2,2]'; END IF; RETURN NEW; END $$;
 }
 
 teardown
 {
-  DROP TABLE t, u, p, tick;
-  DROP FUNCTION counted;
+  DROP TABLE t, u, p, w, tick;
+  DROP FUNCTION counted, redirect;
   DROP SEQUENCE checks;
 }
 
@@ -79,6 +88,27 @@ step move1portion
 {
   UPDATE p FOR PORTION OF v FROM '2020-02-01' TO '2020-03-01' SET id = '[2,2]' WHERE id = '[1,1]';
 }
+step sp1			{ SAVEPOINT s; }
+step rep1negative
+{
+  INSERT INTO u VALUES ('[1,1]', '2020-02-01', '2020-08-01', -1) ON OVERLAP REPLACE;
+}
+step rb1			{ ROLLBACK TO s; }
+step time1		{ SELECT pg_system_time() = max(sys_start) AS same_time FROM tick; }
+step upd1w		{ UPDATE w SET f = '2020-01-02' WHERE code = 'a'; }
+step rep1w
+{
+  INSERT INTO w VALUES ('[1,1]', '2020-02-01', '2020-08-01', 'c') ON OVERLAP REPLACE;
+}
+step rep1wtwo
+{
+  INSERT INTO w VALUES ('[1,1]', '2020-02-01', '2020-03-01', 'c'), ('[2,2]', '2020-02-01', '2020-08-01', 'd'),
+    ('[1,1]', '2020-04-01', '2020-05-01', 'e') ON OVERLAP REPLACE;
+}
+step trig1
+{
+  CREATE TRIGGER redirect BEFORE INSERT ON w FOR EACH ROW EXECUTE FUNCTION redirect();
+}
 step c1			{ COMMIT; }
 
 session s2
@@ -86,6 +116,9 @@ step ins2		{ INSERT INTO t VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0); }
 step ins2u		{ INSERT INTO u VALUES ('[1,1]', '2020-06-01', '2021-01-01', 0); }
 step del2u		{ DELETE FROM u WHERE f = '2020-06-01'; }
 step other2		{ INSERT INTO p VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0); }
+step ins2w		{ INSERT INTO w VALUES ('[1,1]', '2020-06-01', '2021-01-01', 'f'); }
+step upd2w		{ UPDATE w SET code = 'g' WHERE code = 'b'; }
+step del2w		{ DELETE FROM w WHERE code = 'b'; }
 step otherdel2	{ DELETE FROM p WHERE id = '[2,2]'; }
 
 session s3
@@ -113,6 +146,8 @@ step pseamless
     FROM p_history h ORDER BY sys_end, id, f;
 }
 step pcheck		{ SELECT problem FROM pg_check_versioning('p'); }
+step wrows		{ SELECT id, f, t, code, sys_end = 'infinity' AS current FROM w FOR SYSTEM_TIME ALL ORDER BY sys_start, id, f; }
+step wcheck		{ SELECT problem FROM pg_check_versioning('w'); }
 step check		{ SELECT problem FROM pg_check_versioning('t'); }
 
 permutation b1 tick1 ins2 rep1 c1 rows seamless check
@@ -120,7 +155,8 @@ permutation b1 tick1 ins2 rep1rev c1 rows seamless check
 permutation ins2 rep1 rows seamless check
 
 # at the end of old versions, the rows for January to May (152 days) or for
-# the whole year (366 days) must go on
+# the whole year (366 days) must go on.  The first one fails, because the row
+# was already split at the earlier time.
 permutation b1 tick1 ins2u rep1two c1 urows useamless ucheck
 permutation b1 upd1 ins2u rep1one c1 urows useamless ucheck
 permutation b1 upd1 ins2u upd1again c1 urows useamless ucheck
@@ -134,3 +170,11 @@ permutation b1 updp1 other2 otherdel2 move1portion c1 prows pseamless pcheck
 
 # constraints are checked only once
 permutation b1 tick1 ins2u rep1counted c1 checks1
+# if the row isn't valid, the system time stays the same
+permutation b1 tick1 ins2u sp1 rep1negative rb1 time1 c1
+
+# rows are never split for the history
+permutation b1 upd1w ins2w rep1w c1 wrows wcheck
+permutation b1 tick1 upd2w rep1wtwo c1 wrows wcheck
+# a trigger gives a leftover a key with a later history
+permutation trig1 b1 upd1w del2w rep1w c1 wrows wcheck

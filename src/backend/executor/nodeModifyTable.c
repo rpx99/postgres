@@ -170,15 +170,6 @@ typedef struct ReplacedRow
 } ReplacedRow;
 
 /*
- * One of these parts that overlaps the current source row.
- */
-typedef struct TakenPart
-{
-	ReplacedRow *row;
-	void	   *range;
-} TakenPart;
-
-/*
  * Context struct containing output data specific to UPDATE operations.
  */
 typedef struct UpdateContext
@@ -242,15 +233,12 @@ static void ExecInsertLeftover(ModifyTableContext *context,
 							   ResultRelInfo *resultRelInfo,
 							   TupleTableSlot *oldtupleSlot, Datum leftover);
 static void ExecInitOnOverlap(ModifyTableState *mtstate, EState *estate);
-static bool ExecPrepareReplace(ModifyTableContext *context,
-							   ResultRelInfo *resultRelInfo,
-							   TupleTableSlot *slot, List **tids);
+static TimestampTz ExecPrepareReplace(ModifyTableContext *context,
+									  ResultRelInfo *resultRelInfo,
+									  TupleTableSlot *slot, List **tids);
 static void ExecReplaceOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot, List *tids);
-static void ExecFillReplaceGaps(ModifyTableContext *context,
-								ResultRelInfo *resultRelInfo,
-								TupleTableSlot *slot);
 static void ExecInsertReplaceLeftovers(ModifyTableContext *context);
 static bool ExecPrepareFill(ModifyTableContext *context,
 							ResultRelInfo *resultRelInfo,
@@ -1070,6 +1058,7 @@ ExecInsert(ModifyTableContext *context,
 	PartitionTupleRouting *proute = mtstate->mt_partition_tuple_routing;
 	MemoryContext oldContext;
 	List	   *overlaps = NIL;
+	TimestampTz adjusttime = 0;
 
 	/* Temporal leftovers don't overlap anything, they are ordinary inserts */
 	if (context->insertingLeftover)
@@ -1306,15 +1295,25 @@ ExecInsert(ModifyTableContext *context,
 
 		/*
 		 * If this is INSERT ... ON OVERLAP REPLACE, find the rows that we
-		 * have to replace.  This can adjust the system time, and then the new
-		 * row must not start before the old ones end.  We do this now so that
-		 * what follows sees the final row.
+		 * have to replace.  If we have to adjust the system time because of
+		 * them, the new row starts later, too.  What follows has to see the
+		 * final row, but the adjustment must wait until we know that the row
+		 * is acceptable.
 		 */
 		if (onconflict == ONCONFLICT_OVERLAP_REPLACE &&
-			resultRelInfo->ri_NumIndices > 0 &&
-			ExecPrepareReplace(context, resultRelInfo, slot, &overlaps))
-			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
-									   CMD_INSERT);
+			resultRelInfo->ri_NumIndices > 0)
+		{
+			adjusttime = ExecPrepareReplace(context, resultRelInfo, slot,
+											&overlaps);
+			if (adjusttime != 0 &&
+				ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
+			{
+				ExecVersioningBeginReplace(estate, adjusttime);
+				ExecComputeStoredGenerated(resultRelInfo, estate, slot,
+										   CMD_INSERT);
+				ExecVersioningEndReplace(estate);
+			}
+		}
 
 		/*
 		 * If this is INSERT ... ON OVERLAP FILL, find out which parts of the
@@ -1374,6 +1373,9 @@ ExecInsert(ModifyTableContext *context,
 			  resultRelInfo->ri_TrigDesc->trig_insert_before_row)))
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
+		if (adjusttime != 0)
+			ExecVersioningAdjustTime(resultRelInfo, adjusttime);
+
 		if (onconflict != ONCONFLICT_NONE && resultRelInfo->ri_NumIndices > 0)
 		{
 			/* Perform a speculative insertion. */
@@ -1403,30 +1405,8 @@ ExecInsert(ModifyTableContext *context,
 			CHECK_FOR_INTERRUPTS();
 			if (onconflict == ONCONFLICT_OVERLAP_REPLACE)
 			{
-				TimestampTz systemtime = 0;
-
-				if (RelationIsSystemVersioned(resultRelationDesc))
-					systemtime = GetSystemTime();
-
 				/* Get the existing rows out of the way, or fail */
 				ExecReplaceOverlaps(context, resultRelInfo, slot, overlaps);
-
-				/*
-				 * ExecPrepareReplace() has adjusted the system time if that
-				 * was necessary.  But if a BEFORE DELETE trigger has done it
-				 * again, we have to start later, and check the row once more.
-				 */
-				if (RelationIsSystemVersioned(resultRelationDesc) &&
-					systemtime != GetSystemTime() &&
-					ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
-				{
-					ExecComputeStoredGenerated(resultRelInfo, estate, slot,
-											   CMD_INSERT);
-					if (resultRelInfo->ri_WithCheckOptions != NIL)
-						ExecWithCheckOptions(wco_kind, resultRelInfo, slot,
-											 estate);
-					ExecConstraints(resultRelInfo, slot, estate);
-				}
 			}
 			else if (onconflict == ONCONFLICT_OVERLAP_FILL)
 			{
@@ -1552,11 +1532,7 @@ ExecInsert(ModifyTableContext *context,
 			}
 
 			/* Since there was no insertion conflict, we're done */
-			if (onconflict == ONCONFLICT_OVERLAP_REPLACE)
-			{
-				ExecFillReplaceGaps(context, resultRelInfo, slot);
-				list_free_deep(overlaps);
-			}
+			list_free_deep(overlaps);
 		}
 		else
 		{
@@ -2106,17 +2082,17 @@ ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
  *		slot overlaps, as a list of TIDs.
  *
  *		All of them have to end at the same system time, the one when the new
- *		row starts.  So if it has to be adjusted for any of them, do it now.
- *		Returns true if that has happened.
+ *		row starts.  So if it has to be adjusted for any of them, return the
+ *		time that is late enough for all of them, else 0.
  * ----------------------------------------------------------------
  */
-static bool
+static TimestampTz
 ExecPrepareReplace(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 				   TupleTableSlot *slot, List **tids)
 {
 	OnOverlapState *overlap = context->mtstate->mt_onOverlap;
 	EState	   *estate = context->estate;
-	TimestampTz systemtime;
+	TimestampTz result = 0;
 
 	/*
 	 * Look at the rows that were there when the command started.  This
@@ -2124,21 +2100,24 @@ ExecPrepareReplace(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 */
 	*tids = ExecFindOverlaps(resultRelInfo, slot, estate, estate->es_snapshot);
 
-	if (*tids == NIL || !RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-		return false;
+	if (!RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+		return 0;
 
-	systemtime = GetSystemTime();
 	foreach_ptr(ItemPointerData, tid, *tids)
 	{
 		ChangedRowKey key;
 
 		InitChangedRowKey(&key, resultRelInfo, tid);
 		if (hash_search(overlap->oo_replacedHash, &key, HASH_FIND, NULL) == NULL)
-			ExecVersioningPrepareChange(resultRelInfo, estate, tid);
+		{
+			TimestampTz earliest;
+
+			earliest = ExecVersioningPrepareChange(resultRelInfo, estate, tid);
+			result = Max(result, earliest);
+		}
 	}
 
-	return systemtime != GetSystemTime() &&
-		ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED;
+	return result;
 }
 
 /* ----------------------------------------------------------------
@@ -2240,113 +2219,31 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			MemoryContextSwitchTo(oldcxt);
 		}
 
+		/*
+		 * Another source row can have replaced a part of it before the system
+		 * time was adjusted for this one, and then we are too late.  Or a
+		 * BEFORE DELETE trigger has adjusted it just now.
+		 */
+		if (row->start != 0 &&
+			ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
+			ExecVersioningCheckReplacement(resultRelInfo, estate, slot,
+										   row->start);
+
 		/* The new row takes its part of what we have left so far */
 		oldcxt = MemoryContextSwitchTo(overlap->oo_cxt);
 		foreach_ptr(void, part, row->remaining)
-		{
 			remaining = list_concat(remaining,
 									ExecRangeWithoutPortion(mtstate,
 															&overlap->oo_withoutPortion,
 															PointerGetDatum(part),
 															newRange));
-			if (row->start != 0)
-			{
-				TakenPart  *taken = palloc_object(TakenPart);
-
-				taken->row = row;
-				taken->range = part;
-				overlap->oo_takenList = lappend(overlap->oo_takenList, taken);
-			}
-			else
-				pfree(part);
-		}
-		list_free(row->remaining);
+		list_free_deep(row->remaining);
 		row->remaining = remaining;
 		MemoryContextSwitchTo(oldcxt);
 	}
 
 	/* Now nothing should be in the way any more */
 	ExecCheckNoOverlaps(context, resultRelInfo, slot);
-}
-
-/* ----------------------------------------------------------------
- *		ExecFillReplaceGaps
- *
- *		After INSERT ... ON OVERLAP REPLACE has inserted the row in the slot,
- *		see to it that the history has no gap between the rows it replaces and
- *		the new one.
- *
- *		Usually, there is none.  But the new row can start later than another
- *		row that has replaced a part of the same old one.  Or the old row was
- *		written by our own transaction, before its system time was adjusted.
- * ----------------------------------------------------------------
- */
-static void
-ExecFillReplaceGaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
-					TupleTableSlot *slot)
-{
-	ModifyTableState *mtstate = context->mtstate;
-	EState	   *estate = context->estate;
-	OnOverlapState *overlap = mtstate->mt_onOverlap;
-	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
-	TimestampTz end;
-	Datum		newRange;
-	bool		isnull;
-	MemoryContext oldcxt;
-
-	if (overlap->oo_takenList == NIL)
-		return;
-
-	end = GetSystemTime();
-	newRange = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
-	Assert(!isnull);
-
-	oldcxt = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
-	foreach_ptr(TakenPart, taken, overlap->oo_takenList)
-	{
-		if (taken->row->start < end)
-		{
-			List	   *parts = list_make1(taken->range);
-
-			/* The common part is what remains without the rest */
-			foreach_ptr(void, other,
-						ExecRangeWithoutPortion(mtstate, &overlap->oo_withoutPortion,
-												PointerGetDatum(taken->range),
-												newRange))
-			{
-				List	   *common = NIL;
-
-				foreach_ptr(void, part, parts)
-					common = list_concat(common,
-										 ExecRangeWithoutPortion(mtstate,
-																 &overlap->oo_withoutPortion,
-																 PointerGetDatum(part),
-																 PointerGetDatum(other)));
-				parts = common;
-			}
-
-			foreach_ptr(void, part, parts)
-			{
-				TupleTableSlot *gapslot;
-
-				if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
-												   &taken->row->key.tid,
-												   SnapshotAny,
-												   fpoState->fp_Existing))
-					elog(ERROR, "failed to fetch tuple for ON OVERLAP");
-				gapslot = ExecVersioningGapRow(resultRelInfo, estate,
-											   fpoState->fp_Existing);
-				ExecSetRange(fpoState, gapslot, PointerGetDatum(part));
-				ExecVersioningFillGap(resultRelInfo, estate, gapslot,
-									  taken->row->start, end);
-			}
-		}
-		pfree(taken->range);
-		pfree(taken);
-	}
-	list_free(overlap->oo_takenList);
-	overlap->oo_takenList = NIL;
-	MemoryContextSwitchTo(oldcxt);
 }
 
 /* ----------------------------------------------------------------
@@ -2801,7 +2698,9 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	TM_Result	result;
 
 	if (versioned)
-		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
+		ExecVersioningBeginChange(resultRelInfo, estate, tupleid,
+								  changingPart ||
+								  context->mtstate->mt_onOverlap != NULL);
 
 	if (changingPart)
 		options |= TABLE_DELETE_CHANGING_PARTITION;
@@ -3302,8 +3201,6 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 	TupleConversionMap *tupconv_map;
 	bool		tuple_deleted;
 	TupleTableSlot *epqslot = NULL;
-	TimestampTz oldend = 0;
-	Datum		newrange = (Datum) 0;
 
 	context->cpDeletedSlot = NULL;
 	context->cpUpdateReturningSlot = NULL;
@@ -3418,18 +3315,6 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 		}
 	}
 
-	/* The new row has the common part of the old range and the portion */
-	if (mtstate->mt_forPortionOfTarget &&
-		RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-	{
-		AttrNumber	attno = resultRelInfo->ri_forPortionOf->fp_rangeAttno;
-		bool		isnull;
-
-		newrange = slot_getattr(slot, attno, &isnull);
-		Assert(!isnull);
-		newrange = datumCopy(newrange, false, -1);
-	}
-
 	/*
 	 * resultRelInfo is one of the per-relation resultRelInfos.  So we should
 	 * convert the tuple into root's tuple descriptor if needed, since
@@ -3443,33 +3328,13 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 
 	/* Tuple routing starts from the root table. */
 	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-	{
-		oldend = ExecVersioningChangeTime(resultRelInfo);
-		ExecVersioningBeginReplace(estate, oldend);
-	}
+		ExecVersioningBeginReplace(estate,
+								   ExecVersioningChangeTime(resultRelInfo));
 	context->cpUpdateReturningSlot =
 		ExecInsert(context, mtstate->rootResultRelInfo, slot, canSetTag,
 				   inserted_tuple, insert_destrel);
 	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-	{
-		TimestampTz newstart = ExecVersioningEndReplace(estate);
-
-		/*
-		 * If the key has a history in the other partition, the new row can
-		 * start later than we have thought.  Then the old one, or the portion
-		 * of it that we have changed, must not end before that.
-		 */
-		if (oldend < newstart)
-		{
-			TupleTableSlot *gapslot = ExecVersioningGapRow(resultRelInfo,
-														   estate, NULL);
-
-			if (mtstate->mt_forPortionOfTarget)
-				ExecSetRange(resultRelInfo->ri_forPortionOf, gapslot, newrange);
-			ExecVersioningFillGap(resultRelInfo, estate, gapslot,
-								  oldend, newstart);
-		}
-	}
+		ExecVersioningEndReplace(estate);
 
 	/*
 	 * Insert temporal leftovers in FOR PORTION OF.  This can reuse the slots
@@ -3595,7 +3460,7 @@ ExecUpdateAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 */
 lreplace:
 	if (RelationIsSystemVersioned(resultRelationDesc))
-		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
+		ExecVersioningBeginChange(resultRelInfo, estate, tupleid, false);
 
 	/* Fill in GENERATEd columns */
 	ExecUpdatePrepareSlot(resultRelInfo, slot, estate);
