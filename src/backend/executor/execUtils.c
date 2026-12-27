@@ -154,6 +154,8 @@ CreateExecutorState(void)
 	estate->es_top_eflags = 0;
 	estate->es_instrument = 0;
 	estate->es_finished = false;
+	estate->es_changed = false;
+	estate->es_restart = false;
 
 	estate->es_exprcontexts = NIL;
 

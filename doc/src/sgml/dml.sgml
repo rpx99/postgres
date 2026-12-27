@@ -415,20 +415,32 @@ DELETE FROM products
   </para>
 
   <para>
-   A command with <literal>FOR PORTION OF</literal> fails with a serialization
-   error (<literal>SQLSTATE</literal> <literal>40001</literal>) if another
-   transaction updates or deletes one of its target rows after the command has
-   started and then commits.  Unlike for other commands, this happens even in
-   <literal>READ COMMITTED</literal> mode.  The other transaction might have
-   split the row into temporal leftovers, which the waiting command cannot
-   see, so continuing could silently lose changes.  Applications should be
-   prepared to retry the transaction, as described in <xref
+   Another transaction can update or delete one of the target rows of a
+   command with <literal>FOR PORTION OF</literal> after the command has
+   started, and then commit.  It might have split the row into temporal
+   leftovers, which the waiting command cannot see, so continuing could
+   silently lose changes.  In <literal>READ COMMITTED</literal> mode, the
+   command is therefore started over, so that it sees the new rows, provided
+   that it has not changed anything yet.  Otherwise, and in the other isolation
+   levels, it fails with a serialization error (<literal>SQLSTATE</literal>
+   <literal>40001</literal>).  Applications should be prepared to retry the
+   transaction, as described in <xref
    linkend="mvcc-serialization-failure-handling"/>.  If the other transaction
    rolls back, the command proceeds normally.
   </para>
 
   <para>
-   In <literal>READ COMMITTED</literal> mode, most such failures can be avoided
+   A command that is started over evaluates its expressions again, including
+   volatile functions.  It is not started over if it has already changed a row,
+   or if it has called a function or a trigger that ran SQL commands, if it has
+   a data-modifying <literal>WITH</literal> query, or if it uses
+   <literal>WHERE CURRENT OF</literal>.  The same is true if the command is part
+   of a rule or of a function written in SQL, or belongs to a referential
+   action.
+  </para>
+
+  <para>
+   In <literal>READ COMMITTED</literal> mode, most of the remaining failures can be avoided
    by first running a <literal>SELECT FOR UPDATE</literal> matching the same
    criteria (including the targeted portion of application time).  The update
    or delete then starts only after the lock is held, and sees the leftovers

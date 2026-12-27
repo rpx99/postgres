@@ -115,6 +115,9 @@ TidExprListCreate(TidScanState *tidstate)
 
 			tidexpr->cexpr = cexpr;
 			tidstate->tss_isCurrentOf = true;
+
+			/* The cursor would still have the old row after a restart */
+			tidstate->ss.ps.state->es_top_eflags &= ~EXEC_FLAG_RESTARTABLE;
 		}
 		else
 			elog(ERROR, "could not identify CTID expression");

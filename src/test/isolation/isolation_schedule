@@ -141,6 +141,7 @@ test: period-conflict
 test: period-constraint
 test: period-foreign-key
 test: on-overlap
+test: statement-restart
 test: system-versioning
 test: system-versioning-keys
 test: system-versioning-overlap

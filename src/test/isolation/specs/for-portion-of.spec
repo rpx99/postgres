@@ -5,11 +5,11 @@
 # The leftovers from one operation are added too late to be seen by another one
 # that waits for the same row, and EvalPlanQual would only reload the
 # changed-in-common row without finding them.  Therefore an UPDATE/DELETE FOR
-# PORTION OF raises a serialization failure if a target row was concurrently
-# updated or deleted, even in READ COMMITTED mode.  See also
-# for-portion-of-conflict.spec.
+# PORTION OF starts over in READ COMMITTED mode if a target row was concurrently
+# updated or deleted.  See also for-portion-of-conflict.spec and
+# statement-restart.spec.
 #
-# To avoid the failure, one can lock the part of history before changing it
+# To avoid that, one can lock the part of history before changing it
 # (using SELECT FOR UPDATE).  That way the search for rows is late enough to see
 # leftovers from the other session(s).
 #
@@ -151,7 +151,7 @@ permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock202503 s2upd202503 s2c s1q
 # s2 loads the updated row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock20252026 s2upd20252026 s2c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
 
 # With locking first:
@@ -159,14 +159,14 @@ permutation s1rc s2rc s2upd2027 s1upd2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s1upd2025 s1c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd202503 s1upd2025 s2c s1c s1q
 
 # With locking first:
 # s1 overwrites the row from s2 and sees its leftovers
 permutation s1rc s2rc s2lock202503 s2upd202503 s1lock2025 s2c s1upd2025 s1c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd20252026 s1upd2025 s2c s1c s1q
 
 # With locking first:
@@ -196,7 +196,7 @@ permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock202503 s2del202503 s2c s1q
 # s2 loads the updated row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1upd2025 s1c s2lock20252026 s2del20252026 s2c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del2027 s1upd2025 s2c s1c s1q
 
 # With locking first:
@@ -204,7 +204,7 @@ permutation s1rc s2rc s2del2027 s1upd2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock2027 s2del2027 s1lock2025 s2c s1upd2025 s1c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del202503 s1upd2025 s2c s1c s1q
 
 # With locking first:
@@ -212,7 +212,7 @@ permutation s1rc s2rc s2del202503 s1upd2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock202503 s2del202503 s1lock2025 s2c s1upd2025 s1c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del20252026 s1upd2025 s2c s1c s1q
 
 # With locking first:
@@ -242,7 +242,7 @@ permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock202503 s2upd202503 s2c s1q
 # s2 ignores the deleted row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock20252026 s2upd20252026 s2c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd2027 s1del2025 s2c s1c s1q
 
 # With locking first:
@@ -250,7 +250,7 @@ permutation s1rc s2rc s2upd2027 s1del2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock2027 s2upd2027 s1lock2025 s2c s1del2025 s1c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd202503 s1del2025 s2c s1c s1q
 
 # With locking first:
@@ -258,7 +258,7 @@ permutation s1rc s2rc s2upd202503 s1del2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock202503 s2upd202503 s1lock2025 s2c s1del2025 s1c s1q
 
-# s1 (without locking) fails from concurrent update
+# s1 (without locking) starts over after the concurrent update
 permutation s1rc s2rc s2upd20252026 s1del2025 s2c s1c s1q
 
 # With locking first:
@@ -288,7 +288,7 @@ permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock202503 s2del202503 s2c s1q
 # s2 ignores the deleted row and sees its leftovers
 permutation s1rc s2rc s1lock2025 s1del2025 s1c s2lock20252026 s2del20252026 s2c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del2027 s1del2025 s2c s1c s1q
 
 # With locking first:
@@ -296,7 +296,7 @@ permutation s1rc s2rc s2del2027 s1del2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock2027 s2del2027 s1lock2025 s2c s1del2025 s1c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del202503 s1del2025 s2c s1c s1q
 
 # With locking first:
@@ -304,7 +304,7 @@ permutation s1rc s2rc s2del202503 s1del2025 s2c s1c s1q
 # Locking is required or s1 won't see the leftovers.
 permutation s1rc s2rc s2lock202503 s2del202503 s1lock2025 s2c s1del2025 s1c s1q
 
-# s1 (without locking) fails from concurrent delete
+# s1 (without locking) starts over after the concurrent delete
 permutation s1rc s2rc s2del20252026 s1del2025 s2c s1c s1q
 
 # With locking first:

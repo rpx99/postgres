@@ -733,9 +733,12 @@ INSERT INTO <replaceable class="parameter">table_name</replaceable> [ AS <replac
     <literal>REPLACE</literal> and <literal>FILL</literal> decide what to do
     based on the rows that are visible to the command.  If they encounter an
     overlapping row that is not, or if a row to be replaced has been
-    concurrently updated or deleted, they fail with a serialization error at
-    any isolation level, and the transaction should be retried.  A row that
-    another transaction is still inserting makes them wait first.
+    concurrently updated or deleted, they start over with a new snapshot in the
+    Read Committed isolation level.  If that's not possible because the command
+    has already changed something, and in the other isolation levels, they fail
+    with a serialization error, and the transaction should be retried.  See
+    <xref linkend="dml-application-time-update-delete"/> for details.  A row
+    that another transaction is still inserting makes them wait first.
    </para>
 
    <note>

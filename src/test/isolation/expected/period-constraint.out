@@ -400,19 +400,18 @@ step del1: DELETE FROM parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01'
 step upd2: UPDATE child SET v = 'changed'; <waiting ...>
 step c1: COMMIT;
 step upd2: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step c2: COMMIT;
 step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
 			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
-t     |id   |p                      |v  
-------+-----+-----------------------+---
-chain |[1,2)|[01-01-2020,02-01-2020)|   
-chain |[1,2)|[02-01-2020,03-01-2020)|   
-child |[1,2)|[02-01-2020,03-01-2020)|old
-child |[1,2)|[05-01-2020,11-01-2020)|old
-parent|[1,2)|[01-01-2020,03-01-2020)|   
-parent|[1,2)|[05-01-2020,07-01-2020)|   
-parent|[1,2)|[07-01-2020,01-01-2021)|   
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,03-01-2020)|changed
+child |[1,2)|[05-01-2020,11-01-2020)|changed
+parent|[1,2)|[01-01-2020,03-01-2020)|       
+parent|[1,2)|[05-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
 (7 rows)
 
 
@@ -1078,21 +1077,20 @@ step key1: UPDATE parent FOR PORTION OF p FROM '2020-03-01' TO '2020-05-01' SET 
 step upd2: UPDATE child SET v = 'changed'; <waiting ...>
 step c1: COMMIT;
 step upd2: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step c2: COMMIT;
 step show: SELECT 'parent' AS t, id, p, NULL AS v FROM parent UNION ALL SELECT 'child', id, p, v FROM child
 			  UNION ALL SELECT 'chain', id, p, NULL FROM chain ORDER BY t, id, p, v;
-t     |id   |p                      |v  
-------+-----+-----------------------+---
-chain |[1,2)|[01-01-2020,02-01-2020)|   
-chain |[1,2)|[02-01-2020,03-01-2020)|   
-child |[1,2)|[02-01-2020,03-01-2020)|old
-child |[1,2)|[05-01-2020,11-01-2020)|old
-child |[2,3)|[03-01-2020,05-01-2020)|old
-parent|[1,2)|[01-01-2020,03-01-2020)|   
-parent|[1,2)|[05-01-2020,07-01-2020)|   
-parent|[1,2)|[07-01-2020,01-01-2021)|   
-parent|[2,3)|[03-01-2020,05-01-2020)|   
+t     |id   |p                      |v      
+------+-----+-----------------------+-------
+chain |[1,2)|[01-01-2020,02-01-2020)|       
+chain |[1,2)|[02-01-2020,03-01-2020)|       
+child |[1,2)|[02-01-2020,03-01-2020)|changed
+child |[1,2)|[05-01-2020,11-01-2020)|changed
+child |[2,3)|[03-01-2020,05-01-2020)|changed
+parent|[1,2)|[01-01-2020,03-01-2020)|       
+parent|[1,2)|[05-01-2020,07-01-2020)|       
+parent|[1,2)|[07-01-2020,01-01-2021)|       
+parent|[2,3)|[03-01-2020,05-01-2020)|       
 (9 rows)
 
 

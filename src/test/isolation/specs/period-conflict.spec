@@ -4,9 +4,10 @@
 # leftovers.  A command that waits for the old row can't find the leftovers by
 # following the update chain.  On a table with an application-time period, no
 # UPDATE, DELETE or MERGE may silently miss them, with or without FOR PORTION
-# OF.  So each of them must fail with a serialization error at every isolation
-# level if a target row was concurrently changed, and proceed normally if the
-# other transaction rolls back.
+# OF.  So if a target row was concurrently changed, each of them must start over
+# with a new snapshot in READ COMMITTED mode, or fail with a serialization error
+# at the other isolation levels.  They proceed normally if the other transaction
+# rolls back.
 #
 # In each permutation s1 changes the row first and s2 waits for it.
 
@@ -141,7 +142,7 @@ step s2pq { SELECT * FROM pprices ORDER BY id, a; }
 step s2c { COMMIT; }
 step s2r { ROLLBACK; }
 
-# READ COMMITTED: s2 fails if s1 commits
+# READ COMMITTED: s2 starts over if s1 commits, except with a cursor
 permutation s1b s2rc s1upd s2upd s1c s2c s2q
 permutation s1b s2rc s1upd s2del s1c s2c s2q
 permutation s1b s2rc s1upd s2mupd s1c s2c s2q

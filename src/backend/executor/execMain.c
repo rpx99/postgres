@@ -38,6 +38,7 @@
 #include "postgres.h"
 
 #include "access/sysattr.h"
+#include "access/systime.h"
 #include "access/table.h"
 #include "access/tableam.h"
 #include "access/tupconvert.h"
@@ -256,6 +257,7 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 	estate->es_snapshot = RegisterSnapshot(queryDesc->snapshot);
 	estate->es_crosscheck_snapshot = RegisterSnapshot(queryDesc->crosscheck_snapshot);
 	estate->es_top_eflags = eflags;
+	estate->es_systime_uses = GetSystemTimeUses();
 	estate->es_instrument = queryDesc->instrument_options;
 	estate->es_jit_flags = queryDesc->plannedstmt->jitFlags;
 
@@ -612,6 +614,78 @@ ExecutorRewind(QueryDesc *queryDesc)
 	MemoryContextSwitchTo(oldcontext);
 }
 
+
+/*
+ * ExecRestartFlag
+ *		Return EXEC_FLAG_RESTARTABLE if a command may be started over.
+ *
+ * A caller that passes this flag to ExecutorStart() has to look at es_restart
+ * after ExecutorRun().  If it's set, the command has not done anything.  The
+ * caller has to shut down the executor and run the command again with a new
+ * snapshot, as if it had been submitted only now.
+ *
+ * This is for READ COMMITTED mode, where each command has its own snapshot
+ * anyway.  The caller must make sure that nobody else uses that snapshot, that
+ * is, there must be no other queries that belong to the same command.
+ */
+int
+ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
+{
+	if (IsolationUsesXactSnapshot() ||
+		plannedstmt->hasModifyingCTE ||
+		plannedstmt->historyChange != NULL)
+		return 0;
+
+	if (plannedstmt->commandType != CMD_INSERT &&
+		plannedstmt->commandType != CMD_UPDATE &&
+		plannedstmt->commandType != CMD_DELETE &&
+		plannedstmt->commandType != CMD_MERGE)
+		return 0;
+
+	/* These can cope with being started twice */
+	if (plannedstmt->hasReturning &&
+		dest->mydest != DestNone &&
+		dest->mydest != DestTuplestore &&
+		dest->mydest != DestSPI)
+		return 0;
+
+	return EXEC_FLAG_RESTARTABLE;
+}
+
+/*
+ * ExecRequestRestart
+ *		Try to start the current command over because of a concurrent change.
+ *
+ * Returns false if that's not possible, and the caller has to raise an error.
+ * Otherwise the caller must return as quickly as possible, without changing
+ * anything.
+ *
+ * It isn't possible if the command has stored a change already, or if it has
+ * called a function or trigger that has done so.  We recognize the latter by
+ * the command counter: our own command ID was marked as used at the start, so
+ * the next command inside of a function has got another one.  Queries that
+ * don't change anything have that effect too if the function is volatile, but
+ * that's just a missed opportunity.
+ */
+bool
+ExecRequestRestart(EState *estate)
+{
+	if (estate->es_restart)
+		return true;
+
+	if (!(estate->es_top_eflags & EXEC_FLAG_RESTARTABLE) ||
+		estate->es_changed ||
+		estate->es_processed != 0 ||
+		GetCurrentCommandId(false) != estate->es_output_cid)
+		return false;
+
+	/* Nothing was written with our system time, either */
+	ResetSystemTimeUses(estate->es_systime_uses);
+
+	estate->es_restart = true;
+
+	return true;
+}
 
 /*
  * ExecCheckPermissions
