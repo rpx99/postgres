@@ -1817,7 +1817,11 @@ Included in publications:
       FULL</literal>.  There is nothing that corresponds to <literal>REPLICA
       IDENTITY USING INDEX</literal>.  So if a row filter uses columns that are
       not part of the primary key, old versions can only be deleted or redacted
-      with <literal>REPLICA IDENTITY FULL</literal>.
+      with <literal>REPLICA IDENTITY FULL</literal>.  When the last partition
+      with <literal>REPLICA IDENTITY FULL</literal> is detached while others
+      are changing the table, the history can keep <literal>FULL</literal>.
+      <literal>ALTER TABLE ... REPLICA IDENTITY DEFAULT</literal> for the table
+      sets it right.
      </para>
     </listitem>
 

@@ -3306,7 +3306,7 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
         and moves rows from the default partition to the right one.  Unlike
         autovacuum, it doesn't leave old versions for up to a day, and waits
         for locks as long as it takes.  Don't call it in a transaction that
-        has used the table before, because then it can get into a <link
+        has used the table or its history before, because then it can get into a <link
         linkend="locking-deadlocks">deadlock</link> with a transaction that
         has changed the table and wants to alter it.  It needs the
         <literal>MAINTAIN</literal> privilege on the table.

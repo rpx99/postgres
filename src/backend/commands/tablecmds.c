@@ -594,7 +594,7 @@ static Oid	FindHistoryTable(Relation rel, RangeVar *histrel);
 static void CheckHistoryTable(Relation rel, Relation histrel);
 static void CheckHistoryTableIndexes(Relation histrel);
 static bool IsPrimaryKeyIndex(Oid indexoid);
-static void SetHistoryReplicaIdentity(Oid relid, Oid histrelid);
+static bool SetHistoryReplicaIdentity(Oid relid, Oid histrelid, bool nowait);
 static void relation_mark_replica_identity(Relation rel, char ri_type,
 										   Oid indexOid, bool is_internal);
 static bool IsHistoryRewritten(List *wqueue, Oid histrelid);
@@ -6126,8 +6126,8 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 					elog(ERROR, "cache lookup failed for system versioning of relation %u",
 						 RelationGetRelid(rel));
 				CommandCounterIncrement();
-				SetHistoryReplicaIdentity(versioning.svrelid,
-										  versioning.svhistrelid);
+				(void) SetHistoryReplicaIdentity(versioning.svrelid,
+												 versioning.svhistrelid, false);
 			}
 			break;
 		case AT_EnableRowSecurity:
@@ -12109,7 +12109,7 @@ CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt)
 	foreach_oid(indexoid, RelationGetIndexList(rel))
 		(void) CreateHistoryKeyIndex(rel, histrelid, indexoid, valid, adopt,
 									 false);
-	SetHistoryReplicaIdentity(relid, histrelid);
+	(void) SetHistoryReplicaIdentity(relid, histrelid, false);
 
 	stmt = makeNode(IndexStmt);
 	stmt->accessMethod = "brin";
@@ -12300,7 +12300,7 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 								 valid && !rel->rd_rel->relispartition,
 								 false, skip_build);
 	if (valid && !rel->rd_rel->relispartition && IsPrimaryKeyIndex(indexoid))
-		SetHistoryReplicaIdentity(versioning.svrelid, versioning.svhistrelid);
+		(void) SetHistoryReplicaIdentity(versioning.svrelid, versioning.svhistrelid, false);
 
 	return valid && rewrite;
 }
@@ -12445,18 +12445,42 @@ IsPrimaryKeyIndex(Oid indexoid)
  *
  * If the table or a partition has REPLICA IDENTITY FULL, so has the history,
  * because row filters can then use any column.
+ *
+ * If "nowait" is true and the tables can't be locked at once, does nothing
+ * and returns false.
  */
-static void
-SetHistoryReplicaIdentity(Oid relid, Oid histrelid)
+static bool
+SetHistoryReplicaIdentity(Oid relid, Oid histrelid, bool nowait)
 {
 	Relation	histrel;
 	Oid			identity = InvalidOid;
 	bool		full = false;
 
-	foreach_oid(partrelid, find_all_inheritors(relid, AccessShareLock, NULL))
+	if (nowait)
+	{
+		if (!ConditionalLockRelationOid(relid, AccessShareLock) ||
+			!ConditionalLockRelationOid(histrelid, ShareRowExclusiveLock))
+			return false;
+		foreach_oid(partrelid, find_all_inheritors(histrelid, NoLock, NULL))
+		{
+			if (!ConditionalLockRelationOid(partrelid, ShareRowExclusiveLock))
+				return false;
+		}
+	}
+
+	/*
+	 * Whoever changes the replica identity of a partition has to lock the
+	 * history after that.  So if we have locked it already, we don't need
+	 * locks on the partitions.  Those that are gone don't matter.
+	 */
+	foreach_oid(partrelid, find_all_inheritors(relid,
+											   nowait ? NoLock : AccessShareLock,
+											   NULL))
 	{
 		HeapTuple	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(partrelid));
 
+		if (!HeapTupleIsValid(tuple) && nowait)
+			continue;
 		if (!HeapTupleIsValid(tuple))
 			elog(ERROR, "cache lookup failed for relation %u", partrelid);
 		if (((Form_pg_class) GETSTRUCT(tuple))->relreplident == REPLICA_IDENTITY_FULL)
@@ -12502,6 +12526,8 @@ SetHistoryReplicaIdentity(Oid relid, Oid histrelid)
 		if (partrelid != histrelid)
 			CopyHistoryReplicaIdentity(histrelid, partrelid);
 	}
+
+	return true;
 }
 
 /*
@@ -13442,8 +13468,8 @@ AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
 
 	CreatePartitionHistoryIndexes(wqueue, partitions,
 								  rootversioning.svhistrelid, false);
-	SetHistoryReplicaIdentity(rootversioning.svrelid,
-							  rootversioning.svhistrelid);
+	(void) SetHistoryReplicaIdentity(rootversioning.svrelid,
+									 rootversioning.svhistrelid, false);
 }
 
 /*
@@ -13582,10 +13608,14 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 
 	/*
 	 * If only this partition had REPLICA IDENTITY FULL, the other history
-	 * doesn't need that any more.
+	 * doesn't need that any more.  But others can have changed it by way of
+	 * partitions that we haven't locked, and want to lock ours next.  Then
+	 * leave it as it is, because waiting for them would be a deadlock, and
+	 * FULL is merely more than necessary.
 	 */
 	if (isfull)
-		SetHistoryReplicaIdentity(versioning->svrelid, versioning->svhistrelid);
+		(void) SetHistoryReplicaIdentity(versioning->svrelid,
+										 versioning->svhistrelid, true);
 }
 
 /*
