@@ -158,7 +158,8 @@ SELECT * FROM stored_past ORDER BY id;
 SELECT gone, vip FROM "Old orders", cust_history ORDER BY 1, 2;
 SELECT *, tableoid::regclass FROM part_hist_old ORDER BY id, sys_end;
 SELECT svrelid::regclass, problem, relation, row_id, other_relation, other_row_id
-  FROM pg_system_versioning, pg_check_versioning(svrelid);
+  FROM pg_system_versioning, pg_check_versioning(svrelid)
+  ORDER BY svrelid::regclass::text COLLATE "C", 2, 3, 4;
 }
 	  if $history;
 	$sql .= q{
