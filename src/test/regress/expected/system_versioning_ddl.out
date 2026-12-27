@@ -717,4 +717,51 @@ Indexes:
 History of system-versioned table: svd
 
 DROP TABLE svd;
+--
+-- DROP SYSTEM VERSIONING together with changes that would rewrite the history
+--
+CREATE TABLE svd (id int PRIMARY KEY, a int, b text) WITH SYSTEM VERSIONING;
+INSERT INTO svd VALUES (1, 40000, 'x'), (2, 5, 'y');
+DELETE FROM svd WHERE id = 1;
+ALTER TABLE svd ALTER a TYPE smallint, DROP SYSTEM VERSIONING KEEP HISTORY;	-- fail
+ERROR:  smallint out of range
+ALTER TABLE svd ALTER a TYPE smallint, DROP SYSTEM VERSIONING DROP HISTORY;
+SELECT id, a, pg_typeof(a), b, to_regclass('svd_history') FROM svd;
+ id | a | pg_typeof | b | to_regclass 
+----+---+-----------+---+-------------
+  2 | 5 | smallint  | y | 
+(1 row)
+
+ALTER TABLE svd SET SYSTEM VERSIONING;
+UPDATE svd SET a = 6;
+ALTER TABLE svd DROP SYSTEM VERSIONING DROP HISTORY, SET SYSTEM VERSIONING,
+  ALTER a TYPE text USING a || '!', DROP COLUMN b, ADD COLUMN c int DEFAULT 7, ADD CHECK (id > 0);
+UPDATE svd SET c = 8;
+SELECT id, a, c FROM svd FOR SYSTEM_TIME ALL ORDER BY sys_start;
+ id | a  | c 
+----+----+---
+  2 | 6! | 7
+  2 | 6! | 8
+(2 rows)
+
+DROP TABLE svd;
+CREATE TABLE svd_p (id int PRIMARY KEY, x int) PARTITION BY RANGE (id) WITH SYSTEM VERSIONING (
+  HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+CREATE TABLE svd_p1 PARTITION OF svd_p FOR VALUES FROM (0) TO (10);
+INSERT INTO svd_p VALUES (1, 70000);
+UPDATE svd_p SET x = 2;
+ALTER TABLE svd_p ALTER x TYPE smallint, DROP SYSTEM VERSIONING DROP HISTORY;
+SELECT id, x, pg_typeof(x) FROM svd_p;
+ id | x | pg_typeof 
+----+---+-----------
+  1 | 2 | smallint
+(1 row)
+
+SELECT count(*) FROM pg_class WHERE relname ~ '^svd_p.*history';
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE svd_p;
 DROP FUNCTION svd_files;

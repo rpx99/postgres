@@ -583,7 +583,8 @@ static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *
 static void CheckVersioningPrivilege(Relation rel, AclMode mode);
 static void CheckHistoryRetentionAll(Oid histrelid);
 static void CheckRetentionForAttach(Relation rel, Relation attachrel);
-static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
+static ObjectAddress ATExecDropSystemVersioning(List **wqueue, Relation rel,
+												bool drop_history);
 static void CheckPartitionVersioning(Relation rel);
 static void CheckPartitionIsLogged(Relation partrel);
 static void CheckNoPartitionForVersioning(Relation rel);
@@ -5919,7 +5920,7 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 												cmd->recurse, lockmode);
 			break;
 		case AT_DropSystemVersioning:	/* DROP SYSTEM VERSIONING */
-			address = ATExecDropSystemVersioning(rel, boolVal(cmd->def));
+			address = ATExecDropSystemVersioning(wqueue, rel, boolVal(cmd->def));
 			break;
 		case AT_SuspendSystemVersioning:	/* SET SYSTEM VERSIONING SUSPEND */
 			address = ATExecSuspendSystemVersioning(rel, true);
@@ -13681,11 +13682,12 @@ CheckVersioningPrivilege(Relation rel, AclMode mode)
  * system time stay in either case.
  */
 static ObjectAddress
-ATExecDropSystemVersioning(Relation rel, bool drop_history)
+ATExecDropSystemVersioning(List **wqueue, Relation rel, bool drop_history)
 {
 	Oid			relid = RelationGetRelid(rel);
 	FormData_pg_system_versioning versioning;
 	Relation	histrel;
+	List	   *histrelids;
 	ObjectAddress address;
 	ObjectAddress histaddress;
 
@@ -13715,8 +13717,9 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 		}
 		SetRelationVersioning(childrelid, RELVERSIONING_NONE);
 	}
-	foreach_oid(histrelid, find_all_inheritors(versioning.svhistrelid,
-											   AccessExclusiveLock, NULL))
+	histrelids = find_all_inheritors(versioning.svhistrelid,
+									 AccessExclusiveLock, NULL);
+	foreach_oid(histrelid, histrelids)
 		SetRelationVersioning(histrelid, RELVERSIONING_NONE);
 	SeparateHistoryTable(relid, histrel);
 	table_close(histrel, NoLock);
@@ -13724,6 +13727,20 @@ ATExecDropSystemVersioning(Relation rel, bool drop_history)
 
 	if (drop_history)
 	{
+		/*
+		 * Other subcommands may have queued work for the history table.
+		 * Forget about that.  Our caller is iterating over the queue, but the
+		 * history table was added after the table itself.
+		 */
+		foreach_ptr(AlteredTableInfo, tab, *wqueue)
+		{
+			if (list_member_oid(histrelids, tab->relid))
+			{
+				Assert(tab->rel == NULL);
+				*wqueue = foreach_delete_current(*wqueue, tab);
+			}
+		}
+
 		ObjectAddressSet(histaddress, RelationRelationId,
 						 versioning.svhistrelid);
 		performDeletion(&histaddress, DROP_RESTRICT, 0);

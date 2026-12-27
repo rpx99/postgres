@@ -3546,6 +3546,9 @@ GetTupleForTrigger(EState *estate,
 				break;
 
 			case TM_Updated:
+				if (!IsolationUsesXactSnapshot() && !follow_updates &&
+					ExecRequestRestart(estate))
+					return false;
 				if (!follow_updates)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
@@ -3554,6 +3557,9 @@ GetTupleForTrigger(EState *estate,
 				break;
 
 			case TM_Deleted:
+				if (!IsolationUsesXactSnapshot() && !follow_updates &&
+					ExecRequestRestart(estate))
+					return false;
 				if (!follow_updates)
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),

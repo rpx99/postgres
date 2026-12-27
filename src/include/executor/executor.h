@@ -71,6 +71,7 @@
 #define EXEC_FLAG_MARK				0x0010	/* need mark/restore */
 #define EXEC_FLAG_SKIP_TRIGGERS		0x0020	/* skip AfterTrigger setup */
 #define EXEC_FLAG_WITH_NO_DATA		0x0040	/* REFRESH ... WITH NO DATA */
+#define EXEC_FLAG_RESTARTABLE		0x0080	/* caller checks es_restart */
 
 
 /* Hook for plugins to get control in ExecutorStart() */
@@ -239,7 +240,9 @@ ExecGetJunkAttribute(TupleTableSlot *slot, AttrNumber attno, bool *isNull)
  * leftovers.  These are not chained to the row, so we would silently miss
  * them.  So a command that has FOR PORTION OF or ON OVERLAP itself, and any
  * command on a table with an application-time period, must fail with a
- * serialization error at every isolation level.
+ * serialization error at every isolation level.  In READ COMMITTED mode, the
+ * command can be run again with a new snapshot instead if it hasn't changed
+ * anything yet, see ExecRequestRestart().
  *
  * So must ERASE, because the other command has added an old version to the
  * history that we cannot see and would leave behind.
@@ -268,6 +271,8 @@ extern void standard_ExecutorFinish(QueryDesc *queryDesc);
 extern void ExecutorEnd(QueryDesc *queryDesc);
 extern void standard_ExecutorEnd(QueryDesc *queryDesc);
 extern void ExecutorRewind(QueryDesc *queryDesc);
+extern int	ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest);
+extern bool ExecRequestRestart(EState *estate);
 extern bool ExecCheckPermissions(List *rangeTable,
 								 List *rteperminfos, bool ereport_on_violation);
 extern bool ExecCheckOneRelPerms(RTEPermissionInfo *perminfo);

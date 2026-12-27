@@ -1189,6 +1189,8 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       are checked at the end of each command instead of for each row.  So a
       single command can move the boundary between adjacent rows.  Such a
       constraint can still be referenced by a foreign key.
+      The start and end columns of the period can't be other columns of the
+      constraint, since that would allow overlaps.
      </para>
 
      <para>

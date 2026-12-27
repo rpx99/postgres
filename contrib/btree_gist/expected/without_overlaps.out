@@ -90,3 +90,23 @@ INSERT INTO temporal_fk_rng2rng VALUES
   (5, '[2000-01-01,2002-01-01)', 2);
 ERROR:  insert or update on table "temporal_fk_rng2rng" violates foreign key constraint "temporal_fk_rng2rng_fk"
 DETAIL:  Key (parent_id, valid_at)=(2, [01-01-2000,01-01-2002)) is not present in table "temporal_rng".
+--
+-- The start or end of the period can't be another part of the same key
+--
+CREATE TABLE temporal_own (id int, d1 date, d2 date, PERIOD FOR p (d1, d2),
+  PRIMARY KEY (id, d1, p WITHOUT OVERLAPS));  -- fail
+ERROR:  key with period "p" cannot contain column "d1"
+DETAIL:  The column is the start or the end of the period.
+CREATE TABLE temporal_own (id int, d1 date, d2 date, r daterange, PERIOD FOR p (d1, d2),
+  UNIQUE (d1, r WITHOUT OVERLAPS), UNIQUE (id, d1));
+ALTER TABLE temporal_own ADD UNIQUE (d2, p WITHOUT OVERLAPS);  -- fail
+ERROR:  key with period "p" cannot contain column "d2"
+DETAIL:  The column is the start or the end of the period.
+ALTER TABLE temporal_own DROP PERIOD FOR p;
+ALTER TABLE temporal_own ADD PERIOD FOR p (d1, d2), ADD UNIQUE (d1, d2, p WITHOUT OVERLAPS);  -- fail
+NOTICE:  table "temporal_own" has a period but no system versioning
+DETAIL:  Corrections of past values will overwrite the old values without a trace.
+HINT:  Use ALTER TABLE ... SET SYSTEM VERSIONING to keep the old values.
+ERROR:  key with period "p" cannot contain column "d1"
+DETAIL:  The column is the start or the end of the period.
+DROP TABLE temporal_own;

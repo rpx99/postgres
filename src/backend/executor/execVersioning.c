@@ -215,6 +215,8 @@ typedef struct ResultRelVersioning
 	bool		own;			/* is it a version of our own transaction? */
 	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
+	uint64		timeuse;		/* our use of the system time for a change that
+								 * hasn't succeeded yet, else 0 */
 } ResultRelVersioning;
 
 /*
@@ -940,7 +942,8 @@ ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo, EState *estate,
 		return 0;
 
 	FetchOldRow(versioning, tupleid);
-	if (versioning->own || versioning->oldstart < GetSystemTime())
+	if (versioning->own || versioning->oldstart < PeekSystemTime() ||
+		RenewSystemTime(versioning->oldstart))
 		return 0;
 	return versioning->oldstart + 1;
 }
@@ -955,7 +958,7 @@ void
 ExecVersioningAdjustTime(ResultRelInfo *resultRelInfo, TimestampTz systemtime)
 {
 	/* Something else can have moved on even further in the meantime */
-	if (systemtime <= GetSystemTime())
+	if (systemtime <= PeekSystemTime())
 		return;
 
 	AdvanceSystemTime(systemtime);
@@ -1033,18 +1036,30 @@ ExecVersioningAdjusts(ResultRelInfo *resultRelInfo, EState *estate)
  * current one.  This doesn't adjust it yet.  Before the row is changed, call
  * ExecVersioningAcceptRow() for its new version, or ExecVersioningAdjustTime()
  * with the result of ExecVersioningChangeTime() if there is none.
+ *
+ * There is no conflict if the transaction hasn't written anything with its
+ * system time yet.  It just gets a new one then.
  */
 void
 ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 						  ItemPointer tupleid, bool replace)
 {
 	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
-	TimestampTz systemtime = GetSystemTime();
+	TimestampTz systemtime;
+
+	/* The last attempt, if any, has failed */
+	ExecVersioningAbandonChange(resultRelInfo);
+
+	FetchOldRow(versioning, tupleid);
+
+	if (!versioning->own && versioning->oldstart >= PeekSystemTime())
+		(void) RenewSystemTime(versioning->oldstart);
+
+	systemtime = GetSystemTime();
+	versioning->timeuse = GetSystemTimeUses();
 
 	if (replace)
 		systemtime = Max(systemtime, estate->es_versioning_start);
-
-	FetchOldRow(versioning, tupleid);
 
 	if (!versioning->own && versioning->oldstart >= systemtime)
 	{
@@ -1059,6 +1074,24 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 		versioning->newstart = versioning->oldstart;
 	else
 		versioning->newstart = systemtime;
+}
+
+/*
+ * ExecVersioningAbandonChange
+ *		Forget about the change announced with ExecVersioningBeginChange.
+ *
+ * Call this if the row was not changed after all.
+ */
+void
+ExecVersioningAbandonChange(ResultRelInfo *resultRelInfo)
+{
+	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
+
+	if (versioning == NULL)
+		return;
+
+	ReleaseSystemTimeUse(versioning->timeuse);
+	versioning->timeuse = 0;
 }
 
 /*
@@ -1120,6 +1153,8 @@ void
 ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 {
 	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
+
+	versioning->timeuse = 0;
 
 	/* It goes on */
 	if (versioning->unchanged)
@@ -1293,7 +1328,7 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 		latest = LatestHistoryEnd(versioning->history, key, slot, start);
 		if (latest != 0)
 		{
-			start = Max(latest, GetSystemTime());
+			start = Max(latest, PeekSystemTime());
 			if (cmdtype == CMD_UPDATE)
 				versioning->newstart = start;
 		}

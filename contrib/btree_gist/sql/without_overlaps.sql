@@ -51,3 +51,15 @@ INSERT INTO temporal_fk_rng2rng VALUES
 -- key exist but is partly outside range
 INSERT INTO temporal_fk_rng2rng VALUES
   (5, '[2000-01-01,2002-01-01)', 2);
+
+--
+-- The start or end of the period can't be another part of the same key
+--
+CREATE TABLE temporal_own (id int, d1 date, d2 date, PERIOD FOR p (d1, d2),
+  PRIMARY KEY (id, d1, p WITHOUT OVERLAPS));  -- fail
+CREATE TABLE temporal_own (id int, d1 date, d2 date, r daterange, PERIOD FOR p (d1, d2),
+  UNIQUE (d1, r WITHOUT OVERLAPS), UNIQUE (id, d1));
+ALTER TABLE temporal_own ADD UNIQUE (d2, p WITHOUT OVERLAPS);  -- fail
+ALTER TABLE temporal_own DROP PERIOD FOR p;
+ALTER TABLE temporal_own ADD PERIOD FOR p (d1, d2), ADD UNIQUE (d1, d2, p WITHOUT OVERLAPS);  -- fail
+DROP TABLE temporal_own;

@@ -17,13 +17,12 @@ step s2updSame:
  <waiting ...>
 step s1c: COMMIT;
 step s2updSame: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2025-01-01,2026-01-01)|    8
+ 1|[2025-01-01,2026-01-01)|   10
  1|[2026-01-01,2030-01-01)|    5
 (3 rows)
 
@@ -45,15 +44,16 @@ step s2updOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2025-01-01,2025-07-01)|    8
+ 1|[2025-07-01,2026-01-01)|   10
+ 1|[2026-01-01,2026-07-01)|   10
+ 1|[2026-07-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1upd s2updOther s1c s2c s2q
@@ -73,15 +73,16 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1upd s2delSame s1c s2c s2q
@@ -100,15 +101,13 @@ step s2delSame:
  <waiting ...>
 step s1c: COMMIT;
 step s2delSame: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2025-01-01,2026-01-01)|    8
  1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+(2 rows)
 
 
 starting permutation: s1b s2rc s1upd s2delOverlap s1c s2c s2q
@@ -127,14 +126,13 @@ step s2delOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
+ 1|[2025-01-01,2025-07-01)|    8
+ 1|[2026-07-01,2030-01-01)|    5
 (3 rows)
 
 
@@ -154,15 +152,15 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1b s2rc s1del s2updSame s1c s2c s2q
@@ -181,7 +179,6 @@ step s2updSame:
  <waiting ...>
 step s1c: COMMIT;
 step s2updSame: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
@@ -207,14 +204,14 @@ step s2updOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
-(2 rows)
+ 1|[2026-01-01,2026-07-01)|   10
+ 1|[2026-07-01,2030-01-01)|    5
+(3 rows)
 
 
 starting permutation: s1b s2rc s1del s2updOther s1c s2c s2q
@@ -233,14 +230,15 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
-(2 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1b s2rc s1del s2delSame s1c s2c s2q
@@ -258,7 +256,6 @@ step s2delSame:
  <waiting ...>
 step s1c: COMMIT;
 step s2delSame: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
@@ -283,13 +280,12 @@ step s2delOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
+ 1|[2026-07-01,2030-01-01)|    5
 (2 rows)
 
 
@@ -308,14 +304,14 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
-(2 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(3 rows)
 
 
 starting permutation: s1b s2rc s1upd s2updSame s1r s2c s2q
@@ -1889,7 +1885,6 @@ step s2updOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2updOverlap: 
@@ -1927,7 +1922,6 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2updOther: 
@@ -1964,7 +1958,6 @@ step s2delOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2delOverlap: 
@@ -1998,7 +1991,6 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2delOther: 
@@ -2033,7 +2025,6 @@ step s2updOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2updOverlap: 
@@ -2068,7 +2059,6 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2updOther: 
@@ -2103,7 +2093,6 @@ step s2delOverlap:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOverlap: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2delOverlap: 
@@ -2135,7 +2124,6 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2r: ROLLBACK;
 step s2rc: BEGIN ISOLATION LEVEL READ COMMITTED;
 step s2delOther: 
@@ -2167,13 +2155,14 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
- 1|[2020-01-01,2030-01-01)|    6
-(1 row)
+ 1|[2020-01-01,2027-01-01)|    6
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    6
+(3 rows)
 
 
 starting permutation: s1b s2rc s1plainupd s2delOther s1c s2c s2q
@@ -2189,13 +2178,13 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
- 1|[2020-01-01,2030-01-01)|    6
-(1 row)
+ 1|[2020-01-01,2027-01-01)|    6
+ 1|[2028-01-01,2030-01-01)|    6
+(2 rows)
 
 
 starting permutation: s1b s2rc s1plaindel s2updOther s1c s2c s2q
@@ -2212,7 +2201,6 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at|price
@@ -2233,7 +2221,6 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at|price
@@ -2314,15 +2301,16 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1trig s1b s2rc s1upd s2delOther s1c s2c s2q
@@ -2345,15 +2333,15 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1trig s1b s2rc s1del s2updOther s1c s2c s2q
@@ -2376,14 +2364,15 @@ step s2updOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2updOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
-(2 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1trig s1b s2rc s1del s2delOther s1c s2c s2q
@@ -2405,14 +2394,14 @@ step s2delOther:
  <waiting ...>
 step s1c: COMMIT;
 step s2delOther: <... completed>
-ERROR:  could not serialize access due to concurrent delete
 step s2c: COMMIT;
 step s2q: SELECT * FROM prices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
- 1|[2026-01-01,2030-01-01)|    5
-(2 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(3 rows)
 
 
 starting permutation: s1trig s1b s2rc s1upd s2updOther s1r s2c s2q
@@ -2790,15 +2779,16 @@ step s2pupd:
  <waiting ...>
 step s1c: COMMIT;
 step s2pupd: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1pupd s2pmove s1c s2c s2pq
@@ -2818,15 +2808,16 @@ step s2pmove:
  <waiting ...>
 step s1c: COMMIT;
 step s2pmove: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|  160
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1pupd s2pdel s1c s2c s2pq
@@ -2845,15 +2836,15 @@ step s2pdel:
  <waiting ...>
 step s1c: COMMIT;
 step s2pdel: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|    8
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1b s2rc s1pmove s2pupd s1c s2c s2pq
@@ -2873,15 +2864,16 @@ step s2pupd:
  <waiting ...>
 step s1c: COMMIT;
 step s2pupd: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|  150
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|   10
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1pmove s2pmove s1c s2c s2pq
@@ -2901,15 +2893,16 @@ step s2pmove:
  <waiting ...>
 step s1c: COMMIT;
 step s2pmove: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|  150
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2027-01-01,2028-01-01)|  160
+ 1|[2028-01-01,2030-01-01)|    5
+(5 rows)
 
 
 starting permutation: s1b s2rc s1pmove s2pdel s1c s2c s2pq
@@ -2928,15 +2921,15 @@ step s2pdel:
  <waiting ...>
 step s1c: COMMIT;
 step s2pdel: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step s2c: COMMIT;
 step s2pq: SELECT * FROM pprices ORDER BY id, valid_at;
 id|valid_at               |price
 --+-----------------------+-----
  1|[2020-01-01,2025-01-01)|    5
  1|[2025-01-01,2026-01-01)|  150
- 1|[2026-01-01,2030-01-01)|    5
-(3 rows)
+ 1|[2026-01-01,2027-01-01)|    5
+ 1|[2028-01-01,2030-01-01)|    5
+(4 rows)
 
 
 starting permutation: s1b s2rc s1pupd s2pupd s1r s2c s2pq

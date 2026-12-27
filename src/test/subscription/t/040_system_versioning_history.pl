@@ -19,8 +19,9 @@ $subscriber->append_conf('postgresql.conf',
 $subscriber->start;
 
 # A table with a primary key, one without, one with an application-time period,
-# a partitioned one, and two with a partitioned history.  The columns are in a
-# different order on the subscriber, and the histories have other partitions.
+# a partitioned one, two with a partitioned history, and some with foreign keys.
+# Many columns are in a different order on the subscriber, and the histories
+# have other partitions.
 $publisher->safe_psql(
 	'postgres', q{
 CREATE TABLE t_key (gone int, id int PRIMARY KEY, v text, big text,
@@ -39,6 +40,11 @@ CREATE TABLE t_years (id int PRIMARY KEY, v text) WITH SYSTEM VERSIONING (
 CREATE TABLE t_days (id int, v text) WITH SYSTEM VERSIONING (
   HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 day');
 ALTER TABLE t_days REPLICA IDENTITY FULL;
+CREATE TABLE t_up (id int PRIMARY KEY, v text) WITH SYSTEM VERSIONING;
+CREATE TABLE t_down (id int PRIMARY KEY,
+  v int REFERENCES t_up ON UPDATE CASCADE ON DELETE CASCADE) WITH SYSTEM VERSIONING;
+CREATE TABLE t_self (id int PRIMARY KEY,
+  v int REFERENCES t_self ON DELETE SET NULL) WITH SYSTEM VERSIONING;
 INSERT INTO t_years (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (1, 'x', '2001-01-01', '2002-02-02'), (1, 'y', '2002-02-02', '2003-03-03'),
          (2, 'x', '2001-01-01', '2004-04-04'), (3, 'x', '2001-01-01', '2005-05-05');
@@ -56,9 +62,14 @@ CREATE TABLE t_part2 PARTITION OF t_part FOR VALUES FROM (10) TO (20);
 CREATE TABLE t_years (v text, id int PRIMARY KEY) WITH SYSTEM VERSIONING (
   HISTORY PARTITION BY SYSTEM_TIME INTERVAL '2 years');
 CREATE TABLE t_days (v text, id int) WITH SYSTEM VERSIONING;
+CREATE TABLE t_up (id int PRIMARY KEY, v text) WITH SYSTEM VERSIONING;
+CREATE TABLE t_down (id int PRIMARY KEY,
+  v int REFERENCES t_up ON UPDATE CASCADE ON DELETE CASCADE) WITH SYSTEM VERSIONING;
+CREATE TABLE t_self (id int PRIMARY KEY,
+  v int REFERENCES t_self ON DELETE SET NULL) WITH SYSTEM VERSIONING;
 });
 
-my @tables = qw(t_key t_full t_period t_part t_years t_days);
+my @tables = qw(t_key t_full t_period t_part t_years t_days t_up t_down t_self);
 
 # All versions of all rows
 sub all_versions
@@ -103,6 +114,10 @@ INSERT INTO t_period VALUES ('[1,2)', '2020-01-01', '2021-01-01', 'a'), ('[1,2)'
 INSERT INTO t_part SELECT i, 'a' FROM generate_series(1, 15) i;
 INSERT INTO t_years SELECT i, 'a' FROM generate_series(1, 15) i;
 INSERT INTO t_days SELECT i, 'a' FROM generate_series(1, 5) i;
+INSERT INTO t_up SELECT i, 'a' FROM generate_series(1, 5) i;
+INSERT INTO t_down SELECT i, (i + 1) / 2 FROM generate_series(1, 10) i;
+INSERT INTO t_self SELECT i, i / 2 FROM generate_series(1, 10) i WHERE i > 1
+  UNION ALL SELECT 1, NULL;
 });
 $publisher->safe_psql(
 	'postgres', q{
@@ -116,7 +131,7 @@ UPDATE t_days SET v = 'b' WHERE id < 3;
 });
 
 $publisher->safe_psql('postgres',
-	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part, t_years, t_days");
+	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part, t_years, t_days, t_up, t_down, t_self");
 my $connstr = $publisher->connstr . ' dbname=postgres';
 $subscriber->safe_psql('postgres',
 	"CREATE SUBSCRIPTION sub CONNECTION '$connstr' PUBLICATION pub");
@@ -152,6 +167,19 @@ UPDATE t_part SET id = 19 WHERE id = 2;
 DELETE FROM t_part WHERE id = 12;
 UPDATE t_years SET v = 'c' WHERE id > 5;
 UPDATE t_days SET v = 'c' WHERE id < 4;
+});
+
+# Referential actions run on the publisher only
+$publisher->safe_psql(
+	'postgres', q{
+UPDATE t_up SET id = id + 10 WHERE id < 4;
+DELETE FROM t_up WHERE id IN (4, 11);
+DELETE FROM t_self WHERE id IN (1, 2, 4);
+BEGIN;
+UPDATE t_up SET id = 20 WHERE id = 12;
+DELETE FROM t_up WHERE id = 20;
+COMMIT;
+DELETE FROM t_self;
 });
 
 # Rows that differ in nothing but their system time

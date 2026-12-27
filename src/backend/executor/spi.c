@@ -23,6 +23,7 @@
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi_priv.h"
+#include "miscadmin.h"
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
 #include "utils/builtins.h"
@@ -71,7 +72,8 @@ static int	_SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 static ParamListInfo _SPI_convert_params(int nargs, Oid *argtypes,
 										 const Datum *Values, const char *Nulls);
 
-static int	_SPI_pquery(QueryDesc *queryDesc, bool fire_triggers, uint64 tcount);
+static int	_SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount,
+						bool *restart);
 
 static void _SPI_error_callback(void *arg);
 
@@ -2702,7 +2704,24 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 			{
 				QueryDesc  *qdesc;
 				Snapshot	snap;
+				int			eflags;
+				bool		restart;
 
+				/* Select execution options */
+				if (fire_triggers)
+					eflags = 0; /* default run-to-completion flags */
+				else
+					eflags = EXEC_FLAG_SKIP_TRIGGERS;
+
+				/*
+				 * If the snapshot is ours and nobody else needs it, the
+				 * command can be run again with a newer one.
+				 */
+				if (pushed_active_snap && fire_triggers &&
+					list_length(stmt_list) == 1)
+					eflags |= ExecRestartFlag(stmt, dest);
+
+		restart_query:
 				if (ActiveSnapshotSet())
 					snap = GetActiveSnapshot();
 				else
@@ -2715,9 +2734,24 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 										options->params,
 										_SPI_current->queryEnv,
 										0);
-				res = _SPI_pquery(qdesc, fire_triggers,
-								  canSetTag ? options->tcount : 0);
+				res = _SPI_pquery(qdesc, eflags,
+								  canSetTag ? options->tcount : 0,
+								  &restart);
 				FreeQueryDesc(qdesc);
+
+				/* Did it run into a concurrent change? */
+				if (restart)
+				{
+					CHECK_FOR_INTERRUPTS();
+
+					SPI_freetuptable(_SPI_current->tuptable);
+					_SPI_current->tuptable = NULL;
+					_SPI_current->processed = 0;
+
+					PopActiveSnapshot();
+					PushActiveSnapshot(GetTransactionSnapshot());
+					goto restart_query;
+				}
 			}
 			else
 			{
@@ -2890,10 +2924,9 @@ _SPI_convert_params(int nargs, Oid *argtypes,
 }
 
 static int
-_SPI_pquery(QueryDesc *queryDesc, bool fire_triggers, uint64 tcount)
+_SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount, bool *restart)
 {
 	int			operation = queryDesc->operation;
-	int			eflags;
 	int			res;
 
 	switch (operation)
@@ -2940,12 +2973,6 @@ _SPI_pquery(QueryDesc *queryDesc, bool fire_triggers, uint64 tcount)
 		ResetUsage();
 #endif
 
-	/* Select execution options */
-	if (fire_triggers)
-		eflags = 0;				/* default run-to-completion flags */
-	else
-		eflags = EXEC_FLAG_SKIP_TRIGGERS;
-
 	ExecutorStart(queryDesc, eflags);
 
 	ExecutorRun(queryDesc, ForwardScanDirection, tcount);
@@ -2958,6 +2985,9 @@ _SPI_pquery(QueryDesc *queryDesc, bool fire_triggers, uint64 tcount)
 		if (_SPI_checktuples())
 			elog(ERROR, "consistency check on SPI tuple count failed");
 	}
+
+	/* If this is true, nothing has been done yet */
+	*restart = queryDesc->estate->es_restart;
 
 	ExecutorFinish(queryDesc);
 	ExecutorEnd(queryDesc);

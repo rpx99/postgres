@@ -967,6 +967,34 @@ DefineIndex(ParseState *pstate,
 					  &root_save_nestlevel);
 
 	/*
+	 * If a key contained the start or the end of its own period, rows that
+	 * overlap would be allowed as long as they differ in that.  The SQL
+	 * standard forbids it, too.
+	 */
+	if (stmt->iswithoutoverlaps)
+	{
+		int			nkeys = indexInfo->ii_NumIndexKeyAttrs;
+		FormData_pg_period period;
+
+		if (GetApplicationPeriod(tableId, &period) &&
+			indexInfo->ii_IndexAttrNumbers[nkeys - 1] == period.perrange)
+		{
+			for (int i = 0; i < nkeys - 1; i++)
+			{
+				AttrNumber	attno = indexInfo->ii_IndexAttrNumbers[i];
+
+				if (attno == period.perstart || attno == period.perend)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+							 errmsg("key with period \"%s\" cannot contain column \"%s\"",
+									NameStr(period.pername),
+									NameStr(TupleDescAttr(RelationGetDescr(rel), attno - 1)->attname)),
+							 errdetail("The column is the start or the end of the period.")));
+			}
+		}
+	}
+
+	/*
 	 * The below call to index_create() creates the dependencies on types.  We
 	 * are responsible for checking USAGE.
 	 */
@@ -2394,6 +2422,10 @@ ResolveOpClass(const List *opclass, Oid attrType,
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 errmsg("data type %s has no default operator class for access method \"%s\"",
 							format_type_be(attrType), accessMethodName),
+					 accessMethodId == GIST_AM_OID &&
+					 OidIsValid(GetDefaultOpClass(attrType, BTREE_AM_OID)) ?
+					 errhint("You must specify an operator class for the index or define a default operator class for the data type.  The extension \"%s\" has operator classes for many data types.",
+							 "btree_gist") :
 					 errhint("You must specify an operator class for the index or define a default operator class for the data type.")));
 		return opClassId;
 	}

@@ -37,6 +37,7 @@ typedef struct HistoryChangeCounts
 								 * must be kept */
 } HistoryChangeCounts;
 
+extern void ExecVersioningAbandonChange(ResultRelInfo *resultRelInfo);
 extern void ExecVersioningBeginChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid,
 									  bool replace);

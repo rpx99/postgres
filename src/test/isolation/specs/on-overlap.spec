@@ -6,8 +6,9 @@
 # - without ON OVERLAP, or with ON OVERLAP ERROR, we get an exclusion
 #   violation as always, if the period is still occupied;
 #
-# - with REPLACE or FILL, we get a serialization failure at every isolation
-#   level.  The command was fitted to rows that no longer look like that, and
+# - with REPLACE or FILL, the command starts over with a new snapshot in READ
+#   COMMITTED mode, and we get a serialization failure at the other isolation
+#   levels.  The command was fitted to rows that no longer look like that, and
 #   to fit it to rows that its snapshot does not show would overwrite or
 #   ignore a change that nobody has seen.
 #

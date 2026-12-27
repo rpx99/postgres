@@ -41,7 +41,8 @@ static void ProcessQuery(PlannedStmt *plan,
 						 ParamListInfo params,
 						 QueryEnvironment *queryEnv,
 						 DestReceiver *dest,
-						 QueryCompletion *qc);
+						 QueryCompletion *qc,
+						 bool canRestart);
 static void FillPortalStore(Portal portal, bool isTopLevel);
 static uint64 RunFromStore(Portal portal, ScanDirection direction, uint64 count,
 						   DestReceiver *dest);
@@ -128,6 +129,7 @@ FreeQueryDesc(QueryDesc *qdesc)
  *	params: any parameters needed
  *	dest: where to send results
  *	qc: where to store the command completion status data.
+ *	canRestart: may the active snapshot be replaced by a newer one?
  *
  * qc may be NULL if caller doesn't want a status string.
  *
@@ -140,9 +142,13 @@ ProcessQuery(PlannedStmt *plan,
 			 ParamListInfo params,
 			 QueryEnvironment *queryEnv,
 			 DestReceiver *dest,
-			 QueryCompletion *qc)
+			 QueryCompletion *qc,
+			 bool canRestart)
 {
 	QueryDesc  *queryDesc;
+	int			eflags = canRestart ? ExecRestartFlag(plan, dest) : 0;
+
+restart:
 
 	/*
 	 * Create the QueryDesc object
@@ -154,12 +160,29 @@ ProcessQuery(PlannedStmt *plan,
 	/*
 	 * Call ExecutorStart to prepare the plan for execution
 	 */
-	ExecutorStart(queryDesc, 0);
+	ExecutorStart(queryDesc, eflags);
 
 	/*
 	 * Run the plan to completion.
 	 */
 	ExecutorRun(queryDesc, ForwardScanDirection, 0);
+
+	/*
+	 * If it ran into a concurrent change before it has changed anything
+	 * itself, try again with a new snapshot.
+	 */
+	if (queryDesc->estate->es_restart)
+	{
+		ExecutorFinish(queryDesc);
+		ExecutorEnd(queryDesc);
+		FreeQueryDesc(queryDesc);
+
+		CHECK_FOR_INTERRUPTS();
+
+		PopActiveSnapshot();
+		PushCopiedSnapshot(GetTransactionSnapshot());
+		goto restart;
+	}
 
 	/*
 	 * Build command completion status data, if caller wants one.
@@ -1276,7 +1299,8 @@ PortalRunMulti(Portal portal,
 							 portal->sourceText,
 							 portal->portalParams,
 							 portal->queryEnv,
-							 dest, qc);
+							 dest, qc,
+							 list_length(portal->stmts) == 1);
 			}
 			else
 			{
@@ -1285,7 +1309,8 @@ PortalRunMulti(Portal portal,
 							 portal->sourceText,
 							 portal->portalParams,
 							 portal->queryEnv,
-							 altdest, NULL);
+							 altdest, NULL,
+							 list_length(portal->stmts) == 1);
 			}
 
 			if (log_executor_stats)

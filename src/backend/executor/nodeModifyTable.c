@@ -251,7 +251,7 @@ static TupleTableSlot *ExecInsertNextPiece(ModifyTableContext *context,
 static void ExecCheckNoOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot);
-pg_noreturn static void ExecOverlapConflict(ModifyTableContext *context,
+static void ExecOverlapConflict(ModifyTableContext *context,
 											ResultRelInfo *resultRelInfo,
 											TupleTableSlot *slot,
 											TupleTableSlot *existing);
@@ -1332,7 +1332,11 @@ ExecInsert(ModifyTableContext *context,
 		if (onconflict == ONCONFLICT_OVERLAP_FILL &&
 			!context->insertingPiece &&
 			ExecPrepareFill(context, resultRelInfo, slot))
+		{
+			if (estate->es_restart)
+				return NULL;
 			return ExecInsertNextPiece(context, canSetTag);
+		}
 
 		/*
 		 * Check any RLS WITH CHECK policies.
@@ -1413,6 +1417,8 @@ ExecInsert(ModifyTableContext *context,
 			{
 				/* Get the existing rows out of the way, or fail */
 				ExecReplaceOverlaps(context, resultRelInfo, slot, overlaps);
+				if (estate->es_restart)
+					return NULL;
 			}
 			else if (onconflict == ONCONFLICT_OVERLAP_FILL)
 			{
@@ -1423,6 +1429,8 @@ ExecInsert(ModifyTableContext *context,
 				 */
 				if (specConflict)
 					ExecCheckNoOverlaps(context, resultRelInfo, slot);
+				if (estate->es_restart)
+					return NULL;
 			}
 			else if (!ExecCheckIndexConstraints(resultRelInfo, slot, estate,
 												&conflictTid, &invalidItemPtr,
@@ -1538,11 +1546,13 @@ ExecInsert(ModifyTableContext *context,
 			}
 
 			/* Since there was no insertion conflict, we're done */
+			estate->es_changed = true;
 			list_free_deep(overlaps);
 		}
 		else
 		{
 			/* insert the tuple normally */
+			estate->es_changed = true;
 			table_tuple_insert(resultRelationDesc, slot,
 							   estate->es_output_cid,
 							   0, NULL);
@@ -2168,6 +2178,35 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	if (isnull)
 		return;
 
+	/*
+	 * As long as we can start over, look for rows that we can't see before
+	 * deleting any others.  Without that, we would find them below, but then
+	 * it would be too late.
+	 */
+	if (!estate->es_changed &&
+		(estate->es_top_eflags & EXEC_FLAG_RESTARTABLE))
+	{
+		List	   *current;
+
+		current = ExecFindOverlaps(resultRelInfo, slot, estate, NULL);
+		foreach_ptr(ItemPointerData, tid, current)
+		{
+			if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+											   tid, SnapshotAny, existing))
+				elog(ERROR, "failed to fetch tuple for ON OVERLAP");
+			if (!TransactionIdIsCurrentTransactionId(DatumGetTransactionId(slot_getsysattr(existing,
+																						   MinTransactionIdAttributeNumber,
+																						   &isnull))) &&
+				!table_tuple_satisfies_snapshot(resultRelInfo->ri_RelationDesc,
+												existing, estate->es_snapshot))
+			{
+				ExecOverlapConflict(context, resultRelInfo, slot, existing);
+				return;
+			}
+		}
+		list_free_deep(current);
+	}
+
 	foreach_ptr(ItemPointerData, tid, tids)
 	{
 		ChangedRowKey key;
@@ -2201,6 +2240,8 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 					   false,	/* changingPart */
 					   false,	/* canSetTag */
 					   NULL, &deleted, NULL);
+			if (estate->es_restart)
+				return;
 
 			/*
 			 * If a trigger prevented that, the row is still in the way, and
@@ -2374,7 +2415,14 @@ ExecPrepareFill(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 																					   &isnull))) &&
 			!table_tuple_satisfies_snapshot(relation, existing,
 											estate->es_snapshot))
+		{
 			ExecOverlapConflict(context, resultRelInfo, slot, existing);
+
+			/* We are about to restart, so there's nothing to insert */
+			Assert(estate->es_restart);
+			MemoryContextSwitchTo(oldcxt);
+			return true;
+		}
 
 		oldRange = slot_getattr(existing, fpoState->fp_rangeAttno, &isnull);
 		Assert(!isnull);
@@ -2489,7 +2537,7 @@ ExecCheckNoOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
  *		ExecOverlapConflict
  *
  *		Raise the right error for an existing row that INSERT ... ON OVERLAP
- *		cannot deal with.
+ *		cannot deal with.  Returns only if the command is to be restarted.
  * ----------------------------------------------------------------
  */
 static void
@@ -2533,8 +2581,11 @@ ExecOverlapConflict(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		/*
 		 * Another transaction has inserted the row after we have taken our
 		 * snapshot.  Even in READ COMMITTED mode, we don't want to overwrite
-		 * or evade a change that the command couldn't know about.
+		 * or evade a change that the command couldn't know about.  But we can
+		 * start over if we haven't changed anything yet.
 		 */
+		if (!IsolationUsesXactSnapshot() && ExecRequestRestart(estate))
+			return;
 		ereport(ERROR,
 				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 				 errmsg("could not serialize access due to concurrent insert of an overlapping row")));
@@ -2726,6 +2777,9 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 								estate->es_crosscheck_snapshot,
 								true /* wait for commit */ ,
 								&context->tmfd);
+
+	if (result == TM_Ok)
+		estate->es_changed = true;
 
 	if (versioned && result == TM_Ok)
 		ExecVersioningSaveOldRow(resultRelInfo, estate);
@@ -2965,9 +3019,13 @@ ldelete:
 					 */
 					if (IsolationUsesXactSnapshot() ||
 						ExecFailOnConcurrentChange(resultRelInfo))
+					{
+						if (ExecRequestRestart(estate))
+							return NULL;
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
+					}
 
 					/*
 					 * Already know that we're going to need to do EPQ, so
@@ -3057,9 +3115,13 @@ ldelete:
 				/* As above, the row may live on in leftovers we cannot see */
 				if (IsolationUsesXactSnapshot() ||
 					ExecFailOnConcurrentChange(resultRelInfo))
+				{
+					if (ExecRequestRestart(estate))
+						return NULL;
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
+				}
 				/* tuple already deleted; nothing to do */
 				return NULL;
 
@@ -3652,6 +3714,9 @@ lreplace:
 								&context->tmfd, &updateCxt->lockmode,
 								&updateCxt->updateIndexes);
 
+	if (result == TM_Ok)
+		estate->es_changed = true;
+
 	if (result == TM_Ok && RelationIsSystemVersioned(resultRelationDesc))
 		ExecVersioningSaveOldRow(resultRelInfo, estate);
 
@@ -3973,9 +4038,13 @@ redo_act:
 					 */
 					if (IsolationUsesXactSnapshot() ||
 						ExecFailOnConcurrentChange(resultRelInfo))
+					{
+						if (ExecRequestRestart(estate))
+							return NULL;
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
+					}
 
 					/*
 					 * Already know that we're going to need to do EPQ, so
@@ -4066,9 +4135,13 @@ redo_act:
 				/* As above, the row may live on in leftovers we cannot see */
 				if (IsolationUsesXactSnapshot() ||
 					ExecFailOnConcurrentChange(resultRelInfo))
+				{
+					if (ExecRequestRestart(estate))
+						return NULL;
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
+				}
 				/* tuple already deleted; nothing to do */
 				return NULL;
 
@@ -4925,9 +4998,13 @@ lmerge_matched:
 				/* As in ExecDelete(), we could miss temporal leftovers */
 				if (IsolationUsesXactSnapshot() ||
 					ExecFailOnConcurrentChange(resultRelInfo))
+				{
+					if (ExecRequestRestart(estate))
+						goto out;
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent delete")));
+				}
 
 				/*
 				 * The target tuple was concurrently deleted by some other
@@ -4953,9 +5030,13 @@ lmerge_matched:
 					/* As in ExecUpdate(), we could miss temporal leftovers */
 					if (IsolationUsesXactSnapshot() ||
 						ExecFailOnConcurrentChange(resultRelInfo))
+					{
+						if (ExecRequestRestart(estate))
+							goto out;
 						ereport(ERROR,
 								(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 								 errmsg("could not serialize access due to concurrent update")));
+					}
 
 					/*
 					 * The target tuple was concurrently updated by some other
@@ -5869,7 +5950,7 @@ ExecModifyTable(PlanState *pstate)
 	 * our subplan's nodes aren't necessarily robust against being called
 	 * extra times.
 	 */
-	if (node->mt_done)
+	if (node->mt_done || estate->es_restart)
 		return NULL;
 
 	/*
@@ -5950,6 +6031,8 @@ ExecModifyTable(PlanState *pstate)
 		{
 			context.cpDeletedSlot = NULL;
 			slot = ExecInsertNextPiece(&context, node->canSetTag);
+			if (unlikely(estate->es_restart))
+				return NULL;
 			if (slot)
 				return slot;
 
@@ -6258,6 +6341,10 @@ ExecModifyTable(PlanState *pstate)
 				elog(ERROR, "unknown operation");
 				break;
 		}
+
+		/* Give up if the command is to be run again */
+		if (unlikely(estate->es_restart))
+			return NULL;
 
 		/*
 		 * If we got a RETURNING result, return it to caller.  We'll continue

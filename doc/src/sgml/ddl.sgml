@@ -2080,11 +2080,12 @@ UPDATE products
 
     <para>
      On a table with a period, every <command>UPDATE</command>,
-     <command>DELETE</command> and <command>MERGE</command> fails with a
-     serialization error if a row to be changed was concurrently changed, see
-     <xref linkend="dml-application-time-update-delete"/>.  With <literal>WHERE
-     CURRENT OF</literal>, this applies to every change since the cursor has
-     read the row, except by the same transaction.
+     <command>DELETE</command> and <command>MERGE</command> starts over or fails
+     with a serialization error if a row to be changed was concurrently changed,
+     see <xref linkend="dml-application-time-update-delete"/>.  With
+     <literal>WHERE CURRENT OF</literal>, it always fails, and this applies to
+     every change since the cursor has read the row, except by the same
+     transaction.
     </para>
    </sect3>
   </sect2>
@@ -2217,7 +2218,8 @@ CREATE TABLE prices (
     <para>
      All changes of a transaction have the same system time.  It is assigned
      when the transaction first changes a table that has a system-time period,
-     and is later than the start of the transaction.  The function <link
+     and is later than the start of the transaction.  If that change had to wait
+     for another transaction, a new time can be assigned afterwards.  The function <link
      linkend="functions-pg-system-time"><function>pg_system_time</function></link>
      returns it.  The history shows only the state that a transaction left
      behind: if it changes a row twice, there is no trace of the state in

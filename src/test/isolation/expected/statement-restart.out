@@ -1,0 +1,333 @@
+Parsed test spec with 4 sessions
+
+starting permutation: s1b s1upd s2ret s1c show check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2026|01-01-2027
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1upd s2plpgsql s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2plpgsql: SELECT change(1); <waiting ...>
+step s1c: COMMIT;
+step s2plpgsql: <... completed>
+change
+------
+    15
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(5 rows)
+
+
+starting permutation: s1b s1upd s2prep s2exec s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2prep: PREPARE p(int) AS UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = $1 RETURNING price;
+step s2exec: EXECUTE p(1); <waiting ...>
+step s1c: COMMIT;
+step s2exec: <... completed>
+price
+-----
+   15
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(5 rows)
+
+
+starting permutation: s1b s1upd s3b s3upd s2ret s1c s3c show check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s3b: BEGIN;
+step s3upd: UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 1; <waiting ...>
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s3upd: <... completed>
+step s3c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2026|01-01-2027
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2028
+ 1|  105|01-01-2028|01-01-2029
+ 1|    5|01-01-2029|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(7 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1after s1b s1upd s2ret s1c show audit
+step s1after: CREATE TRIGGER t AFTER UPDATE ON prices FOR EACH STATEMENT EXECUTE FUNCTION stmt_trig();
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2026|01-01-2027
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg            |count
+---------------+-----
+AFTER STATEMENT|    2
+(1 row)
+
+
+starting permutation: s1b s1upd2 s2both s1c show
+step s1b: BEGIN;
+step s1upd2: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2both: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2both: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+(4 rows)
+
+
+starting permutation: s1b s1upd s2both s1c show check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2both: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2both: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+ 2|    5|01-01-2027|01-01-2030
+(7 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1upd s2writes s1c show audit
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2writes: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE writes(id) = 1; <waiting ...>
+step s1c: COMMIT;
+step s2writes: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg|count
+---+-----
+(0 rows)
+
+
+starting permutation: s1before s1b s1upd s2ret s1c show audit
+step s1before: CREATE TRIGGER t BEFORE UPDATE ON prices FOR EACH STATEMENT EXECUTE FUNCTION stmt_trig();
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg             |count
+----------------+-----
+BEFORE STATEMENT|    1
+(1 row)
+
+
+starting permutation: s1b s1upd s2sql s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2sql: SELECT change_sql(1); <waiting ...>
+step s1c: COMMIT;
+step s2sql: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+
+starting permutation: s1b s1upd s2cte s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2cte: WITH w AS (UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING price) SELECT * FROM w; <waiting ...>
+step s1c: COMMIT;
+step s2cte: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+
+starting permutation: s1rule s1b s1upd s2both s1c show audit
+step s1rule: CREATE RULE r AS ON UPDATE TO prices DO ALSO INSERT INTO audit VALUES ('rule');
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2both: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2both: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg |count
+----+-----
+rule|    1
+(1 row)
+
+
+starting permutation: s2b s2first s1b s1upd s1c s2ret s2c show check
+step s2b: BEGIN;
+step s2first: INSERT INTO prices VALUES (3, 5, '2020-01-01', '2030-01-01');
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s1c: COMMIT;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b;
+ERROR:  could not serialize access due to a later change in system time
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(4 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s1b s1upd s2ret s1c s2c show check
+step s2b: BEGIN;
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2026|01-01-2027
+(1 row)
+
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+

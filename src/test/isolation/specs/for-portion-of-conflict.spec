@@ -3,10 +3,11 @@
 # FOR PORTION OF splits a row into the changed portion and its temporal
 # leftovers.  The leftovers are new rows that are not chained to the old one,
 # so a command that waits for the old row cannot find them by following the
-# update chain.  To avoid losing changes silently, such a command must fail
-# with a serialization error at every isolation level if one of its target
-# rows was concurrently updated or deleted.  If the other transaction rolls
-# back, it must proceed normally.
+# update chain.  To avoid losing changes silently, such a command must start
+# over with a new snapshot in READ COMMITTED mode, or fail with a serialization
+# error at the other isolation levels, if one of its target rows was
+# concurrently updated or deleted.  If the other transaction rolls back, it
+# must proceed normally.
 #
 # In each permutation s1 changes the row first and s2 waits for it.
 
@@ -163,7 +164,7 @@ step s2pq { SELECT * FROM pprices ORDER BY id, valid_at; }
 step s2c { COMMIT; }
 step s2r { ROLLBACK; }
 
-# READ COMMITTED: s2 fails if s1 commits
+# READ COMMITTED: s2 starts over if s1 commits
 permutation s1b s2rc s1upd s2updSame s1c s2c s2q
 permutation s1b s2rc s1upd s2updOverlap s1c s2c s2q
 permutation s1b s2rc s1upd s2updOther s1c s2c s2q
