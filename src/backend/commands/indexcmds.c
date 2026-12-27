@@ -967,6 +967,34 @@ DefineIndex(ParseState *pstate,
 					  &root_save_nestlevel);
 
 	/*
+	 * If a key contained the start or the end of its own period, rows that
+	 * overlap would be allowed as long as they differ in that.  The SQL
+	 * standard forbids it, too.
+	 */
+	if (stmt->iswithoutoverlaps)
+	{
+		int			nkeys = indexInfo->ii_NumIndexKeyAttrs;
+		FormData_pg_period period;
+
+		if (GetApplicationPeriod(tableId, &period) &&
+			indexInfo->ii_IndexAttrNumbers[nkeys - 1] == period.perrange)
+		{
+			for (int i = 0; i < nkeys - 1; i++)
+			{
+				AttrNumber	attno = indexInfo->ii_IndexAttrNumbers[i];
+
+				if (attno == period.perstart || attno == period.perend)
+					ereport(ERROR,
+							(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+							 errmsg("key with period \"%s\" cannot contain column \"%s\"",
+									NameStr(period.pername),
+									NameStr(TupleDescAttr(RelationGetDescr(rel), attno - 1)->attname)),
+							 errdetail("The column is the start or the end of the period.")));
+			}
+		}
+	}
+
+	/*
 	 * The below call to index_create() creates the dependencies on types.  We
 	 * are responsible for checking USAGE.
 	 */
