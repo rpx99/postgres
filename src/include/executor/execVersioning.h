@@ -44,10 +44,16 @@ extern void ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo,
 extern TimestampTz ExecVersioningChangeTime(ResultRelInfo *resultRelInfo);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
 									 EState *estate);
+extern TupleTableSlot *ExecVersioningGapRow(ResultRelInfo *resultRelInfo,
+											EState *estate,
+											TupleTableSlot *rowslot);
+extern void ExecVersioningFillGap(ResultRelInfo *resultRelInfo, EState *estate,
+								  TupleTableSlot *slot,
+								  TimestampTz start, TimestampTz end);
 extern void ExecVersioningDeletePartitions(EState *estate,
 										   HistoryChange *change);
 extern void ExecVersioningBeginReplace(EState *estate, TimestampTz start);
-extern void ExecVersioningEndReplace(EState *estate);
+extern TimestampTz ExecVersioningEndReplace(EState *estate);
 extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,
 										  CmdType cmdtype);

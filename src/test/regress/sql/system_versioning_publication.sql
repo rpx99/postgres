@@ -97,7 +97,7 @@ DROP PUBLICATION svpub_schema;
 CREATE VIEW identity AS
   SELECT relname, relreplident,
          (SELECT array_agg(indexrelid::regclass) FROM pg_index WHERE indrelid = c.oid AND indisreplident) AS index
-    FROM pg_class c WHERE relname IN ('full_history', 'full_part_history') ORDER BY relname COLLATE "C";
+    FROM pg_class c WHERE relname IN ('full_history', 'full_part_history', 'full_part3_history') ORDER BY relname COLLATE "C";
 CREATE TABLE "full" (id int PRIMARY KEY, tag text, secret text)
   WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '1 microsecond');
 CREATE TABLE full_part (id int PRIMARY KEY, tag text) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
@@ -131,9 +131,12 @@ CREATE TABLE full_part3 (id int PRIMARY KEY, tag text) WITH SYSTEM VERSIONING;
 ALTER TABLE full_part3 REPLICA IDENTITY FULL;
 ALTER TABLE full_part ATTACH PARTITION full_part3 FOR VALUES IN (3);
 SELECT * FROM identity;
+-- unless it goes away again
+ALTER TABLE full_part DETACH PARTITION full_part3;
+SELECT * FROM identity;
 DROP PUBLICATION svpub_full;
 DROP VIEW identity;
-DROP TABLE "full", full_part;
+DROP TABLE "full", full_part, full_part3;
 
 -- all tables
 CREATE PUBLICATION svpub_all FOR ALL TABLES EXCEPT (TABLE cust);

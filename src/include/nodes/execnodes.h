@@ -528,6 +528,8 @@ typedef struct OnOverlapState
 	/* For REPLACE, the rows deleted so far, and what is left of them */
 	HTAB	   *oo_replacedHash;
 	List	   *oo_replacedList;	/* the same entries, in order */
+	List	   *oo_takenList;	/* parts of them that the current source row
+								 * replaces, if there is system versioning */
 
 	/* For FILL, the parts of the current source row still to be inserted */
 	List	   *oo_pieces;		/* list of range Datums */
@@ -803,6 +805,8 @@ typedef struct EState
 											 * specific order */
 	TimestampTz es_versioning_start;	/* start of system time for inserted
 										 * rows that replace another one, or 0 */
+	bool		es_versioning_gap;	/* it's for a history row instead, see
+									 * ExecVersioningFillGap() */
 	List	   *es_versioned_result_relations;	/* List of states of system
 												 * versioning, one for each
 												 * result relation that needed

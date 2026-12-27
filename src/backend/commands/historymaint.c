@@ -1134,6 +1134,9 @@ OpenForMaintenance(Oid relid, int steps,
  * history, and might want a stronger lock on the table next, for example for
  * ALTER TABLE.  So we mustn't have the table locked while we wait for the lock
  * on the history, nor the other way round.
+ *
+ * If our own transaction has a lock on the table from before, we can't give
+ * that up, and there can be a deadlock as with any other lock upgrade.
  */
 static Relation
 LockHistoryForMaintenance(Oid relid, int steps,

@@ -13467,6 +13467,7 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 	HistoryOptions options;
 	ObjectAddress address;
 	ObjectAddress histaddress;
+	bool		isfull = false;
 
 	if (!GetHistoryOptions(versioning->svrelid, &options))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
@@ -13489,6 +13490,15 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 				 errmsg("could not serialize access due to a later change in system time"),
 				 errhint("The transaction might succeed if retried.")));
+
+	foreach_oid(childrelid, partitions)
+	{
+		Relation	childrel = table_open(childrelid, NoLock);
+
+		if (childrel->rd_rel->relreplident == REPLICA_IDENTITY_FULL)
+			isfull = true;
+		table_close(childrel, NoLock);
+	}
 
 	/* Indexes for keys that only this partition had are of no use any more */
 	foreach_oid(histindexoid, RelationGetIndexList(roothistrel))
@@ -13569,6 +13579,13 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 	CreateHistoryFKIndexes(wqueue, partrelid, false);
 	CreatePartitionHistoryIndexes(wqueue, list_delete_oid(partitions, partrelid),
 								  histrelid, false);
+
+	/*
+	 * If only this partition had REPLICA IDENTITY FULL, the other history
+	 * doesn't need that any more.
+	 */
+	if (isfull)
+		SetHistoryReplicaIdentity(versioning->svrelid, versioning->svhistrelid);
 }
 
 /*
