@@ -45,6 +45,13 @@ extern TimestampTz ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo,
 											   ItemPointer tupleid);
 extern void ExecVersioningAdjustTime(ResultRelInfo *resultRelInfo,
 									 TimestampTz systemtime);
+extern TimestampTz ExecVersioningGetRowStart(ResultRelInfo *resultRelInfo,
+											 EState *estate,
+											 TupleTableSlot *slot);
+extern void ExecVersioningAcceptRow(ResultRelInfo *resultRelInfo,
+									EState *estate, TupleTableSlot *slot);
+extern bool ExecVersioningAdjusts(ResultRelInfo *resultRelInfo,
+								  EState *estate);
 extern void ExecVersioningCheckReplacement(ResultRelInfo *resultRelInfo,
 										   EState *estate,
 										   TupleTableSlot *slot,
