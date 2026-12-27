@@ -1,6 +1,6 @@
 # Runde 1 (erledigt): Bitemporale Erweiterung für PostgreSQL 19
 
-> **Nur zum Nachschlagen.** Dieser Auftrag ist abgeschlossen. Der aktuelle Auftrag steht in `GEMINI.md`. Von hier gelten nur noch die Begriffe, die Abschnitte „Das muss gelten“ und „Bekannte Lücken“ sowie die Form der Befunde, soweit `GEMINI.md` nichts anderes sagt. Commits, Pfade und Ablauf unten beziehen sich auf den alten Stand `5491bd47`.
+> **Nur zum Nachschlagen.** Dieser Auftrag ist abgeschlossen. Der aktuelle Auftrag steht in `CODEX.md`. Von hier gelten nur noch die Begriffe und die Abschnitte „Teil 1“ bis „Teil 9“, soweit `CODEX.md` nichts anderes sagt. Commits, Pfade und Ablauf unten beziehen sich auf den alten Stand `5491bd47`.
 
 Du prüfst fremden Code. Du suchst Fehler und meldest sie. Du änderst nichts.
 
