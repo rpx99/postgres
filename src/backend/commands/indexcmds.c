@@ -2422,6 +2422,10 @@ ResolveOpClass(const List *opclass, Oid attrType,
 					(errcode(ERRCODE_UNDEFINED_OBJECT),
 					 errmsg("data type %s has no default operator class for access method \"%s\"",
 							format_type_be(attrType), accessMethodName),
+					 accessMethodId == GIST_AM_OID &&
+					 OidIsValid(GetDefaultOpClass(attrType, BTREE_AM_OID)) ?
+					 errhint("You must specify an operator class for the index or define a default operator class for the data type.  The extension \"%s\" has operator classes for many data types.",
+							 "btree_gist") :
 					 errhint("You must specify an operator class for the index or define a default operator class for the data type.")));
 		return opClassId;
 	}

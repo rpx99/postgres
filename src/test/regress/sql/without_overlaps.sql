@@ -32,6 +32,14 @@ CREATE TABLE temporal_rng (
   CONSTRAINT temporal_rng_pk PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)
 );
 
+-- PK with a column that needs an operator class from an extension:
+
+CREATE TABLE temporal_rng (
+  id INTEGER,
+  valid_at daterange,
+  CONSTRAINT temporal_rng_pk PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)
+);
+
 -- PK with one column plus a range:
 
 CREATE TABLE temporal_rng (

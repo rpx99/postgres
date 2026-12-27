@@ -30,6 +30,14 @@ CREATE TABLE temporal_rng (
 ERROR:  column "valid_at" in WITHOUT OVERLAPS is not a range or multirange type
 LINE 4:   CONSTRAINT temporal_rng_pk PRIMARY KEY (id, valid_at WITHO...
           ^
+-- PK with a column that needs an operator class from an extension:
+CREATE TABLE temporal_rng (
+  id INTEGER,
+  valid_at daterange,
+  CONSTRAINT temporal_rng_pk PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)
+);
+ERROR:  data type integer has no default operator class for access method "gist"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.  The extension "btree_gist" has operator classes for many data types.
 -- PK with one column plus a range:
 CREATE TABLE temporal_rng (
   -- Since we can't depend on having btree_gist here,
