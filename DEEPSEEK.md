@@ -32,10 +32,10 @@ Reicht eine Sitzung nicht, nenne den letzten fertigen Teil. Kürze keinen Teil, 
 
 ## Der Stand
 
-Basis ist der PostgreSQL-Commit `ca30c04b`. Geprüft wird `3c9d4c1b`, der Endstand von `bitemporal/review-fixes`. Dieser Branch enthält genau diesen Code und dazu nur die Aufträge. Kontrolliere das zuerst:
+Basis ist der PostgreSQL-Commit `ca30c04b`. Geprüft wird `298688ba`, der Endstand von `bitemporal/review-fixes`. Dieser Branch enthält genau diesen Code und dazu nur die Aufträge. Kontrolliere das zuerst:
 
 ```bash
-git merge-base --is-ancestor 3c9d4c1b HEAD && git diff --stat 3c9d4c1b HEAD
+git merge-base --is-ancestor 298688ba HEAD && git diff --stat 298688ba HEAD
 ```
 
 Erwartet: genau `DEEPSEEK.md` und `GEMINI-RUNDE-1.md` bis `GEMINI-RUNDE-4.md`. Kommt ein Fehler oder mehr, führe `git pull --ff-only` aus. Hilft das nicht, brich ab und melde es.
@@ -66,6 +66,7 @@ Prüfe immer den Endstand. Die Bereiche zeigen nur, welche Änderung zu welchem 
 
 **Zu Teil 1: Neustart eines Befehls.** Dieser Abschnitt ersetzt die alte Regel aus `GEMINI-RUNDE-1.md`, nach der jede gleichzeitige Änderung den Fehler `40001` auslöst. Prüfe ihn am gründlichsten, er ist neu.
 
+- Die Regel gilt für `FOR PORTION OF`, für `ON OVERLAP REPLACE` und `FILL` und für jedes `UPDATE`, `DELETE` und `MERGE` auf Tabellen mit Periode. Alle anderen Tabellen, auch versionierte ohne Periode, verhalten sich wie im unveränderten PostgreSQL.
 - In `READ COMMITTED` beginnt ein Befehl, der auf eine gleichzeitig geänderte Zeile trifft, mit einem neuen Snapshot von vorn. Das Ergebnis muss dasselbe sein, als wäre der Befehl erst nach der anderen Transaktion gestartet.
 - Ein Neustart ist nur erlaubt, solange der Befehl noch nichts bewirkt hat. Der Fehler `40001` bleibt deshalb: wenn der Befehl schon eine Zeile geändert hat, wenn eine Funktion oder ein Trigger schon SQL ausgeführt hat, bei änderndem `WITH`, `WHERE CURRENT OF`, Regeln, SQL-Funktionen, Aktionen von Fremdschlüsseln, `ERASE` und den Befehlen für die History, sowie immer in `REPEATABLE READ` und `SERIALIZABLE`.
 - Ist die Systemzeit der Transaktion noch unbenutzt, nimmt sie bei einem Zeitkonflikt eine neue. Wurde sie benutzt, auch durch `pg_system_time()`, bleibt sie, und es kommt `40001` (oder die Anpassung mit `ADJUST`).
@@ -145,7 +146,7 @@ Baue dafür beide Stände ohne `--enable-cassert`, sonst sind Messungen wertlos:
 
 ```bash
 git worktree add --detach /tmp/deepseek-basis-src ca30c04b
-git worktree add --detach /tmp/deepseek-schnell-src 3c9d4c1b
+git worktree add --detach /tmp/deepseek-schnell-src 298688ba
 for s in basis schnell; do
   (cd /tmp/deepseek-$s-src && ./configure --prefix="$HOME/pg-deepseek-$s" --without-icu --without-readline \
     && make -s -j"$(nproc)" && make -s install && make -s -C contrib/btree_gist install)
@@ -155,7 +156,7 @@ done
 1. Miss beide Stände mit gewöhnlichen Tabellen: `pgbench` mit einer und mit mehreren Sitzungen, `COPY` in eine große Tabelle, ein `UPDATE` über viele Zeilen und Abfragen, die vor allem planen. Wechsle die Stände ab, wiederhole jede Messung mindestens fünfmal und gib Median und Streuung an. Unterschiede innerhalb der Streuung sind kein Befund.
 2. Miss auf dem neuen Stand, was Versionierung kostet: `INSERT`, `UPDATE` und `DELETE` mit und ohne `WITH SYSTEM VERSIONING`, dazu `AS OF` bei wenigen und bei sehr vielen alten Versionen je Zeile.
 3. Verändern neue Schlüsselwörter, neue Spalten in Katalogen oder geänderte Funktionen vorhandenes SQL, Erweiterungen oder Clientprogramme? Prüfe die Änderungen in `src/include/parser/kwlist.h` und `src/include/catalog/`.
-4. Welche vorhandenen Tests hat die Erweiterung geändert, und ist jede Änderung gerechtfertigt? Zeige sie mit `git diff ca30c04b 3c9d4c1b --diff-filter=M -- 'src/test/*/expected/*' 'contrib/*/expected/*'`.
+4. Welche vorhandenen Tests hat die Erweiterung geändert, und ist jede Änderung gerechtfertigt? Zeige sie mit `git diff ca30c04b 298688ba --diff-filter=M -- 'src/test/*/expected/*' 'contrib/*/expected/*'`.
 5. Geht `pg_upgrade` von einem gewöhnlichen Server des Stands `ca30c04b` auf den neuen Stand?
 
 ## Teil 11: Vergleich mit anderen Datenbanken
@@ -173,7 +174,7 @@ Eine fehlende Funktion ist hier kein Befund, sondern gehört in diese Tabellen. 
 
 1. **Zusammenspiel.** Suche Fälle, in denen mehrere Teile zugleich wirken, etwa `FOR PORTION OF` auf einer partitionierten, versionierten Tabelle mit Fremdschlüssel, RLS und gleichzeitigem `ERASE`.
 2. **Zufallstest gegen ein Modell.** Schreibe ein Programm, das zufällige Befehle auf kleinen Tabellen ausführt und das Ergebnis mit einem einfachen eigenen Modell vergleicht: aktueller Stand, `AS OF` zu jedem früheren Zeitpunkt und beide Zeiten zusammen. Das Modell darf nichts aus dem Code der Erweiterung übernehmen. Beziehe Savepoints, Rollback, Partitionswechsel, `MERGE`, `ON OVERLAP` und Schemaänderungen ein. Prüfe mit einem absichtlich falschen Modell, dass das Programm Abweichungen findet.
-3. **Last.** Das Skript ändert Tabellen mit mehreren Sitzungen und sucht danach Lücken und Überlappungen. Überall muss 0 stehen:
+3. **Last.** Das Skript ändert Tabellen mit mehreren Sitzungen und sucht danach Lücken und Überlappungen. Bei Lücken, Überlappungen und Meldungen muss 0 stehen. Mit Debug-Build dauert das rund fünf Minuten:
 
    ```bash
    awk '/^#!\/bin\/bash/{p=1} p&&/^```/{exit} p' GEMINI-RUNDE-3.md > befunde/deepseek/last.sh
@@ -194,7 +195,7 @@ Erweitere beide Skripte um Fälle, die ihnen fehlen. Lies sie vorher.
 Jetzt darfst du `GEMINI-RUNDE-2.md` bis `GEMINI-RUNDE-4.md` und alte Berichte in `befunde/` lesen, falls sie vorliegen.
 
 1. Hast du einen bekannten Fehler wiedergefunden, der behoben sein sollte? Das wäre ein schwerer Befund.
-2. Sieh dir die Korrekturen seit `5491bd47` an: `git log -p 5491bd47..3c9d4c1b`. Ist eine davon unvollständig, oder schafft sie einen neuen Fehler? Das ist in den bisherigen Runden mehrmals vorgekommen.
+2. Sieh dir die Korrekturen seit `5491bd47` an: `git log -p 5491bd47..298688ba`. Ist eine davon unvollständig, oder schafft sie einen neuen Fehler? Das ist in den bisherigen Runden mehrmals vorgekommen.
 3. Gibt es dasselbe Muster eines behobenen Fehlers noch an anderer Stelle?
 
 ## So berichtest du
