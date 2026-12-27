@@ -37,12 +37,16 @@ step b1ser	{ BEGIN ISOLATION LEVEL SERIALIZABLE; SELECT 1; }
 step w1		{ UPDATE p SET x = x || ' s1' WHERE id = 1; }
 step r1		{ SELECT x FROM p_old WHERE id = 1 ORDER BY sys_end; }
 step d1		{ DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC'; }
+step q1		{ SELECT x FROM p FOR SYSTEM_TIME AS OF '2010-03-01 UTC' WHERE id = 1; }
+step alt1	{ ALTER TABLE p ADD COLUMN y int; }
 step c1		{ COMMIT; }
 
 session s2
 step b2		{ BEGIN; }
 step m2		{ SELECT pg_maintain_history('p'); }
 step d2		{ DELETE HISTORY FROM p BEFORE SYSTEM_TIME '2011-01-01 UTC'; }
+step dr2	{ DELETE HISTORY FROM p WHERE sys_end < '2011-01-01 UTC'; }
+step p2		{ SELECT count(*) FROM pg_class WHERE relname = 'p_2010'; }
 step s2		{ SELECT pg_relation_size('p_2010') > 0 AS used; }
 step c2		{ COMMIT; }
 step a2		{ ROLLBACK; }
@@ -83,3 +87,9 @@ permutation b1ser d1 s2 c1 show
 permutation b1 d1 d2 c1 show
 permutation b1 d1 m2 c1 show
 permutation b2 m2 d1 c2 show
+
+# an emptied partition stays as long as somebody can see its rows
+permutation m2 b1rr dr2 m2 p2 q1 c1
+
+# who has changed the table can still alter it while the maintenance waits
+permutation b1 w1 m2 alt1 c1 show

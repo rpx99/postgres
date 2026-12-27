@@ -961,7 +961,11 @@ make_history_query(Relation rel, RangeTblEntry *rte,
 							   make_column_targets(rel, attmap->attnums,
 												   all_system_columns()));
 
-	/* All partitions share one history, so pick the rows of this one */
+	/*
+	 * All partitions share one history, so pick the rows of this one.  The
+	 * user may not have the right to see the other rows, so this has to
+	 * happen before any function in the query can look at them.
+	 */
 	if (rel->rd_rel->relispartition)
 	{
 		List	   *partqual = copyObject(RelationGetPartitionQual(rel));
@@ -971,7 +975,8 @@ make_history_query(Relation rel, RangeTblEntry *rte,
 												attmap, InvalidOid,
 												&found_whole_row);
 		if (partqual != NIL)
-			result->jointree->quals = (Node *) make_ands_explicit(partqual);
+			histrte->securityQuals =
+				list_make1(make_ands_explicit(partqual));
 	}
 
 	free_attrmap(attmap);

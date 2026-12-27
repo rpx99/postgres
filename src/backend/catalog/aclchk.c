@@ -113,6 +113,7 @@ bool		binary_upgrade_record_init_privs = false;
 
 static void ExecGrantStmt_oids(InternalGrant *istmt);
 static void ExecGrant_Relation(InternalGrant *istmt);
+static bool RevokesSelectHistory(InternalGrant *istmt);
 static void ExecGrant_common(InternalGrant *istmt, Oid classid, AclMode default_privs,
 							 void (*object_check) (InternalGrant *istmt, HeapTuple tuple));
 static void ExecGrant_Language_check(InternalGrant *istmt, HeapTuple tuple);
@@ -1995,6 +1996,21 @@ ExecGrant_Relation(InternalGrant *istmt)
 		}
 
 		/*
+		 * The owner has SELECT HISTORY without an entry in the ACL, see
+		 * pg_class_aclmask_ext(), so don't let them think it was revoked.
+		 */
+		if (!istmt->is_grant && !istmt->grant_option &&
+			pg_class_tuple->relversioning == RELVERSIONING_CURRENT &&
+			list_member_oid(istmt->grantees, pg_class_tuple->relowner) &&
+			RevokesSelectHistory(istmt))
+			ereport(WARNING,
+					(errcode(ERRCODE_WARNING_PRIVILEGE_NOT_REVOKED),
+					 errmsg("privilege %s on table \"%s\" cannot be revoked from its owner",
+							"SELECT HISTORY",
+							NameStr(pg_class_tuple->relname)),
+					 errdetail("The owner of a table can always read its history.")));
+
+		/*
 		 * Set up array in which we'll accumulate any column privilege bits
 		 * that need modification.  The array is indexed such that entry [0]
 		 * corresponds to FirstLowInvalidHeapAttributeNumber.
@@ -2219,6 +2235,24 @@ ExecGrant_Relation(InternalGrant *istmt)
 
 	table_close(attRelation, RowExclusiveLock);
 	table_close(relation, RowExclusiveLock);
+}
+
+/*
+ * RevokesSelectHistory
+ *		Does a REVOKE mention SELECT HISTORY, for the table or for columns?
+ */
+static bool
+RevokesSelectHistory(InternalGrant *istmt)
+{
+	if (!istmt->all_privs && (istmt->privileges & ACL_SELECT_HISTORY))
+		return true;
+	foreach_node(AccessPriv, col_privs, istmt->col_privs)
+	{
+		if (col_privs->priv_name &&
+			string_to_privilege(col_privs->priv_name) == ACL_SELECT_HISTORY)
+			return true;
+	}
+	return false;
 }
 
 static void

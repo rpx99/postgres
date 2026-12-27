@@ -240,6 +240,37 @@ INSERT INTO sv_trig VALUES (1, 'a'), (2, 'b');
 DELETE FROM sv_trig;
 DROP TABLE sv_trig;
 DROP FUNCTION sv_trig_fn, sv_trig_fn2;
+-- a BEFORE trigger sees the history of the rows before, and can delete it
+CREATE TABLE sv_trig (id int, x text) WITH SYSTEM VERSIONING;
+CREATE FUNCTION sv_trig_fn() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE old_ids int[]; deleted int := 0;
+BEGIN
+  SELECT array_agg(id ORDER BY id, sys_start) INTO old_ids FROM sv_trig_history;
+  IF OLD.id = 3 THEN
+    DELETE HISTORY FROM sv_trig WHERE id = 1;
+    GET DIAGNOSTICS deleted = ROW_COUNT;
+  END IF;
+  RAISE NOTICE '% %: history of %, % deleted', TG_OP, OLD.id, old_ids, deleted;
+  RETURN CASE TG_OP WHEN 'DELETE' THEN OLD ELSE NEW END;
+END $$;
+CREATE TRIGGER t1 BEFORE UPDATE OR DELETE ON sv_trig FOR EACH ROW EXECUTE FUNCTION sv_trig_fn();
+INSERT INTO sv_trig VALUES (1, 'a'), (2, 'a'), (3, 'a');
+UPDATE sv_trig SET x = 'b';
+SELECT id, x FROM sv_trig_history ORDER BY id, sys_start;
+MERGE INTO sv_trig USING (VALUES (1), (2), (3)) v(i) ON id = i WHEN MATCHED THEN UPDATE SET x = 'c';
+SELECT id, x FROM sv_trig_history ORDER BY id, sys_start;
+DELETE FROM sv_trig;
+SELECT id, x FROM sv_trig_history ORDER BY id, sys_start;
+DROP TABLE sv_trig;
+DROP FUNCTION sv_trig_fn;
+-- so do volatile functions in RETURNING
+CREATE TABLE sv_ret (id int, x text) WITH SYSTEM VERSIONING;
+CREATE FUNCTION sv_ret_fn() RETURNS bigint LANGUAGE sql VOLATILE AS 'SELECT count(*) FROM sv_ret_history';
+INSERT INTO sv_ret VALUES (1, 'a'), (2, 'a'), (3, 'a');
+UPDATE sv_ret SET x = 'b' RETURNING id, sv_ret_fn();
+DELETE FROM sv_ret RETURNING id, sv_ret_fn();
+DROP FUNCTION sv_ret_fn;
+DROP TABLE sv_ret;
 
 --
 -- Bitemporal tables

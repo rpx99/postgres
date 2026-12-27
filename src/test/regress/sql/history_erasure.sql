@@ -156,6 +156,19 @@ REVOKE ALL ON cust FROM regress_he_user;
 SELECT relacl FROM pg_class WHERE oid = 'he.cust'::regclass;
 SELECT attname, attacl FROM pg_attribute WHERE attrelid = 'he.cust'::regclass AND attacl IS NOT NULL;
 
+-- the owner can't lose SELECT HISTORY
+SET ROLE regress_he_owner;
+BEGIN;
+REVOKE SELECT HISTORY ON cust FROM regress_he_owner;
+REVOKE SELECT HISTORY (id), SELECT (name) ON cust FROM regress_he_user, regress_he_owner;
+SELECT count(*) FROM cust_history;
+-- no warning
+REVOKE DELETE HISTORY ON cust FROM regress_he_owner;
+REVOKE GRANT OPTION FOR SELECT HISTORY ON cust FROM regress_he_owner;
+REVOKE SELECT HISTORY ON cust FROM regress_he_user;
+REVOKE ALL ON cust FROM regress_he_owner;
+ROLLBACK;
+RESET ROLE;
 -- they don't make sense for other objects
 GRANT SELECT HISTORY ON SCHEMA he TO regress_he_user;
 GRANT DELETE HISTORY (id) ON cust TO regress_he_user;
@@ -465,6 +478,32 @@ ALTER TABLE part DETACH PARTITION part2;
 SELECT hetable, herelid::regclass, hekind, hecurrent, hehistory FROM pg_history_erasure
   WHERE heschema = 'he' AND hetable = 'part' ORDER BY herelid::regclass::text, hekind;
 DROP TABLE part, part2;
+
+-- nobody sees old versions of other partitions, not even with a function that
+-- is so cheap that it would be called first
+CREATE TABLE sec (id int, a text) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+CREATE TABLE sec1 PARTITION OF sec FOR VALUES IN (1);
+CREATE TABLE sec2 PARTITION OF sec FOR VALUES IN (2, 3) PARTITION BY LIST (id);
+CREATE TABLE sec22 PARTITION OF sec2 FOR VALUES IN (2);
+CREATE TABLE sec23 PARTITION OF sec2 FOR VALUES IN (3);
+INSERT INTO sec VALUES (1, 'one'), (2, 'two'), (3, 'three');
+UPDATE sec SET a = 'new';
+GRANT SELECT, SELECT HISTORY ON sec1, sec2 TO regress_he_user;
+CREATE FUNCTION leak(text) RETURNS bool LANGUAGE plpgsql COST 0.0000001 AS
+  $$ BEGIN RAISE NOTICE 'leak: %', $1; RETURN true; END $$;
+SET ROLE regress_he_user;
+SELECT id, a FROM sec1 FOR SYSTEM_TIME ALL WHERE leak(a) ORDER BY a;
+SELECT id FROM sec2 FOR SYSTEM_TIME ALL WHERE leak(a) AND a <> 'new' ORDER BY a;
+EXPLAIN (COSTS OFF) SELECT id FROM sec1 FOR SYSTEM_TIME ALL WHERE leak(a);
+RESET ROLE;
+-- that goes for policies of the partition, too
+CREATE POLICY sec1_policy ON sec1 USING (leak(a));
+ALTER TABLE sec1 ENABLE ROW LEVEL SECURITY;
+SET ROLE regress_he_user;
+SELECT id, a FROM sec1 FOR SYSTEM_TIME ALL ORDER BY a;
+RESET ROLE;
+DROP TABLE sec;
+DROP FUNCTION leak;
 
 --
 -- Application time: the whole row, whatever its valid time

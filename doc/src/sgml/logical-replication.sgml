@@ -1811,6 +1811,18 @@ Included in publications:
 
     <listitem>
      <para>
+      The replica identity of a history table consists of the primary key of the
+      table and the end of system time.  It is <literal>FULL</literal> if the
+      table or one of its partitions has <literal>REPLICA IDENTITY
+      FULL</literal>.  There is nothing that corresponds to <literal>REPLICA
+      IDENTITY USING INDEX</literal>.  So if a row filter uses columns that are
+      not part of the primary key, old versions can only be deleted or redacted
+      with <literal>REPLICA IDENTITY FULL</literal>.
+     </para>
+    </listitem>
+
+    <listitem>
+     <para>
       The history of a partitioned table is replicated if the partitioned table
       itself is part of the publication, but not if only some of its partitions
       are.  It isn't replicated either if there is a row filter or column list

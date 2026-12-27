@@ -9825,7 +9825,8 @@ appendHistoryErasures(Archive *fout, PQExpBuffer buf, const char *condition,
 
 	appendPQExpBuffer(query,
 					  "SELECT heschema, hetable, hekind, herole, hetime, "
-					  "hecurrent, hehistory, hestart, heend, hereason\n"
+					  "hecurrent, hehistory, hestart, heend, hereason, "
+					  "herestored\n"
 					  "FROM pg_catalog.pg_history_erasure\n"
 					  "WHERE %s ORDER BY hetime, oid", condition);
 	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -9873,7 +9874,7 @@ dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo)
 		PGresult   *res;
 
 		appendPQExpBuffer(query,
-						  "SELECT vgrole, vgstart, vgend\n"
+						  "SELECT vgrole, vgstart, vgend, vgrestored\n"
 						  "FROM pg_catalog.pg_versioning_gap\n"
 						  "WHERE vgrelid = '%u' ORDER BY vgstart, oid",
 						  table->dobj.catId.oid);
@@ -9885,7 +9886,10 @@ dumpSystemVersioning(Archive *fout, const VersioningInfo *svinfo)
 			for (int j = 0; j < PQnfields(res); j++)
 			{
 				appendPQExpBufferStr(q, ", ");
-				appendStringLiteralAH(q, PQgetvalue(res, i, j), fout);
+				if (PQgetisnull(res, i, j))
+					appendPQExpBufferStr(q, "NULL");
+				else
+					appendStringLiteralAH(q, PQgetvalue(res, i, j), fout);
 			}
 			appendPQExpBufferStr(q, ");\n");
 		}

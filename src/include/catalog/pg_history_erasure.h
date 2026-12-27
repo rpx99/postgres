@@ -62,6 +62,12 @@ CATALOG(pg_history_erasure,8447,HistoryErasureRelationId)
 
 	/* what the user gave as reason */
 	text		hereason BKI_FORCE_NULL;
+
+	/*
+	 * Name of the role that has restored the entry from a dump, if it wasn't
+	 * a superuser; then the rest of the entry is only what that role says
+	 */
+	NameData	herestored BKI_FORCE_NULL;
 #endif
 } FormData_pg_history_erasure;
 

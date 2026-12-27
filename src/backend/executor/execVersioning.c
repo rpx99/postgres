@@ -54,7 +54,9 @@
  * of the publisher and don't write any history here.
  *
  * Writing the history.  Old rows are collected and written many at a time, at
- * the latest at the end of the statement before AFTER triggers are fired.
+ * the latest at the end of the statement before AFTER triggers are fired.  If
+ * there are BEFORE ROW triggers or volatile functions in RETURNING, these can
+ * look at the history or delete from it, so it is written before each call.
  * The history table has neither constraints nor triggers, and the privileges
  * of the user on it don't matter.  From the point of view of transactions, it
  * is a normal table: the history goes away if the change is rolled back.
@@ -929,6 +931,35 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 }
 
 /*
+ * ExecVersioningPrepareChange
+ *		Look at a row that is going to be deleted together with others.
+ *
+ * With TIME CONFLICT ADJUST, this adjusts the system time if that is necessary
+ * for this row.  After doing this for all of the rows, they can be deleted
+ * with the same system time.
+ */
+void
+ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo, EState *estate,
+							ItemPointer tupleid)
+{
+	if (GetVersioning(resultRelInfo, estate)->adjust)
+		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
+}
+
+/*
+ * ExecVersioningChangeTime
+ *		Return the system time when the row given to ExecVersioningBeginChange
+ *		ends, which is when a row that replaces it has to start.
+ *
+ * If the row was a version of our own transaction, that's when it started.
+ */
+TimestampTz
+ExecVersioningChangeTime(ResultRelInfo *resultRelInfo)
+{
+	return resultRelInfo->ri_Versioning->newstart;
+}
+
+/*
  * ExecVersioningSaveOldRow
  *		Remember the row given to ExecVersioningBeginChange for the history.
  *
@@ -1026,12 +1057,12 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
  * another partition.  If the row was a version of our own transaction, it
  * keeps its start of system time, and so do the new rows.  That makes a
  * difference only if the system time of the transaction was adjusted in the
- * meantime.
+ * meantime.  "start" comes from ExecVersioningChangeTime().
  */
 void
-ExecVersioningBeginReplace(ResultRelInfo *resultRelInfo, EState *estate)
+ExecVersioningBeginReplace(EState *estate, TimestampTz start)
 {
-	estate->es_versioning_start = resultRelInfo->ri_Versioning->newstart;
+	estate->es_versioning_start = start;
 }
 
 void

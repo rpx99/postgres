@@ -284,6 +284,50 @@ UPDATE svp_own SET id = 3 WHERE id = 1;
 COMMIT;
 SELECT id FROM svp_own_history;
 
+-- unlogged partitions would lose their rows after a crash, but not the history
+CREATE TABLE svp_ul (id int) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+CREATE UNLOGGED TABLE svp_ul1 PARTITION OF svp_ul FOR VALUES IN (1);
+CREATE TABLE svp_ul1 PARTITION OF svp_ul FOR VALUES IN (1);
+ALTER TABLE svp_ul1 SET UNLOGGED;
+CREATE UNLOGGED TABLE svp_ul2 (id int) WITH SYSTEM VERSIONING;
+ALTER TABLE svp_ul ATTACH PARTITION svp_ul2 FOR VALUES IN (2);
+ALTER TABLE svp_ul2 SET LOGGED;
+ALTER TABLE svp_ul ATTACH PARTITION svp_ul2 FOR VALUES IN (2);
+DROP TABLE svp_ul;
+CREATE TABLE svp_ul (id int) PARTITION BY LIST (id);
+CREATE UNLOGGED TABLE svp_ul1 PARTITION OF svp_ul FOR VALUES IN (1);
+ALTER TABLE svp_ul SET SYSTEM VERSIONING;
+DROP TABLE svp_ul;
+
+-- unique indexes of single partitions
+CREATE TABLE svp_l (id int, u int) PARTITION BY LIST (id) WITH SYSTEM VERSIONING;
+CREATE TABLE svp_l1 PARTITION OF svp_l FOR VALUES IN (1);
+CREATE TABLE svp_l2 PARTITION OF svp_l FOR VALUES IN (2);
+INSERT INTO svp_l VALUES (2, 100), (2, 100);
+UPDATE svp_l SET u = 5;
+DELETE FROM svp_l;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'svp_l'::regclass;
+-- the old versions of the other partition don't matter
+CREATE UNIQUE INDEX ON svp_l1 (u);
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'svp_l'::regclass;
+SELECT problem FROM pg_check_versioning('svp_l');
+CREATE UNIQUE INDEX ON svp_l2 (u);
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'svp_l'::regclass;
+SELECT problem, relation, other_relation FROM pg_check_versioning('svp_l');
+DROP TABLE svp_l;
+-- the same with an existing history
+CREATE TABLE svp_l (id int, u int, s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e)) PARTITION BY LIST (id);
+CREATE TABLE svp_l1 PARTITION OF svp_l FOR VALUES IN (1);
+CREATE UNIQUE INDEX ON svp_l1 (u);
+CREATE TABLE svp_lh (id int, u int, s timestamptz NOT NULL, e timestamptz NOT NULL);
+INSERT INTO svp_lh VALUES (1, 100, '2020-01-01', '2021-01-01'), (1, 100, '2020-06-01', '2021-06-01');
+ALTER TABLE svp_l SET SYSTEM VERSIONING (HISTORY TABLE svp_lh);
+UPDATE svp_lh SET id = 2;
+ALTER TABLE svp_l SET SYSTEM VERSIONING (HISTORY TABLE svp_lh);
+SELECT problem FROM pg_check_versioning('svp_l');
+DROP TABLE svp_l;
+
 DROP TABLE svp;
 DROP TABLE svp_own;
 SELECT * FROM svp_versioned;

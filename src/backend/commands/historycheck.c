@@ -51,6 +51,7 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/partcache.h"
 #include "utils/rel.h"
 #include "utils/ruleutils.h"
 #include "utils/snapmgr.h"
@@ -92,7 +93,7 @@ static void RunChecks(HistoryCheck *check, bool keys);
 static bool IsHistoryEmpty(Relation histrel);
 static void CheckRows(HistoryCheck *check, const char *problem,
 					  const char *relname, const char *condition);
-static void CheckKey(HistoryCheck *check, Relation index);
+static void CheckKey(HistoryCheck *check, Relation rel, Relation index);
 static void ReportProblem(HistoryCheck *check, const char *problem,
 						  Oid relid, ItemPointer tid,
 						  Oid otherrelid, ItemPointer othertid);
@@ -131,13 +132,14 @@ HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid)
 
 	if (IndexHasHistoryKey(index))
 	{
+		/* StartChecks() doesn't care whether it's only a partition */
 		check.rel = rel;
 		check.histrel = table_open(histrelid, AccessShareLock);
 		check.quiet = true;
 		if (!IsHistoryEmpty(check.histrel))
 		{
 			StartChecks(&check);
-			CheckKey(&check, index);
+			CheckKey(&check, rel, index);
 			FinishChecks(&check);
 		}
 		table_close(check.histrel, NoLock);
@@ -333,8 +335,29 @@ RunChecks(HistoryCheck *check, bool keys)
 		Relation	index = index_open(indexoid, AccessShareLock);
 
 		if (IndexHasHistoryKey(index))
-			CheckKey(check, index);
+			CheckKey(check, rel, index);
 		index_close(index, NoLock);
+	}
+
+	/* Partitions can have unique indexes of their own */
+	if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		return;
+	foreach_oid(partrelid, find_all_inheritors(relid, AccessShareLock, NULL))
+	{
+		Relation	partrel;
+
+		if (partrelid == relid)
+			continue;
+		partrel = table_open(partrelid, NoLock);
+		foreach_oid(indexoid, RelationGetIndexList(partrel))
+		{
+			Relation	index = index_open(indexoid, AccessShareLock);
+
+			if (!index->rd_rel->relispartition && IndexHasHistoryKey(index))
+				CheckKey(check, partrel, index);
+			index_close(index, NoLock);
+		}
+		table_close(partrel, NoLock);
 	}
 }
 
@@ -375,19 +398,21 @@ CheckRows(HistoryCheck *check, const char *problem, const char *relname,
  * CheckKey
  *		Report all versions that have the same key at the same system time.
  *
- * "index" is the index of the table that enforces the key.
+ * "index" is the index that enforces the key, and "rel" is its table.  That's
+ * the table that is being checked or a partition of it.
  */
 static void
-CheckKey(HistoryCheck *check, Relation index)
+CheckKey(HistoryCheck *check, Relation rel, Relation index)
 {
-	Relation	rel = check->rel;
 	Form_pg_index form = index->rd_index;
 	int			nkeys = form->indnkeyatts;
 	AttrNumber	rangeattno = InvalidAttrNumber;
 	StringInfoData keys;		/* the scalar key columns */
 	StringInfoData cols;		/* what to read from both tables */
 	StringInfoData cond;
+	StringInfoData histcond;
 	StringInfoData query;
+	char	   *relname;
 	FmgrInfo	overlaps;
 	bool		typbyval = false;
 	int16		typlen = 0;
@@ -440,6 +465,26 @@ CheckKey(HistoryCheck *check, Relation index)
 	else
 		appendStringInfoString(&cols, ", NULL AS r");
 
+	/* The history has the old versions of all partitions */
+	relname = quote_qualified_identifier(get_namespace_name(RelationGetNamespace(rel)),
+										 RelationGetRelationName(rel));
+	if (rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE)
+		relname = psprintf("ONLY %s", relname);
+	initStringInfo(&histcond);
+	appendStringInfoString(&histcond, cond.data);
+	if (rel->rd_rel->relispartition)
+	{
+		Expr	   *partqual = get_partition_qual_relid(RelationGetRelid(rel));
+
+		if (partqual)
+			appendStringInfo(&histcond, "%s (%s)",
+							 cond.len > 0 ? " AND" : " WHERE",
+							 deparse_expression((Node *) partqual,
+												deparse_context_for(RelationGetRelationName(rel),
+																	RelationGetRelid(rel)),
+												false, false));
+	}
+
 	/* The history comes first, so that this determines the column types */
 	initStringInfo(&query);
 	appendStringInfo(&query,
@@ -451,9 +496,9 @@ CheckKey(HistoryCheck *check, Relation index)
 					 "ORDER BY %s%ss",
 					 nkeys > 0 ? "PARTITION BY " : "", keys.data,
 					 check->startcol, check->endcol, cols.data,
-					 check->histname, cond.data,
+					 check->histname, histcond.data,
 					 check->startcol, check->endcol, cols.data,
-					 check->relname, cond.data,
+					 relname, cond.data,
 					 keys.data, nkeys > 0 ? ", " : "");
 
 	keycontext = AllocSetContextCreate(CurrentMemoryContext,

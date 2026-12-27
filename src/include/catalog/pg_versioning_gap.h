@@ -46,6 +46,15 @@ CATALOG(pg_versioning_gap,8440,VersioningGapRelationId)
 	/* start of the gap, and its end, which is infinity while it lasts */
 	TimestampTz vgstart BKI_FORCE_NOT_NULL;
 	TimestampTz vgend BKI_FORCE_NOT_NULL;
+
+#ifdef CATALOG_VARLEN			/* nullable fields start here */
+
+	/*
+	 * Name of the role that has restored the entry from a dump, if it wasn't
+	 * a superuser; then the rest of the entry is only what that role says
+	 */
+	NameData	vgrestored BKI_FORCE_NULL;
+#endif
 } FormData_pg_versioning_gap;
 
 END_CATALOG_STRUCT

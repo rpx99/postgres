@@ -509,6 +509,36 @@ do { \
 
 		/* UPDATE */
 		CONVERT_PRIV('w', "UPDATE");
+
+		/*
+		 * ALL doesn't include the privileges for the history of a table, and
+		 * can't be combined with others in one command.  So if there are any
+		 * of these, list everything.
+		 */
+		if (strcmp(type, "TABLE") == 0 || strcmp(type, "TABLES") == 0)
+		{
+			static const struct
+			{
+				char		code;
+				const char *keywd;
+			}			history_privs[] = {
+				{'h', "SELECT HISTORY"},
+				{'H', "DELETE HISTORY"},
+				{'v', "SYSTEM VERSIONING"},
+			};
+
+			for (int i = 0; i < lengthof(history_privs); i++)
+			{
+				pos = strchr(eqpos + 1, history_privs[i].code);
+				if (!pos)
+					continue;
+				if (*(pos + 1) == '*' && privswgo != NULL)
+					AddAcl(privswgo, history_privs[i].keywd, subname);
+				else
+					AddAcl(privs, history_privs[i].keywd, subname);
+				all_with_go = all_without_go = false;
+			}
+		}
 	}
 	else if (strcmp(type, "FUNCTION") == 0 ||
 			 strcmp(type, "FUNCTIONS") == 0)
@@ -570,31 +600,6 @@ do { \
 		printfPQExpBuffer(privs, "ALL");
 		if (subname)
 			appendPQExpBuffer(privs, "(%s)", subname);
-	}
-
-	/* ALL doesn't include the privileges for the history of a table */
-	if (strcmp(type, "TABLE") == 0 || strcmp(type, "TABLES") == 0)
-	{
-		static const struct
-		{
-			char		code;
-			const char *keywd;
-		}			history_privs[] = {
-			{'h', "SELECT HISTORY"},
-			{'H', "DELETE HISTORY"},
-			{'v', "SYSTEM VERSIONING"},
-		};
-
-		for (int i = 0; i < lengthof(history_privs); i++)
-		{
-			pos = strchr(eqpos + 1, history_privs[i].code);
-			if (!pos)
-				continue;
-			if (*(pos + 1) == '*' && privswgo != NULL)
-				AddAcl(privswgo, history_privs[i].keywd, subname);
-			else
-				AddAcl(privs, history_privs[i].keywd, subname);
-		}
 	}
 
 	pg_free(buf);

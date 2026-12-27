@@ -249,12 +249,12 @@ END $$;
 SELECT hekind, hecurrent, hehistory, hestart, heend FROM pg_history_erasure
   WHERE herelid = 'hp'::regclass ORDER BY hetime;
 SELECT pg_history_complete('hp', '2010-01-01'), pg_history_complete('hp', '2015-01-01');
--- the empty partitions go away
-SELECT pg_maintain_history('hp');
-SELECT * FROM hp_partitions ORDER BY parent, relname;
+-- the empty partitions go away; one whose rows were deleted one by one stays
+-- as long as a concurrent transaction could see them, so empty all of them
 DELETE HISTORY FROM hp;
 SELECT count(*) FROM hp_history;
 SELECT pg_maintain_history('hp');
+SELECT * FROM hp_partitions ORDER BY parent, relname;
 SELECT hp_ready('hp_history');
 
 --
@@ -319,6 +319,12 @@ INSERT INTO hptemp (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (1, '2003-01-01', '2003-02-03');
 SELECT pg_maintain_history('hptemp');
 SELECT tableoid::regclass, * FROM hptemp_history;
+-- a partition whose rows were deleted one by one goes away, too; others can't
+-- have a snapshot for a temporary table
+DELETE HISTORY FROM hptemp WHERE id = 1;
+SELECT pg_relation_size('hptemp_history_p2003') > 0 AS used;
+SELECT pg_maintain_history('hptemp');
+SELECT to_regclass('hptemp_history_p2003');
 DROP TABLE hptemp;
 
 -- a partitioned table with a partitioned history

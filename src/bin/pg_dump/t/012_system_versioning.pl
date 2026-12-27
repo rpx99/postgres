@@ -108,6 +108,19 @@ CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIM
 
 GRANT SELECT, SELECT HISTORY, SYSTEM VERSIONING ON cust TO pg_monitor;
 COMMENT ON TABLE cust_history IS 'old customers';
+
+-- ALL doesn't include the rights for the history, and can't be combined with them
+CREATE TABLE rights1 (id int, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE rights2 (id int, x text) WITH SYSTEM VERSIONING;
+CREATE TABLE rights3 (id int, x text) WITH SYSTEM VERSIONING;
+GRANT ALL ON rights1, rights2 TO pg_monitor;
+GRANT DELETE HISTORY, SYSTEM VERSIONING ON rights1 TO pg_monitor, CURRENT_USER;
+GRANT ALL ON rights2 TO pg_read_all_stats WITH GRANT OPTION;
+GRANT SELECT HISTORY, DELETE HISTORY ON rights2 TO pg_read_all_stats;
+GRANT SELECT HISTORY ON rights2 TO pg_monitor WITH GRANT OPTION;
+GRANT SELECT HISTORY (id), SELECT (id), UPDATE (x) ON rights3 TO pg_monitor;
+ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO pg_read_all_stats;
+ALTER DEFAULT PRIVILEGES GRANT SELECT HISTORY, DELETE HISTORY ON TABLES TO pg_read_all_stats;
 });
 
 # Everything that has to be the same after restoring a dump.  Without the
@@ -159,20 +172,27 @@ SELECT svrelid::regclass, svpartition, svminimum, svminalign, svmaximum, svmaxal
        CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL THEN svtimezone END
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
 SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal;
-SELECT relacl FROM pg_class WHERE oid = 'cust'::regclass;
+SELECT c.relname, a.* FROM pg_class c, aclexplode(c.relacl) a
+  WHERE c.oid = 'cust'::regclass OR c.relname LIKE 'rights%'
+  ORDER BY c.relname COLLATE "C", a.grantee, a.privilege_type COLLATE "C";
+SELECT a.* FROM pg_default_acl, aclexplode(defaclacl) a
+  ORDER BY a.grantee, a.privilege_type COLLATE "C";
+SELECT attrelid::regclass, attname, a.* FROM pg_attribute, aclexplode(attacl) a
+  WHERE attrelid::regclass::text LIKE 'rights%'
+  ORDER BY 1, attnum, a.privilege_type COLLATE "C";
 };
 	$sql .= q{
 SELECT svrelid::regclass, svsuspended, svvalid, svsince,
        pg_history_complete(svrelid, '2022-01-01'), pg_history_complete(svrelid, now())
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
-SELECT vgrelid::regclass, vgrole, vgstart, vgend FROM pg_versioning_gap ORDER BY vgstart;
+SELECT vgrelid::regclass, vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap ORDER BY vgstart;
 SELECT relname, relversioning, pg_get_expr(relpartbound, oid) FROM pg_class
   WHERE relispartition AND relkind = 'r' ORDER BY relname COLLATE "C";
 SELECT herelid::regclass, heschema, hetable, hekind, herole, hetime, hecurrent, hehistory,
-       hestart, heend, hereason FROM pg_history_erasure WHERE hetable <> 'gone'
+       hestart, heend, hereason, herestored FROM pg_history_erasure WHERE hetable <> 'gone'
   UNION ALL
 SELECT NULL, heschema, hetable, hekind, herole, hetime, hecurrent, hehistory,
-       hestart, heend, hereason FROM pg_history_erasure WHERE hetable = 'gone'
+       hestart, heend, hereason, herestored FROM pg_history_erasure WHERE hetable = 'gone'
   ORDER BY hetime;
 SELECT i.indexrelid::regclass, pg_get_indexdef(i.indexrelid), i.indisreplident, c.relreplident,
        (SELECT d.refclassid::regclass || ' ' ||
@@ -416,6 +436,8 @@ $node->safe_psql(
 CREATE TABLE t (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
 INSERT INTO t VALUES (1, 'a');
 UPDATE t SET x = 'b';
+CREATE TABLE gaps (id int, s timestamptz GENERATED ALWAYS AS ROW START,
+  e timestamptz GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e));
 }, extra_params => [ '--username' => 'owner' ]);
 $node->command_checks_all(
 	[
@@ -437,6 +459,14 @@ $node->command_ok(
 my $query = "SELECT id, x, sys_start, sys_end FROM t FOR SYSTEM_TIME ALL ORDER BY sys_start";
 is($node->safe_psql('owned2', $query), $node->safe_psql('owned', $query),
 	'same contents for ordinary user');
+$query = "SELECT vgrole, vgstart, vgend, vgrestored FROM pg_versioning_gap";
+is( $node->safe_psql(
+		'owned',
+		"SELECT pg_restore_versioning_gap('gaps', 'postgres', '2020-01-01', '2020-02-01', 'postgres'); $query",
+		extra_params => [ '--username' => 'owner' ]) =~ s/^\n//r,
+	'postgres|2020-01-01 00:00:00+00|2020-02-01 00:00:00+00|owner',
+	'ordinary users cannot hide that they have added a gap');
+$node->safe_psql('owned', 'DROP TABLE gaps');
 $node->safe_psql('owned',
 	'CREATE ROLE reader LOGIN; GRANT SELECT ON t TO reader');
 $node->command_fails_like(

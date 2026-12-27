@@ -2082,7 +2082,9 @@ UPDATE products
      On a table with a period, every <command>UPDATE</command>,
      <command>DELETE</command> and <command>MERGE</command> fails with a
      serialization error if a row to be changed was concurrently changed, see
-     <xref linkend="dml-application-time-update-delete"/>.
+     <xref linkend="dml-application-time-update-delete"/>.  With <literal>WHERE
+     CURRENT OF</literal>, this applies to every change since the cursor has
+     read the row, except by the same transaction.
     </para>
    </sect3>
   </sect2>
@@ -2180,7 +2182,7 @@ CREATE TABLE prices (
      belong to.  They cost time and disk space for every old version of a row.
      The one for the primary key is unique, and serves as the <link
      linkend="sql-altertable-replica-identity">replica identity</link> of the
-     history table.
+     history table, unless that of the table is <literal>FULL</literal>.
     </para>
 
     <para>
@@ -2534,14 +2536,15 @@ GRANT SYSTEM VERSIONING ON prices TO maintenance;
     </para>
 
     <para>
-     The owner of the table can read its old versions, but can't delete them, nor
-     suspend system versioning.  Owners can grant themselves the privileges for
-     that, but this leaves a trace in the server log if <xref
-     linkend="guc-log-history-changes"/> is on.  Also, they can still change old
-     versions by commands such as <literal>ALTER COLUMN ... TYPE ...
-     USING</literal>, and drop the table.  So if this has to be a boundary rather
-     than a hurdle, let a role own the table that nobody uses for daily work.
-     Superusers aren't restricted by privileges.
+     The owner of the table can always read its old versions;
+     <command>REVOKE</command> gives a warning instead of changing that.  But
+     owners can't delete them, nor suspend system versioning.  Owners can grant
+     themselves the privileges for that, but this leaves a trace in the server
+     log if <xref linkend="guc-log-history-changes"/> is on.  Also, they can
+     still change old versions by commands such as <literal>ALTER COLUMN ...
+     TYPE ... USING</literal>, and drop the table.  So if this has to be a
+     boundary rather than a hurdle, let a role own the table that nobody uses
+     for daily work.  Superusers aren't restricted by privileges.
     </para>
    </sect3>
 
@@ -2710,10 +2713,12 @@ CREATE TABLE invoices (
      database.  This happens with the privileges of the owner of the table, and
      is recorded in <link
      linkend="catalog-pg-history-erasure"><structname>pg_history_erasure</structname></link>.
-     Current rows are never deleted, no matter how old they are.  If autovacuum
-     is turned off, call <link
+     Current rows are never deleted, no matter how old they are.  If the maximum
+     is a number of days, months or years, autovacuum deletes the old versions of
+     a whole day at a time, so they can stay up to a day longer.  <link
      linkend="functions-pg-system-time"><function>pg_maintain_history</function></link>
-     regularly instead.
+     deletes everything whose time is over when it is called.  If autovacuum is
+     turned off, call that function regularly instead.
     </para>
 
     <para>
@@ -2771,6 +2776,16 @@ CREATE TABLE measurements (
     </para>
 
     <para>
+     An empty partition stays as long as there are transactions with a snapshot
+     from before its rows were deleted, so that they can still read them.  When
+     rows move from the default partition to another one, such a transaction
+     finds them in the default partition, as long as it uses
+     <literal>FOR SYSTEM_TIME</literal>.  If it reads the history table directly
+     with a condition for the end of system time that excludes the default
+     partition, it doesn't find them.
+    </para>
+
+    <para>
      You can't create, attach, detach, or drop these partitions yourself, but you
      can create indexes on the history table as for other partitioned tables.
     </para>
@@ -2795,6 +2810,12 @@ CREATE TABLE measurements (
      moves those old versions there that match the partition bounds.  Which
      partition a version has been in at its time doesn't matter.  Both commands
      can take a while if the history is large.
+    </para>
+
+    <para>
+     Partitions of a table with system versioning can't be <link
+     linkend="sql-createtable-unlogged">unlogged</link>.  They would be empty
+     after a crash, while the common history table isn't.
     </para>
 
     <para>
@@ -3528,12 +3549,12 @@ REVOKE ALL ON accounts FROM PUBLIC;
     <listitem>
      <para>
       Allows reading old versions of the rows of a table with <link
-      linkend="ddl-system-versioning">system versioning</link>, for any column or
-      specific column(s).  <command>SELECT ... FOR SYSTEM_TIME</command> requires
-      the <literal>SELECT</literal> privilege, too.  The owner of the table always
-      has this privilege.  This and the next two privileges are not included in
-      <literal>ALL PRIVILEGES</literal> of <command>GRANT</command>, but
-      <literal>REVOKE ALL</literal> revokes them.
+      linkend="ddl-system-versioning">system versioning</link>, for any column
+      or specific column(s). <command>SELECT ... FOR SYSTEM_TIME</command>
+      requires the <literal>SELECT</literal> privilege, too.  The owner of the
+      table always has this privilege, and can't lose it.  This and the next two
+      privileges are not included in <literal>ALL PRIVILEGES</literal> of
+      <command>GRANT</command>, but <literal>REVOKE ALL</literal> revokes them.
      </para>
     </listitem>
    </varlistentry>

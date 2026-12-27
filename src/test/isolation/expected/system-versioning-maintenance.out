@@ -409,3 +409,57 @@ id|x|in_default
 --+-+----------
 (0 rows)
 
+
+starting permutation: m2 b1rr dr2 m2 p2 q1 c1
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step b1rr: BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT 1;
+?column?
+--------
+       1
+(1 row)
+
+step dr2: DELETE HISTORY FROM p WHERE sys_end < '2011-01-01 UTC';
+step m2: SELECT pg_maintain_history('p');
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step p2: SELECT count(*) FROM pg_class WHERE relname = 'p_2010';
+count
+-----
+    1
+(1 row)
+
+step q1: SELECT x FROM p FOR SYSTEM_TIME AS OF '2010-03-01 UTC' WHERE id = 1;
+x  
+---
+old
+(1 row)
+
+step c1: COMMIT;
+
+starting permutation: b1 w1 m2 alt1 c1 show
+step b1: BEGIN;
+step w1: UPDATE p SET x = x || ' s1' WHERE id = 1;
+step m2: SELECT pg_maintain_history('p'); <waiting ...>
+step alt1: ALTER TABLE p ADD COLUMN y int;
+step c1: COMMIT;
+step m2: <... completed>
+pg_maintain_history
+-------------------
+                   
+(1 row)
+
+step show: SELECT * FROM v;
+id|x  |in_default
+--+---+----------
+ 1|old|f         
+ 1|a  |f         
+(2 rows)
+

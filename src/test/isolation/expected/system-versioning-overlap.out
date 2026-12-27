@@ -1,0 +1,115 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1 tick1 ins2 rep1 c1 rows seamless check
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step ins2: INSERT INTO t VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0);
+step rep1: 
+  INSERT INTO t VALUES ('[1,1]', '2020-02-01', '2020-03-01', 1), ('[2,2]', '2020-02-01', '2020-03-01', 2)
+    ON OVERLAP REPLACE;
+
+step c1: COMMIT;
+step rows: SELECT id, f, t, x, sys_end = 'infinity' AS current FROM t FOR SYSTEM_TIME ALL ORDER BY id, sys_start, f;
+id   |         f|         t|x|current
+-----+----------+----------+-+-------
+[1,2)|01-01-2020|01-01-2021|0|f      
+[1,2)|01-01-2020|02-01-2020|0|t      
+[1,2)|02-01-2020|03-01-2020|1|t      
+[1,2)|03-01-2020|01-01-2021|0|t      
+[2,3)|01-01-2020|01-01-2021|0|f      
+[2,3)|01-01-2020|02-01-2020|0|t      
+[2,3)|02-01-2020|03-01-2020|2|t      
+[2,3)|03-01-2020|01-01-2021|0|t      
+(8 rows)
+
+step seamless: 
+  SELECT h.id, (SELECT sum(c.t - c.f) FROM t FOR SYSTEM_TIME ALL c
+                 WHERE c.id = h.id AND c.sys_start <= h.sys_end AND c.sys_end > h.sys_end) AS days
+    FROM t_history h ORDER BY id;
+
+id   |days
+-----+----
+[1,2)| 366
+[2,3)| 366
+(2 rows)
+
+step check: SELECT problem FROM pg_check_versioning('t');
+problem
+-------
+(0 rows)
+
+
+starting permutation: b1 tick1 ins2 rep1rev c1 rows seamless check
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step ins2: INSERT INTO t VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0);
+step rep1rev: 
+  INSERT INTO t VALUES ('[2,2]', '2020-02-01', '2020-03-01', 2), ('[1,1]', '2020-02-01', '2020-03-01', 1)
+    ON OVERLAP REPLACE;
+
+step c1: COMMIT;
+step rows: SELECT id, f, t, x, sys_end = 'infinity' AS current FROM t FOR SYSTEM_TIME ALL ORDER BY id, sys_start, f;
+id   |         f|         t|x|current
+-----+----------+----------+-+-------
+[1,2)|01-01-2020|01-01-2021|0|f      
+[1,2)|01-01-2020|02-01-2020|0|t      
+[1,2)|02-01-2020|03-01-2020|1|t      
+[1,2)|03-01-2020|01-01-2021|0|t      
+[2,3)|01-01-2020|01-01-2021|0|f      
+[2,3)|01-01-2020|02-01-2020|0|t      
+[2,3)|02-01-2020|03-01-2020|2|t      
+[2,3)|03-01-2020|01-01-2021|0|t      
+(8 rows)
+
+step seamless: 
+  SELECT h.id, (SELECT sum(c.t - c.f) FROM t FOR SYSTEM_TIME ALL c
+                 WHERE c.id = h.id AND c.sys_start <= h.sys_end AND c.sys_end > h.sys_end) AS days
+    FROM t_history h ORDER BY id;
+
+id   |days
+-----+----
+[1,2)| 366
+[2,3)| 366
+(2 rows)
+
+step check: SELECT problem FROM pg_check_versioning('t');
+problem
+-------
+(0 rows)
+
+
+starting permutation: ins2 rep1 rows seamless check
+step ins2: INSERT INTO t VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0);
+step rep1: 
+  INSERT INTO t VALUES ('[1,1]', '2020-02-01', '2020-03-01', 1), ('[2,2]', '2020-02-01', '2020-03-01', 2)
+    ON OVERLAP REPLACE;
+
+step rows: SELECT id, f, t, x, sys_end = 'infinity' AS current FROM t FOR SYSTEM_TIME ALL ORDER BY id, sys_start, f;
+id   |         f|         t|x|current
+-----+----------+----------+-+-------
+[1,2)|01-01-2020|01-01-2021|0|f      
+[1,2)|01-01-2020|02-01-2020|0|t      
+[1,2)|02-01-2020|03-01-2020|1|t      
+[1,2)|03-01-2020|01-01-2021|0|t      
+[2,3)|01-01-2020|01-01-2021|0|f      
+[2,3)|01-01-2020|02-01-2020|0|t      
+[2,3)|02-01-2020|03-01-2020|2|t      
+[2,3)|03-01-2020|01-01-2021|0|t      
+(8 rows)
+
+step seamless: 
+  SELECT h.id, (SELECT sum(c.t - c.f) FROM t FOR SYSTEM_TIME ALL c
+                 WHERE c.id = h.id AND c.sys_start <= h.sys_end AND c.sys_end > h.sys_end) AS days
+    FROM t_history h ORDER BY id;
+
+id   |days
+-----+----
+[1,2)| 366
+[2,3)| 366
+(2 rows)
+
+step check: SELECT problem FROM pg_check_versioning('t');
+problem
+-------
+(0 rows)
+

@@ -62,6 +62,7 @@
 #include "partitioning/partdesc.h"
 #include "storage/bufmgr.h"
 #include "storage/lmgr.h"
+#include "storage/procarray.h"
 #include "utils/acl.h"
 #include "utils/builtins.h"
 #include "utils/datetime.h"
@@ -98,6 +99,8 @@ static Oid	CreateHistoryPartition(Oid histrelid, const char *label,
 								   bool isdefault, TimestampTz lower,
 								   TimestampTz upper);
 static Node *makeBoundValue(TimestampTz t);
+static List *FindMissingPartitions(List *parts, TimestampTz lower,
+								   TimestampTz upper);
 static bool CreateMissingPartitions(Oid histrelid,
 									const HistoryOptions *options,
 									TimestampTz lower, TimestampTz upper);
@@ -108,6 +111,15 @@ static void InsertTakenRows(Oid partrelid, Relation defaultrel,
 							Tuplestorestate *store);
 static AttrNumber HistoryEndAttno(Oid relid);
 static bool FindOldestEnd(Relation rel, TimestampTz *oldest);
+static bool HistoryTableIsRemovable(Relation rel);
+static bool NeedsPartitionMaintenance(Oid histrelid,
+									  const HistoryOptions *options);
+static Relation OpenForMaintenance(Oid relid, int steps,
+								   FormData_pg_system_versioning *versioning,
+								   HistoryOptions *options);
+static Relation LockHistoryForMaintenance(Oid relid, int steps,
+										  FormData_pg_system_versioning *versioning,
+										  HistoryOptions *options, bool *locked);
 static void DeleteExpiredRows(Oid relid, TimestampTz cutoff);
 static void MaintainPartitions(Oid histrelid, const HistoryOptions *options);
 
@@ -218,7 +230,8 @@ GetProtectedHistoryTime(Oid relid)
  * ReportProtectedHistory
  *		Complain about the deletion of a version that must be kept.
  *
- * "end" is the end of its system time, or infinity for a current row.
+ * "end" is the end of its system time, or infinity for a current row.  Only
+ * those who can read the history get to know the former.
  */
 void
 ReportProtectedHistory(Relation rel, TimestampTz end, TimestampTz protected)
@@ -235,8 +248,11 @@ ReportProtectedHistory(Relation rel, TimestampTz end, TimestampTz protected)
 					get_rel_name(relid)),
 			 TIMESTAMP_IS_NOEND(end) ?
 			 errdetail("The retention period of a current row has not begun yet.") :
+			 pg_class_aclcheck(relid, GetUserId(), ACL_SELECT_HISTORY) == ACLCHECK_OK ?
 			 errdetail("There is an old version that ended at %s, but only those that ended before %s can be deleted.",
 					   pstrdup(timestamptz_to_str(end)),
+					   pstrdup(timestamptz_to_str(protected))) :
+			 errdetail("There is an old version that did not end before %s.",
 					   pstrdup(timestamptz_to_str(protected)))));
 }
 
@@ -707,36 +723,24 @@ CopyHistoryPartitions(Oid histrelid, Relation from)
 }
 
 /*
- * CreateMissingPartitions
- *		Create a partition for the given range.
+ * FindMissingPartitions
+ *		Find out which partitions are missing for the given range.
  *
  * If there are partitions in that range already, because the interval was
- * changed or the user has created them, fill the gaps between them.  Returns
- * whether anything had to be done.
- *
- * "options" are just for the names.
+ * changed or the user has created them, there can be gaps between them.
+ * Returns a list of HistoryPartition without OIDs.
  */
-static bool
-CreateMissingPartitions(Oid histrelid, const HistoryOptions *options,
-						TimestampTz lower, TimestampTz upper)
+static List *
+FindMissingPartitions(List *parts, TimestampTz lower, TimestampTz upper)
 {
-	Relation	histrel = table_open(histrelid, AccessShareLock);
-	List	   *parts = GetHistoryPartitions(histrel);
-	Oid			defaultrelid = InvalidOid;
 	List	   *gaps = NIL;
 	TimestampTz t = lower;
-	Relation	defaultrel;
 
 	foreach_ptr(HistoryPartition, part, parts)
 	{
 		HistoryPartition *gap;
 
-		if (part->isdefault)
-		{
-			defaultrelid = part->relid;
-			continue;
-		}
-		if (part->upper <= t || part->lower >= upper)
+		if (part->isdefault || part->upper <= t || part->lower >= upper)
 			continue;
 		if (part->lower > t)
 		{
@@ -755,15 +759,41 @@ CreateMissingPartitions(Oid histrelid, const HistoryOptions *options,
 		gap->upper = upper;
 		gaps = lappend(gaps, gap);
 	}
+
+	return gaps;
+}
+
+/*
+ * CreateMissingPartitions
+ *		Create the partitions that are missing for the given range.
+ *
+ * Returns whether anything had to be done.  "options" are just for the names.
+ */
+static bool
+CreateMissingPartitions(Oid histrelid, const HistoryOptions *options,
+						TimestampTz lower, TimestampTz upper)
+{
+	Relation	histrel = table_open(histrelid, AccessShareLock);
+	List	   *parts = GetHistoryPartitions(histrel);
+	Oid			defaultrelid = InvalidOid;
+	List	   *gaps;
+	Relation	defaultrel;
+
+	foreach_ptr(HistoryPartition, part, parts)
+	{
+		if (part->isdefault)
+			defaultrelid = part->relid;
+	}
+	gaps = FindMissingPartitions(parts, lower, upper);
 	table_close(histrel, NoLock);
 
 	if (gaps == NIL)
 		return false;
 
 	/*
-	 * Take the lock on the partitioned table first, like everybody else.
-	 * Only one maintenance at a time gets here, see MaintainHistory(), so
-	 * there is no need to look again.
+	 * Take the lock on the partitioned table first, like everybody else.  The
+	 * maintenance has it already, see LockHistoryForMaintenance(), and
+	 * otherwise the history has just been created or is locked anyway.
 	 */
 	LockRelationOid(histrelid, AccessExclusiveLock);
 	defaultrel = OidIsValid(defaultrelid) ?
@@ -954,6 +984,38 @@ HistoryTableIsEmpty(Relation rel)
 }
 
 /*
+ * HistoryTableIsRemovable
+ *		Is there no row in a table that any transaction could still see?
+ *
+ * Unlike HistoryTableIsEmpty(), this takes care of transactions that have an
+ * older snapshot, and still see rows that have been deleted since then.  A
+ * partition that was emptied like with TRUNCATE has no such rows.
+ */
+static bool
+HistoryTableIsRemovable(Relation rel)
+{
+	TupleTableSlot *slot;
+	SnapshotData snapshot;
+	TableScanDesc scan;
+	bool		result;
+
+	if (RelationGetNumberOfBlocks(rel) == 0)
+		return true;
+
+	/* This gets the current horizon, rather than one from an earlier command */
+	(void) GetOldestNonRemovableTransactionId(rel);
+
+	slot = table_slot_create(rel, NULL);
+	InitNonVacuumableSnapshot(snapshot, GlobalVisTestFor(rel));
+	scan = table_beginscan(rel, &snapshot, 0, NULL, SO_NONE);
+	result = !table_scan_getnextslot(scan, ForwardScanDirection, slot);
+	table_endscan(scan);
+	ExecDropSingleTupleTableSlot(slot);
+
+	return result;
+}
+
+/*
  * GetHistoriesToMaintain
  *		Return the OIDs of all tables whose history might need maintenance.
  */
@@ -986,6 +1048,143 @@ GetHistoriesToMaintain(void)
 }
 
 /*
+ * NeedsPartitionMaintenance
+ *		Is there anything to do for MaintainPartitions()?
+ *
+ * This keeps no locks.
+ */
+static bool
+NeedsPartitionMaintenance(Oid histrelid, const HistoryOptions *options)
+{
+	Relation	histrel = table_open(histrelid, AccessShareLock);
+	List	   *parts = GetHistoryPartitions(histrel);
+	TimestampTz t = GetCurrentTimestamp();
+	TimestampTz present;
+	TimestampTz lower;
+	TimestampTz upper;
+	bool		result = false;
+
+	GetPartitionBounds(options, t, &present, &upper);
+	for (int i = 0; i <= FUTURE_PARTITIONS && !result; i++)
+	{
+		GetPartitionBounds(options, t, &lower, &upper);
+		result = FindMissingPartitions(parts, lower, upper) != NIL;
+		if (TIMESTAMP_IS_NOEND(upper))
+			break;
+		t = upper;
+	}
+
+	foreach_ptr(HistoryPartition, part, parts)
+	{
+		Relation	partrel;
+
+		if (result)
+			break;
+		if (!part->isdefault && part->upper > present)
+			continue;
+
+		partrel = table_open(part->relid, AccessShareLock);
+		if (!part->isdefault)
+			result = HistoryTableIsRemovable(partrel);
+		else if (FindOldestEnd(partrel, &t))
+		{
+			GetPartitionBounds(options, t, &lower, &upper);
+			result = FindMissingPartitions(parts, lower, upper) != NIL;
+		}
+		table_close(partrel, AccessShareLock);
+	}
+	table_close(histrel, AccessShareLock);
+
+	return result;
+}
+
+/*
+ * OpenForMaintenance
+ *		Open a table whose history needs maintenance, and get its options.
+ *
+ * Returns NULL if there is nothing to do for "steps", perhaps because the
+ * table has been changed or dropped in the meantime.
+ */
+static Relation
+OpenForMaintenance(Oid relid, int steps,
+				   FormData_pg_system_versioning *versioning,
+				   HistoryOptions *options)
+{
+	/* This keeps the table from losing its system versioning */
+	Relation	rel = try_table_open(relid, AccessShareLock);
+
+	if (rel == NULL)
+		return NULL;
+	if (GetSystemVersioning(relid, versioning) &&
+		GetHistoryOptions(relid, options) &&
+		((options->has_maximum && (steps & HISTORY_MAINT_ROWS)) ||
+		 (options->has_partition && (steps & HISTORY_MAINT_PARTITIONS))))
+		return rel;
+
+	table_close(rel, AccessShareLock);
+	return NULL;
+}
+
+/*
+ * LockHistoryForMaintenance
+ *		Open a table for maintenance like OpenForMaintenance(), and lock its
+ *		history exclusively if its partitions have to be changed.
+ *
+ * Somebody who has changed the table has locks on both the table and its
+ * history, and might want a stronger lock on the table next, for example for
+ * ALTER TABLE.  So we mustn't have the table locked while we wait for the lock
+ * on the history, nor the other way round.
+ */
+static Relation
+LockHistoryForMaintenance(Oid relid, int steps,
+						  FormData_pg_system_versioning *versioning,
+						  HistoryOptions *options, bool *locked)
+{
+	Oid			lockedrelid = InvalidOid;
+
+	for (;;)
+	{
+		Relation	rel;
+		Oid			histrelid;
+
+		CHECK_FOR_INTERRUPTS();
+
+		/* If we have locked the history, don't wait for the table */
+		if (OidIsValid(lockedrelid) &&
+			!ConditionalLockRelationOid(relid, AccessShareLock))
+		{
+			UnlockRelationOid(lockedrelid, AccessExclusiveLock);
+			lockedrelid = InvalidOid;
+		}
+		rel = OpenForMaintenance(relid, steps, versioning, options);
+		if (OidIsValid(lockedrelid))
+			UnlockRelationOid(relid, AccessShareLock);
+
+		/* Did we wait for the right history, if any? */
+		histrelid = rel ? versioning->svhistrelid : InvalidOid;
+		*locked = OidIsValid(lockedrelid) && lockedrelid == histrelid;
+		if (*locked)
+			return rel;
+		if (OidIsValid(lockedrelid))
+			UnlockRelationOid(lockedrelid, AccessExclusiveLock);
+		lockedrelid = InvalidOid;
+
+		if (rel == NULL ||
+			!options->has_partition || !(steps & HISTORY_MAINT_PARTITIONS) ||
+			!NeedsPartitionMaintenance(histrelid, options))
+			return rel;
+
+		*locked = ConditionalLockRelationOid(histrelid, AccessExclusiveLock);
+		if (*locked)
+			return rel;
+
+		table_close(rel, AccessShareLock);
+		LockRelationOid(histrelid, AccessExclusiveLock);
+		lockedrelid = histrelid;
+	}
+}
+
+/*
  * MaintainHistory
  *		Delete what is older than the maximum retention period, create the
  *		partitions that will be needed soon, and drop those that are empty.
@@ -1003,6 +1202,7 @@ MaintainHistory(Oid relid, int steps, bool automatic)
 	Oid			save_userid;
 	int			save_sec_context;
 	int			save_nestlevel;
+	bool		locked;
 
 	save_nestlevel = NewGUCNestLevel();
 	if (automatic)
@@ -1010,22 +1210,17 @@ MaintainHistory(Oid relid, int steps, bool automatic)
 								 PGC_USERSET, PGC_S_SESSION,
 								 GUC_ACTION_SAVE, true, 0, false);
 
-	/* This keeps the table from losing its system versioning */
-	rel = try_table_open(relid, AccessShareLock);
-	if (rel == NULL)
-		return;
-	if (!GetSystemVersioning(relid, &versioning) ||
-		!GetHistoryOptions(relid, &options) ||
-		!((options.has_maximum && (steps & HISTORY_MAINT_ROWS)) ||
-		  (options.has_partition && (steps & HISTORY_MAINT_PARTITIONS))))
-	{
-		table_close(rel, NoLock);
-		return;
-	}
-
 	/* Only one at a time */
 	LockDatabaseObject(SystemVersioningRelationId, relid, 0,
 					   ShareUpdateExclusiveLock);
+
+	rel = LockHistoryForMaintenance(relid, steps, &versioning, &options,
+									&locked);
+	if (rel == NULL)
+	{
+		AtEOXact_GUC(false, save_nestlevel);
+		return;
+	}
 
 	/*
 	 * There can be functions of the owner in indexes.  Temporary tables can't
@@ -1045,10 +1240,12 @@ MaintainHistory(Oid relid, int steps, bool automatic)
 		TimestampTz cutoff = GetMaximumRetentionCutoff(&options, now);
 
 		/*
-		 * Usually, there is something to delete at any time.  Once a day is
-		 * enough, unless the retention period is so short that it matters.
+		 * Usually, there is something to delete at any time.  For autovacuum,
+		 * once a day is enough, unless the retention period is so short that
+		 * it matters.
 		 */
-		if (options.maximum.month != 0 || options.maximum.day != 0)
+		if (automatic &&
+			(options.maximum.month != 0 || options.maximum.day != 0))
 		{
 			struct pg_tm tm;
 			fsec_t		fsec;
@@ -1070,7 +1267,18 @@ MaintainHistory(Oid relid, int steps, bool automatic)
 	}
 
 	if (options.has_partition && (steps & HISTORY_MAINT_PARTITIONS))
-		MaintainPartitions(versioning.svhistrelid, &options);
+	{
+		/*
+		 * If the need for this has just come up, the history isn't locked
+		 * yet.  Now that we have a lock on the table, we can't wait for that.
+		 * Then it's left for the next time.
+		 */
+		if (!locked && NeedsPartitionMaintenance(versioning.svhistrelid, &options))
+			locked = ConditionalLockRelationOid(versioning.svhistrelid,
+												AccessExclusiveLock);
+		if (locked)
+			MaintainPartitions(versioning.svhistrelid, &options);
+	}
 
 	AtEOXact_GUC(false, save_nestlevel);
 	SetUserIdAndSecContext(save_userid, save_sec_context);
@@ -1113,28 +1321,34 @@ DeleteExpiredRows(Oid relid, TimestampTz cutoff)
 /*
  * MaintainPartitions
  *		Subroutine of MaintainHistory() for the partitions of a history table.
+ *
+ * The caller has an exclusive lock on the history table.
  */
 static void
 MaintainPartitions(Oid histrelid, const HistoryOptions *options)
 {
 	Relation	histrel;
 	List	   *parts;
-	List	   *empty = NIL;
 	Oid			defaultrelid = InvalidOid;
 	TimestampTz lower;
 	TimestampTz upper;
 
+	Assert(CheckRelationOidLockedByMe(histrelid, AccessExclusiveLock, false));
+
 	/* First of all what others are waiting for */
 	CreateHistoryPartitions(histrelid, options);
 
-	histrel = table_open(histrelid, AccessShareLock);
+	histrel = table_open(histrelid, NoLock);
 	parts = GetHistoryPartitions(histrel);
+	table_close(histrel, NoLock);
 
 	/* Partitions of the past that are empty, probably because of a deletion */
 	GetPartitionBounds(options, GetCurrentTimestamp(), &lower, &upper);
 	foreach_ptr(HistoryPartition, part, parts)
 	{
 		Relation	partrel;
+		bool		drop;
+		ObjectAddress address;
 
 		if (part->isdefault)
 		{
@@ -1143,25 +1357,12 @@ MaintainPartitions(Oid histrelid, const HistoryOptions *options)
 		}
 		if (part->upper > lower)
 			continue;
-		partrel = table_open(part->relid, AccessShareLock);
-		if (HistoryTableIsEmpty(partrel))
-			empty = lappend_oid(empty, part->relid);
-		table_close(partrel, NoLock);
-	}
-	table_close(histrel, NoLock);
-
-	if (empty != NIL)
-		LockRelationOid(histrelid, AccessExclusiveLock);
-	foreach_oid(partrelid, empty)
-	{
-		Relation	partrel = table_open(partrelid, AccessExclusiveLock);
-		bool		drop = HistoryTableIsEmpty(partrel);
-		ObjectAddress address;
-
+		partrel = table_open(part->relid, AccessExclusiveLock);
+		drop = HistoryTableIsRemovable(partrel);
 		table_close(partrel, NoLock);
 		if (!drop)
 			continue;
-		ObjectAddressSet(address, RelationRelationId, partrelid);
+		ObjectAddressSet(address, RelationRelationId, part->relid);
 		performDeletion(&address, DROP_RESTRICT, PERFORM_DELETION_INTERNAL);
 	}
 	CommandCounterIncrement();

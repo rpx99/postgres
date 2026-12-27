@@ -585,6 +585,7 @@ static void CheckHistoryRetentionAll(Oid histrelid);
 static void CheckRetentionForAttach(Relation rel, Relation attachrel);
 static ObjectAddress ATExecDropSystemVersioning(Relation rel, bool drop_history);
 static void CheckPartitionVersioning(Relation rel);
+static void CheckPartitionIsLogged(Relation partrel);
 static void CheckNoPartitionForVersioning(Relation rel);
 static Oid	CreateHistoryTable(Relation rel, RangeVar *histrel, char *tablespacename,
 							   const HistoryOptions *options,
@@ -593,7 +594,7 @@ static Oid	FindHistoryTable(Relation rel, RangeVar *histrel);
 static void CheckHistoryTable(Relation rel, Relation histrel);
 static void CheckHistoryTableIndexes(Relation histrel);
 static bool IsPrimaryKeyIndex(Oid indexoid);
-static void SetHistoryReplicaIdentity(Oid histrelid, Oid indexoid);
+static void SetHistoryReplicaIdentity(Oid relid, Oid histrelid);
 static void relation_mark_replica_identity(Relation rel, char ri_type,
 										   Oid indexOid, bool is_internal);
 static bool IsHistoryRewritten(List *wqueue, Oid histrelid);
@@ -1507,6 +1508,7 @@ DefineRelation(CreateStmt *stmt, char relkind, Oid ownerId,
 			if (get_rel_versioning(parentId) == RELVERSIONING_CURRENT)
 			{
 				CheckPartitionVersioning(rel);
+				CheckPartitionIsLogged(rel);
 				SetRelationVersioning(relationId, RELVERSIONING_CURRENT);
 				CommandCounterIncrement();
 			}
@@ -5555,9 +5557,16 @@ ATPrepCmd(List **wqueue, Relation rel, AlterTableCmd *cmd,
 						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 						 errmsg("cannot change persistence setting twice")));
 			ATPrepChangePersistence(tab, rel, cmd->subtype == AT_SetLogged);
-			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
-				!rel->rd_rel->relispartition)
-				ATPrepHistoryTable(wqueue, rel, cmd, lockmode, context);
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+			{
+				if (!rel->rd_rel->relispartition)
+					ATPrepHistoryTable(wqueue, rel, cmd, lockmode, context);
+				else if (cmd->subtype == AT_SetUnLogged)
+					ereport(ERROR,
+							(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+							 errmsg("partition \"%s\" of a table with system versioning cannot be unlogged",
+									RelationGetRelationName(rel))));
+			}
 			pass = AT_PASS_MISC;
 			break;
 		case AT_DropOids:		/* SET WITHOUT OIDS */
@@ -6109,6 +6118,17 @@ ATExecCmd(List **wqueue, AlteredTableInfo *tab,
 			break;
 		case AT_ReplicaIdentity:
 			ATExecReplicaIdentity(rel, (ReplicaIdentityStmt *) cmd->def, lockmode);
+			if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
+			{
+				FormData_pg_system_versioning versioning;
+
+				if (!GetSystemVersioning(RelationGetRelid(rel), &versioning))
+					elog(ERROR, "cache lookup failed for system versioning of relation %u",
+						 RelationGetRelid(rel));
+				CommandCounterIncrement();
+				SetHistoryReplicaIdentity(versioning.svrelid,
+										  versioning.svhistrelid);
+			}
 			break;
 		case AT_EnableRowSecurity:
 			ATExecSetRowSecurity(rel, true);
@@ -10869,6 +10889,8 @@ CheckInheritedPeriod(Relation child_rel, Relation parent_rel, bool ispartition)
 							 parent_versioned ?
 							 "ALTER TABLE ... SET SYSTEM VERSIONING" :
 							 "ALTER TABLE ... DROP SYSTEM VERSIONING")));
+		if (parent_versioned)
+			CheckPartitionIsLogged(child_rel);
 		if (GetSystemPeriod(RelationGetRelid(parent_rel), &parentperiod) != child_has_period)
 			ereport(ERROR,
 					(errcode(ERRCODE_DATATYPE_MISMATCH),
@@ -11457,6 +11479,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 
 			CheckAlterTableIsSafe(partrel);
 			CheckPartitionVersioning(partrel);
+			CheckPartitionIsLogged(partrel);
 			table_close(partrel, NoLock);
 		}
 	}
@@ -11740,6 +11763,23 @@ CheckPartitionVersioning(Relation rel)
 					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 					 errmsg("system versioning is not supported for tables with ON COMMIT DELETE ROWS")));
 	}
+}
+
+/*
+ * CheckPartitionIsLogged
+ *		Complain about unlogged partitions of a system-versioned table.
+ *
+ * After a crash, such a partition would be empty without any old versions of
+ * its rows in the shared history, as if they had never existed.
+ */
+static void
+CheckPartitionIsLogged(Relation partrel)
+{
+	if (partrel->rd_rel->relpersistence == RELPERSISTENCE_UNLOGGED)
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("partition \"%s\" of a table with system versioning cannot be unlogged",
+						RelationGetRelationName(partrel))));
 }
 
 /*
@@ -12059,7 +12099,6 @@ static void
 CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt)
 {
 	Oid			relid = RelationGetRelid(rel);
-	Oid			identity = InvalidOid;
 	FormData_pg_period period;
 	IndexStmt  *stmt;
 
@@ -12068,26 +12107,9 @@ CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt)
 			 relid);
 
 	foreach_oid(indexoid, RelationGetIndexList(rel))
-	{
-		ObjectAddress histindex;
-
-		histindex = CreateHistoryKeyIndex(rel, histrelid, indexoid, valid,
-										  adopt, false);
-		if (OidIsValid(histindex.objectId) && IsPrimaryKeyIndex(indexoid))
-		{
-			Relation	index = index_open(histindex.objectId, AccessShareLock);
-
-			if (index->rd_index->indisunique)
-				identity = histindex.objectId;
-			index_close(index, NoLock);
-		}
-	}
-
-	/*
-	 * What is changed or deleted in the history has to be identified for
-	 * logical replication.  Nobody but us can take care of that.
-	 */
-	SetHistoryReplicaIdentity(histrelid, identity);
+		(void) CreateHistoryKeyIndex(rel, histrelid, indexoid, valid, adopt,
+									 false);
+	SetHistoryReplicaIdentity(relid, histrelid);
 
 	stmt = makeNode(IndexStmt);
 	stmt->accessMethod = "brin";
@@ -12256,29 +12278,29 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 {
 	FormData_pg_system_versioning versioning;
 	bool		valid = false;
-	ObjectAddress histindex;
 
 	if (!GetSystemVersioning(RelationGetRelid(rel), &versioning))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
 			 RelationGetRelid(rel));
 
-	/* A partition can have unique indexes that the other ones don't have */
-	if (!rel->rd_rel->relispartition)
+	valid = versioning.svvalid;
+	if (valid && !rewrite &&
+		!HistoryMatchesKey(rel, versioning.svhistrelid, indexoid))
 	{
-		valid = versioning.svvalid;
-		if (valid && !rewrite &&
-			!HistoryMatchesKey(rel, versioning.svhistrelid, indexoid))
-		{
-			valid = false;
-			SetSystemVersioningNotValid(RelationGetRelid(rel));
-			CommandCounterIncrement();
-		}
+		valid = false;
+		SetSystemVersioningNotValid(versioning.svrelid);
+		CommandCounterIncrement();
 	}
 
-	histindex = CreateHistoryKeyIndex(rel, versioning.svhistrelid, indexoid,
-									  valid, false, skip_build);
-	if (valid && IsPrimaryKeyIndex(indexoid) && OidIsValid(histindex.objectId))
-		SetHistoryReplicaIdentity(versioning.svhistrelid, histindex.objectId);
+	/*
+	 * A partition can have unique indexes that the other ones don't have, so
+	 * the index of the history can't be unique.
+	 */
+	(void) CreateHistoryKeyIndex(rel, versioning.svhistrelid, indexoid,
+								 valid && !rel->rd_rel->relispartition,
+								 false, skip_build);
+	if (valid && !rel->rd_rel->relispartition && IsPrimaryKeyIndex(indexoid))
+		SetHistoryReplicaIdentity(versioning.svrelid, versioning.svhistrelid);
 
 	return valid && rewrite;
 }
@@ -12286,26 +12308,37 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 /*
  * CheckHistoryKeys
  *		After the history table was rewritten, check whether the old versions
- *		still satisfy the unique constraints of the table.
+ *		still satisfy the unique constraints of the table and its partitions.
  */
 static void
 CheckHistoryKeys(Oid relid)
 {
-	Relation	rel = table_open(relid, NoLock);
 	FormData_pg_system_versioning versioning;
+	bool		valid = true;
 
-	if (GetSystemVersioning(relid, &versioning) && versioning.svvalid)
+	if (!GetSystemVersioning(relid, &versioning) || !versioning.svvalid)
+		return;
+
+	foreach_oid(childrelid, find_all_inheritors(relid, AccessShareLock, NULL))
 	{
-		foreach_oid(indexoid, RelationGetIndexList(rel))
+		Relation	childrel = table_open(childrelid, NoLock);
+
+		foreach_oid(indexoid, RelationGetIndexList(childrel))
 		{
-			if (!HistoryMatchesKey(rel, versioning.svhistrelid, indexoid))
-			{
-				SetSystemVersioningNotValid(relid);
+			/* It's enough to check an index of the partitioned table once */
+			if (childrelid != relid && get_rel_relispartition(indexoid))
+				continue;
+			valid = HistoryMatchesKey(childrel, versioning.svhistrelid, indexoid);
+			if (!valid)
 				break;
-			}
+		}
+		table_close(childrel, NoLock);
+		if (!valid)
+		{
+			SetSystemVersioningNotValid(versioning.svrelid);
+			break;
 		}
 	}
-	table_close(rel, NoLock);
 }
 
 /*
@@ -12403,19 +12436,62 @@ IsPrimaryKeyIndex(Oid indexoid)
 
 /*
  * SetHistoryReplicaIdentity
- *		Set the replica identity of a history table to the given index, or to
- *		the full row if there is none.
+ *		Set the replica identity of the history table of the given table.
+ *
+ * What is changed or deleted in the history has to be identified for logical
+ * replication.  Nobody but us can take care of that.  Usually, the index that
+ * corresponds to the primary key does it.  If there is none, it takes the full
+ * row.
+ *
+ * If the table or a partition has REPLICA IDENTITY FULL, so has the history,
+ * because row filters can then use any column.
  */
 static void
-SetHistoryReplicaIdentity(Oid histrelid, Oid indexoid)
+SetHistoryReplicaIdentity(Oid relid, Oid histrelid)
 {
-	Relation	histrel = table_open(histrelid, ShareRowExclusiveLock);
+	Relation	histrel;
+	Oid			identity = InvalidOid;
+	bool		full = false;
+
+	foreach_oid(partrelid, find_all_inheritors(relid, AccessShareLock, NULL))
+	{
+		HeapTuple	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(partrelid));
+
+		if (!HeapTupleIsValid(tuple))
+			elog(ERROR, "cache lookup failed for relation %u", partrelid);
+		if (((Form_pg_class) GETSTRUCT(tuple))->relreplident == REPLICA_IDENTITY_FULL)
+			full = true;
+		ReleaseSysCache(tuple);
+	}
+
+	CommandCounterIncrement();
+	histrel = table_open(histrelid, ShareRowExclusiveLock);
+	if (!full)
+	{
+		Relation	rel = table_open(relid, AccessShareLock);
+
+		foreach_oid(indexoid, RelationGetIndexList(histrel))
+		{
+			Relation	index = index_open(indexoid, AccessShareLock);
+			bool		isunique = index->rd_index->indisunique;
+			Oid			keyindexoid;
+
+			index_close(index, NoLock);
+			if (!isunique)
+				continue;
+			keyindexoid = GetInternalDependency(RelationRelationId, indexoid);
+			if (list_member_oid(RelationGetIndexList(rel), keyindexoid) &&
+				IsPrimaryKeyIndex(keyindexoid))
+				identity = indexoid;
+		}
+		table_close(rel, NoLock);
+	}
 
 	relation_mark_replica_identity(histrel,
-								   OidIsValid(indexoid) ?
+								   OidIsValid(identity) ?
 								   REPLICA_IDENTITY_INDEX :
 								   REPLICA_IDENTITY_FULL,
-								   indexoid, true);
+								   identity, true);
 	table_close(histrel, NoLock);
 	CommandCounterIncrement();
 
@@ -13366,6 +13442,8 @@ AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
 
 	CreatePartitionHistoryIndexes(wqueue, partitions,
 								  rootversioning.svhistrelid, false);
+	SetHistoryReplicaIdentity(rootversioning.svrelid,
+							  rootversioning.svhistrelid);
 }
 
 /*

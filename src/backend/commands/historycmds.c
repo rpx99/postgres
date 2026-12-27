@@ -78,6 +78,7 @@ static List *tables_to_analyze = NIL;
 static bool PartitionWasChanged(Oid relid);
 static void RenewStatistics(Oid relid);
 static void CheckRestoreAllowed(Oid relid);
+static char *GetRestoringRole(FunctionCallInfo fcinfo, int argno);
 
 /*
  * RecordHistoryChange
@@ -169,6 +170,7 @@ RecordHistoryChange(HistoryChange *change, HistoryChangeCounts *counts)
 			CStringGetTextDatum(change->reason);
 	else
 		nulls[Anum_pg_history_erasure_hereason - 1] = true;
+	nulls[Anum_pg_history_erasure_herestored - 1] = true;
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_history_erasure), values, nulls);
 	CatalogTupleInsert(pg_history_erasure, tuple);
@@ -495,7 +497,24 @@ CheckRestoreAllowed(Oid relid)
 }
 
 /*
- * pg_restore_versioning_gap(table, role, start, end)
+ * GetRestoringRole
+ *		Get the name of the role that is responsible for a restored entry, or
+ *		NULL if it's as good as one that the server has made.
+ *
+ * Owners have to be able to restore their dumps, but we can't know whether
+ * what they tell about the past is true.  So their name goes into the entry.
+ * A superuser is trusted to pass on what the dump says about that.
+ */
+static char *
+GetRestoringRole(FunctionCallInfo fcinfo, int argno)
+{
+	if (!superuser())
+		return GetUserNameFromId(GetUserId(), false);
+	return PG_ARGISNULL(argno) ? NULL : NameStr(*PG_GETARG_NAME(argno));
+}
+
+/*
+ * pg_restore_versioning_gap(table, role, start, end, restored by)
  *		Add an entry to pg_versioning_gap.
  *
  * The end is infinity if system versioning is suspended.  It is then again as
@@ -504,10 +523,22 @@ CheckRestoreAllowed(Oid relid)
 Datum
 pg_restore_versioning_gap(PG_FUNCTION_ARGS)
 {
-	Oid			relid = PG_GETARG_OID(0);
-	Name		rolename = PG_GETARG_NAME(1);
-	TimestampTz start = PG_GETARG_TIMESTAMPTZ(2);
-	TimestampTz end = PG_GETARG_TIMESTAMPTZ(3);
+	Oid			relid;
+	Name		rolename;
+	TimestampTz start;
+	TimestampTz end;
+
+	for (int i = 0; i <= 3; i++)
+	{
+		if (PG_ARGISNULL(i))
+			ereport(ERROR,
+					(errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),
+					 errmsg("argument %d must not be null", i + 1)));
+	}
+	relid = PG_GETARG_OID(0);
+	rolename = PG_GETARG_NAME(1);
+	start = PG_GETARG_TIMESTAMPTZ(2);
+	end = PG_GETARG_TIMESTAMPTZ(3);
 
 	CheckRestoreAllowed(relid);
 	if (start > end)
@@ -522,7 +553,8 @@ pg_restore_versioning_gap(PG_FUNCTION_ARGS)
 				 errmsg("cannot add a gap without an end to the history of table \"%s\"",
 						get_rel_name(relid))));
 
-	StoreVersioningGap(relid, NameStr(*rolename), start, end);
+	StoreVersioningGap(relid, NameStr(*rolename), start, end,
+					   GetRestoringRole(fcinfo, 4));
 	CommandCounterIncrement();
 
 	if (log_history_changes)
@@ -538,10 +570,13 @@ pg_restore_versioning_gap(PG_FUNCTION_ARGS)
 
 /*
  * pg_restore_history_erasure(table, schema name, table name, kind, role, time,
- *							  current rows, old versions, start, end, reason)
+ *							  current rows, old versions, start, end, reason,
+ *							  restored by)
  *		Add an entry to pg_history_erasure.
  *
- * The table is null if it doesn't exist anymore.
+ * The table is null if it doesn't exist anymore.  If it does, only a superuser
+ * can give it another name than it has.  Otherwise owners could make it look
+ * as if the entry was about the table of somebody else.
  */
 Datum
 pg_restore_history_erasure(PG_FUNCTION_ARGS)
@@ -551,6 +586,10 @@ pg_restore_history_erasure(PG_FUNCTION_ARGS)
 	Datum		values[Natts_pg_history_erasure] = {0};
 	bool		nulls[Natts_pg_history_erasure] = {0};
 	char		kind;
+	char	   *restoredby;
+	NameData	heschema,
+				hetable,
+				herestored;
 
 	for (int i = 1; i <= 7; i++)
 	{
@@ -584,13 +623,33 @@ pg_restore_history_erasure(PG_FUNCTION_ARGS)
 
 	/* The other arguments are in the order of the columns */
 	StaticAssertStmt(Anum_pg_history_erasure_heschema == 3 &&
-					 Natts_pg_history_erasure == 12,
+					 Natts_pg_history_erasure == 13,
 					 "arguments must match pg_history_erasure");
-	for (int i = 1; i < PG_NARGS(); i++)
+	for (int i = 1; i < PG_NARGS() - 1; i++)
 	{
 		values[i + 1] = PG_GETARG_DATUM(i);
 		nulls[i + 1] = PG_ARGISNULL(i);
 	}
+	heschema = *PG_GETARG_NAME(1);
+	hetable = *PG_GETARG_NAME(2);
+	if (!superuser())
+	{
+		Oid			relid = PG_GETARG_OID(0);
+
+		namestrcpy(&heschema, get_namespace_name(get_rel_namespace(relid)));
+		namestrcpy(&hetable, get_rel_name(relid));
+	}
+	values[Anum_pg_history_erasure_heschema - 1] = NameGetDatum(&heschema);
+	values[Anum_pg_history_erasure_hetable - 1] = NameGetDatum(&hetable);
+
+	restoredby = GetRestoringRole(fcinfo, PG_NARGS() - 1);
+	if (restoredby)
+	{
+		namestrcpy(&herestored, restoredby);
+		values[Anum_pg_history_erasure_herestored - 1] = NameGetDatum(&herestored);
+	}
+	else
+		nulls[Anum_pg_history_erasure_herestored - 1] = true;
 
 	tuple = heap_form_tuple(RelationGetDescr(pg_history_erasure), values, nulls);
 	CatalogTupleInsert(pg_history_erasure, tuple);
@@ -600,7 +659,7 @@ pg_restore_history_erasure(PG_FUNCTION_ARGS)
 	if (log_history_changes)
 		ereport(LOG,
 				(errmsg("record of a change of the history of table \"%s.%s\" restored by role \"%s\"",
-						NameStr(*PG_GETARG_NAME(1)), NameStr(*PG_GETARG_NAME(2)),
+						NameStr(heschema), NameStr(hetable),
 						GetUserNameFromId(GetUserId(), false)),
 				 errhidecontext(true)));
 

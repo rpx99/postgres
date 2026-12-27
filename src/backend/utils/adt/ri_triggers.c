@@ -75,6 +75,12 @@
 
 #define RI_MAX_NUMKEYS					INDEX_MAX_KEYS
 
+/*
+ * How often to repeat a query of a temporal foreign key because of concurrent
+ * changes, see ri_PerformCheck()
+ */
+#define RI_MAX_REPEATS					10
+
 #define RI_INIT_CONSTRAINTHASHSIZE		64
 #define RI_INIT_QUERYHASHSIZE			(RI_INIT_CONSTRAINTHASHSIZE * 4)
 
@@ -2326,8 +2332,7 @@ ri_TemporalLostPeriod(const RI_ConstraintInfo *riinfo,
 {
 	RI_QueryKey qkey;
 	SPIPlanPtr	qplan;
-	Datum		covered;
-	bool		isnull;
+	MultirangeType *result = NULL;
 
 	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_COVERED_PERIOD);
 
@@ -2380,23 +2385,44 @@ ri_TemporalLostPeriod(const RI_ConstraintInfo *riinfo,
 							 &qkey, fk_rel, pk_rel);
 	}
 
-	ri_PerformCheck(riinfo, &qkey, qplan,
-					fk_rel, pk_rel,
-					oldslot, NULL, (Datum) 0,
-					false,
-					true,		/* must detect new rows */
-					SPI_OK_SELECT);
+	/*
+	 * If a part seems to be lost because of concurrent changes, look again
+	 * until the result stays the same.  For the reasons see
+	 * ri_PerformCheck(), which can't do that for this query.
+	 */
+	for (int i = 0; i <= RI_MAX_REPEATS; i++)
+	{
+		uint64		completed = GetLatestSnapshot()->snapXactCompletionCount;
+		MultirangeType *lost;
+		Datum		covered;
+		bool		isnull;
+		bool		unchanged;
 
-	if (SPI_processed != 1)
-		elog(ERROR, "unexpected number of rows from referential integrity query");
+		ri_PerformCheck(riinfo, &qkey, qplan,
+						fk_rel, pk_rel,
+						oldslot, NULL, (Datum) 0,
+						false,
+						true,	/* must detect new rows */
+						SPI_OK_SELECT);
 
-	covered = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1,
-							&isnull);
-	if (isnull)
-		return period;
+		if (SPI_processed != 1)
+			elog(ERROR, "unexpected number of rows from referential integrity query");
 
-	return ri_MultirangeMinus(mltrngtypcache, period,
-							  DatumGetMultirangeTypeP(covered));
+		covered = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1,
+								&isnull);
+		lost = isnull ? period :
+			ri_MultirangeMinus(mltrngtypcache, period,
+							   DatumGetMultirangeTypeP(covered));
+		unchanged = result != NULL &&
+			multirange_eq_internal(mltrngtypcache->rngtype, result, lost);
+		result = lost;
+		if (unchanged || MultirangeIsEmpty(lost) ||
+			IsolationUsesXactSnapshot() ||
+			completed == GetLatestSnapshot()->snapXactCompletionCount)
+			break;
+	}
+
+	return result;
 }
 
 /*
@@ -3958,20 +3984,54 @@ ri_PerformCheck(const RI_ConstraintInfo *riinfo,
 	 * The next check that finishes normally frees it, once no check is
 	 * executing it, or at the latest AtEOXact_RI() does.
 	 */
-	exec_depth = ri_PushExecutingPlan(qplan);
-	PG_TRY();
+	for (int i = 0;; i++)
 	{
-		spi_result = SPI_execute_snapshot(qplan,
-										  vals, nulls,
-										  test_snapshot, crosscheck_snapshot,
-										  false, false, limit);
+		uint64		completed = 0;
+
+		/*
+		 * For a temporal foreign key, the query adds up the periods of the
+		 * referenced rows, and locks them.  If it has to wait for a
+		 * concurrent FOR PORTION OF, it goes on with the changed row, but its
+		 * snapshot doesn't have the temporal leftovers.  So in READ COMMITTED
+		 * mode, if something seems to be missing and other transactions have
+		 * ended in the meantime, look again.  By then, we have locks on the
+		 * rows that we have seen, so this will hardly happen more than once.
+		 * In transaction-snapshot mode, such a change causes a serialization
+		 * failure.
+		 */
+		bool		repeat = i < RI_MAX_REPEATS &&
+			riinfo->hasperiod && !IsolationUsesXactSnapshot() &&
+			(qkey->constr_queryno == RI_PLAN_CHECK_LOOKUPPK ||
+			 qkey->constr_queryno == RI_PLAN_NO_ACTION ||
+			 qkey->constr_queryno == RI_PLAN_RESTRICT);
+
+		if (repeat)
+			completed = GetLatestSnapshot()->snapXactCompletionCount;
+
+		exec_depth = ri_PushExecutingPlan(qplan);
+		PG_TRY();
+		{
+			spi_result = SPI_execute_snapshot(qplan,
+											  vals, nulls,
+											  test_snapshot, crosscheck_snapshot,
+											  false, false, limit);
+		}
+		PG_FINALLY();
+		{
+			/*
+			 * Pop qplan, whether the query returned normally or threw an
+			 * error.
+			 */
+			ri_executing_depth = exec_depth;
+		}
+		PG_END_TRY();
+
+		if (!repeat || spi_result != SPI_OK_SELECT ||
+			(SPI_processed == 0) != (qkey->constr_queryno == RI_PLAN_CHECK_LOOKUPPK) ||
+			completed == GetLatestSnapshot()->snapXactCompletionCount)
+			break;
+		SPI_freetuptable(SPI_tuptable);
 	}
-	PG_FINALLY();
-	{
-		/* Pop qplan, whether the query returned normally or threw an error. */
-		ri_executing_depth = exec_depth;
-	}
-	PG_END_TRY();
 
 	/* Restore UID and security context */
 	SetUserIdAndSecContext(save_userid, save_sec_context);

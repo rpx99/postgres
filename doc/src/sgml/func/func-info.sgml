@@ -3304,7 +3304,8 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
         period</link> is over, creates and removes <link
         linkend="ddl-system-versioning-history-partitions">partitions</link>,
         and moves rows from the default partition to the right one.  Unlike
-        autovacuum, it waits for locks as long as it takes.  It needs the
+        autovacuum, it doesn't leave old versions for up to a day, and waits
+        for locks as long as it takes.  It needs the
         <literal>MAINTAIN</literal> privilege on the table.
        </para></entry>
       </row>
@@ -3357,6 +3358,10 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
     <function>pg_restore_history_erasure</function> are used by
     <application>pg_dump</application> to restore the information on times for
     which the history is incomplete.  They are not meant to be called directly.
+    Owners can use them for their tables, as long as these don't have system
+    versioning.  The entries then have the name of the owner in
+    <structfield>vgrestored</structfield> or
+    <structfield>herestored</structfield>, and the present name of the table.
    </para>
   </sect2>
 

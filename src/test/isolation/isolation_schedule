@@ -139,9 +139,11 @@ test: for-portion-of
 test: for-portion-of-conflict
 test: period-conflict
 test: period-constraint
+test: period-foreign-key
 test: on-overlap
 test: system-versioning
 test: system-versioning-keys
+test: system-versioning-overlap
 test: system-versioning-import
 test: system-versioning-columns
 test: system-versioning-suspend

@@ -118,6 +118,25 @@ RESET ROLE;
 SET ROLE regress_hr_user;
 ALTER TABLE hr SET SYSTEM VERSIONING (HISTORY RETENTION NONE);
 RESET ROLE;
+-- the error message tells the end of an old version only to those who can read it
+CREATE FUNCTION hr_detail() RETURNS text LANGUAGE plpgsql AS $$
+DECLARE detail text;
+BEGIN
+  DELETE HISTORY FROM hr;
+  RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+  GET STACKED DIAGNOSTICS detail = PG_EXCEPTION_DETAIL;
+  RETURN regexp_replace(detail, '\d{4}-\S+ \S+[+-]\d\d', '(time)', 'g');
+END $$;
+GRANT DELETE HISTORY ON hr TO regress_hr_user;
+SET ROLE regress_hr_user;
+SELECT hr_detail();
+RESET ROLE;
+GRANT SELECT HISTORY ON hr TO regress_hr_user;
+SET ROLE regress_hr_user;
+SELECT hr_detail();
+RESET ROLE;
+DROP FUNCTION hr_detail;
 GRANT SYSTEM VERSIONING ON hr TO regress_hr_owner;
 SET ROLE regress_hr_owner;
 ALTER TABLE hr SET SYSTEM VERSIONING (HISTORY RETENTION MINIMUM '4 years');
@@ -160,6 +179,15 @@ SELECT pg_maintain_history('hr');
 SELECT * FROM hr_rows;
 SELECT count(*) FROM hr;
 DROP TABLE hr CASCADE;
+
+-- a function call doesn't round to whole days, as the background process does
+CREATE TABLE hrd (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '1 day');
+INSERT INTO hrd (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (1, '2001-01-01', now() - interval '24 hours 1 second'),
+  (2, '2001-01-01', now() - interval '23 hours');
+SELECT pg_maintain_history('hrd');
+SELECT id FROM hrd_history;
+DROP TABLE hrd;
 
 -- with partitions, and a minimum
 CREATE TABLE hrp (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING (
