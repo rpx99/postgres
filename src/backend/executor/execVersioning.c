@@ -10,9 +10,9 @@
  * start <= t < end.
  *
  * INTERFACE ROUTINES
+ *		ExecVersioningPrepareChange	find out if the system time is too early
  *		ExecVersioningBeginChange	look at the old row before a change
  *		ExecVersioningSaveOldRow	remember the old row after the change
- *		ExecVersioningFillGap		remember a row until its replacement starts
  *		ExecVersioningRowStart		get the start of system time for a new row
  *		ExecVersioningCheckKey		check a new row against the history
  *		ExecVersioningCountChange	count rows of DELETE HISTORY and the like
@@ -36,10 +36,14 @@
  * The transaction gets a later system time when it is retried.  With TIME
  * CONFLICT ADJUST, we move on to a system time after the start of the old
  * version instead, which means that our transaction as a whole no longer
- * happens at a single point of system time.  A row can be deleted before that,
- * and then turn out to be replaced by one that starts later.  So that nothing
- * is missing in between, the history gets a version for the time from one to
- * the other.
+ * happens at a single point of system time.
+ *
+ * But a row that replaces another one always starts when that one ends, or
+ * something would be missing from the history for the time in between.  If the
+ * old row has ended already, it's too late to adjust the system time for the
+ * new one, so that's a serialization failure nevertheless.  If the old row is
+ * a version of our own transaction from before the adjustment, it goes to the
+ * history like any other in these cases.
  *
  * There is a similar conflict without an old version.  If a transaction with
  * a later system time has deleted a row with a given key, and then we insert
@@ -210,8 +214,6 @@ typedef struct ResultRelVersioning
 	bool		own;			/* is it a version of our own transaction? */
 	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
-
-	TupleTableSlot *gapslot;	/* for ExecVersioningGapRow(), or NULL */
 } ResultRelVersioning;
 
 /*
@@ -226,6 +228,7 @@ typedef struct HistoryRowTimes
 
 static ResultRelVersioning *GetVersioning(ResultRelInfo *resultRelInfo,
 										  EState *estate);
+static void FetchOldRow(ResultRelVersioning *versioning, ItemPointer tupleid);
 static HistoryTargets *OpenHistory(Relation rel, Oid histrelid,
 								   Oid indexoid, LOCKMODE lockmode);
 static void OpenHistoryTarget(HistoryTargets *history, HistoryTarget *target);
@@ -876,20 +879,13 @@ WarnTimeAdjusted(Relation rel, TimestampTz systemtime)
 }
 
 /*
- * ExecVersioningBeginChange
- *		Look at a row that is about to be updated or deleted.
- *
- * This determines the start of system time for the new version, and detects
- * time conflicts.  If it turns out that the row was changed concurrently, the
- * caller has to call this again for its latest version.
+ * FetchOldRow
+ *		Get a row that is about to be updated or deleted.
  */
-void
-ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
-						  ItemPointer tupleid)
+static void
+FetchOldRow(ResultRelVersioning *versioning, ItemPointer tupleid)
 {
-	Relation	rel = resultRelInfo->ri_RelationDesc;
-	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
-	TimestampTz systemtime = GetSystemTime();
+	Relation	rel = versioning->resultRelInfo->ri_RelationDesc;
 	TransactionId xmin;
 	bool		isnull;
 
@@ -922,34 +918,79 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 	 */
 	if (versioning->newsince != 0 && versioning->oldstart == versioning->newsince)
 		versioning->own = true;
-
-	if (!versioning->own && versioning->oldstart >= systemtime)
-	{
-		if (!versioning->adjust)
-			ReportTimeConflict(rel, versioning->oldstart, systemtime);
-
-		AdvanceSystemTime(versioning->oldstart + 1);
-		systemtime = GetSystemTime();
-		WarnTimeAdjusted(rel, systemtime);
-	}
-
-	versioning->newstart = versioning->own ? versioning->oldstart : systemtime;
 }
 
 /*
  * ExecVersioningPrepareChange
- *		Look at a row that is going to be deleted together with others.
+ *		Find out if a row can be deleted at the current system time.
  *
- * With TIME CONFLICT ADJUST, this adjusts the system time if that is necessary
- * for this row.  After doing this for all of the rows, they can be deleted
- * with the same system time.
+ * With TIME CONFLICT ADJUST, returns the earliest possible system time if
+ * that's later than the current one, and 0 otherwise.  This has no effect yet.
+ * After doing it for all of the rows that are to be deleted together, call
+ * ExecVersioningAdjustTime() with the latest of these times.
  */
-void
+TimestampTz
 ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo, EState *estate,
 							ItemPointer tupleid)
 {
-	if (GetVersioning(resultRelInfo, estate)->adjust)
-		ExecVersioningBeginChange(resultRelInfo, estate, tupleid);
+	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
+
+	if (!versioning->adjust)
+		return 0;
+
+	FetchOldRow(versioning, tupleid);
+	if (versioning->own || versioning->oldstart < GetSystemTime())
+		return 0;
+	return versioning->oldstart + 1;
+}
+
+/*
+ * ExecVersioningAdjustTime
+ *		Move on to a later system time because of a conflict with a row.
+ */
+void
+ExecVersioningAdjustTime(ResultRelInfo *resultRelInfo, TimestampTz systemtime)
+{
+	AdvanceSystemTime(systemtime);
+	WarnTimeAdjusted(resultRelInfo->ri_RelationDesc, GetSystemTime());
+}
+
+/*
+ * ExecVersioningBeginChange
+ *		Look at a row that is about to be updated or deleted.
+ *
+ * This determines the start of system time for the new version, and detects
+ * time conflicts.  If it turns out that the row was changed concurrently, the
+ * caller has to call this again for its latest version.
+ *
+ * "replace" tells that the row is deleted because others take its place that
+ * start at the current system time.  Usually, a version of our own transaction
+ * just disappears.  But if the system time was adjusted since then, that would
+ * leave a gap.
+ */
+void
+ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
+						  ItemPointer tupleid, bool replace)
+{
+	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
+	TimestampTz systemtime = GetSystemTime();
+
+	FetchOldRow(versioning, tupleid);
+
+	if (!versioning->own && versioning->oldstart >= systemtime)
+	{
+		if (!versioning->adjust)
+			ReportTimeConflict(resultRelInfo->ri_RelationDesc,
+							   versioning->oldstart, systemtime);
+
+		ExecVersioningAdjustTime(resultRelInfo, versioning->oldstart + 1);
+		systemtime = GetSystemTime();
+	}
+
+	if (versioning->own && !(replace && versioning->oldstart < systemtime))
+		versioning->newstart = versioning->oldstart;
+	else
+		versioning->newstart = systemtime;
 }
 
 /*
@@ -957,12 +998,48 @@ ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo, EState *estate,
  *		Return the system time when the row given to ExecVersioningBeginChange
  *		ends, which is when a row that replaces it has to start.
  *
- * If the row was a version of our own transaction, that's when it started.
+ * If the row was a version of our own transaction, that's when it started,
+ * unless ExecVersioningBeginChange was told otherwise.
  */
 TimestampTz
 ExecVersioningChangeTime(ResultRelInfo *resultRelInfo)
 {
 	return resultRelInfo->ri_Versioning->newstart;
+}
+
+/*
+ * ExecVersioningCheckReplacement
+ *		Check that a new row starts when the row that it replaces has ended.
+ *
+ * "end" comes from ExecVersioningChangeTime().  It can differ if the system
+ * time was adjusted between the two, for example because of another row that
+ * the new one replaces, too.
+ */
+void
+ExecVersioningCheckReplacement(ResultRelInfo *resultRelInfo, EState *estate,
+							   TupleTableSlot *slot, TimestampTz end)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
+	TimestampTz start;
+	bool		isnull;
+	char	   *startstr;
+
+	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
+											 &isnull));
+	Assert(!isnull);
+	if (start == end)
+		return;
+
+	startstr = pstrdup(timestamptz_to_str(start));
+	ereport(ERROR,
+			(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+			 errmsg("could not serialize access due to a later change in system time"),
+			 errdetail("A new row of table \"%s\" would start at system time %s, but a row that it replaces has ended at %s.",
+					   RelationGetRelationName(rel), startstr,
+					   timestamptz_to_str(end)),
+			 errhint("The transaction might succeed if retried."),
+			 errtable(rel)));
 }
 
 /*
@@ -980,10 +1057,7 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 	if (versioning->unchanged)
 		return;
 
-	/*
-	 * Nobody has ever seen it, unless the new version had to get a later
-	 * start.
-	 */
+	/* Nobody has ever seen it, unless the new version starts later */
 	if (versioning->own && versioning->oldstart >= versioning->newstart)
 		return;
 
@@ -995,76 +1069,6 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 
 	AddHistoryRow(versioning, estate, versioning->oldslot,
 				  versioning->newstart);
-}
-
-/*
- * ExecVersioningGapRow
- *		Make a copy of a row for ExecVersioningFillGap().
- *
- * The caller can change it.  If "rowslot" is NULL, the copy is that of the row
- * given to ExecVersioningBeginChange.
- */
-TupleTableSlot *
-ExecVersioningGapRow(ResultRelInfo *resultRelInfo, EState *estate,
-					 TupleTableSlot *rowslot)
-{
-	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
-	TupleTableSlot *slot = versioning->gapslot;
-	int			natts;
-
-	if (slot == NULL)
-	{
-		MemoryContext oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);
-
-		slot = ExecInitExtraTupleSlot(estate,
-									  RelationGetDescr(resultRelInfo->ri_RelationDesc),
-									  &TTSOpsVirtual);
-		versioning->gapslot = slot;
-		MemoryContextSwitchTo(oldcontext);
-	}
-
-	if (rowslot == NULL)
-		rowslot = versioning->oldslot;
-	slot_getallattrs(rowslot);
-	ExecClearTuple(slot);
-	natts = slot->tts_tupleDescriptor->natts;
-	memcpy(slot->tts_values, rowslot->tts_values, natts * sizeof(Datum));
-	memcpy(slot->tts_isnull, rowslot->tts_isnull, natts * sizeof(bool));
-	ExecStoreVirtualTuple(slot);
-
-	return slot;
-}
-
-/*
- * ExecVersioningFillGap
- *		Let a row that was already deleted go on until its replacement starts.
- *
- * "start" is the system time when it was deleted, or when it started if it was
- * a version of our own transaction.  The new row starts at "end", because the
- * system time was adjusted in the meantime.  The slot comes from
- * ExecVersioningGapRow().
- */
-void
-ExecVersioningFillGap(ResultRelInfo *resultRelInfo, EState *estate,
-					  TupleTableSlot *slot, TimestampTz start, TimestampTz end)
-{
-	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
-	TimestampTz save_start = estate->es_versioning_start;
-
-	Assert(start < end);
-
-	/* The history has a gap anyway */
-	if (versioning->suspended)
-		return;
-
-	/* The caller can have changed the range, and columns can depend on it */
-	estate->es_versioning_start = start;
-	estate->es_versioning_gap = true;
-	ExecComputeStoredGenerated(resultRelInfo, estate, slot, CMD_INSERT);
-	estate->es_versioning_gap = false;
-	estate->es_versioning_start = save_start;
-
-	AddHistoryRow(versioning, estate, slot, end);
 }
 
 /*
@@ -1142,8 +1146,8 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
  * difference only if the system time of the transaction was adjusted in the
  * meantime.  "start" comes from ExecVersioningChangeTime().
  *
- * If a new row has to start even later, ExecVersioningEndReplace() returns the
- * start that it has got.
+ * These rows can't start any later, so a conflict between their key and the
+ * history is an error even with TIME CONFLICT ADJUST.
  */
 void
 ExecVersioningBeginReplace(EState *estate, TimestampTz start)
@@ -1151,13 +1155,10 @@ ExecVersioningBeginReplace(EState *estate, TimestampTz start)
 	estate->es_versioning_start = start;
 }
 
-TimestampTz
+void
 ExecVersioningEndReplace(EState *estate)
 {
-	TimestampTz start = estate->es_versioning_start;
-
 	estate->es_versioning_start = 0;
-	return start;
 }
 
 /*
@@ -1177,10 +1178,6 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 
 	if (!RelationIsSystemVersioned(rel))
 		return GetSystemTime();
-
-	/* That's not a new row, see ExecVersioningFillGap() */
-	if (estate->es_versioning_gap)
-		return estate->es_versioning_start;
 
 	versioning = GetVersioning(resultRelInfo, estate);
 
@@ -1215,6 +1212,9 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 
 		if (!versioning->adjust)
 			break;
+		/* ExecVersioningCheckKey() will complain if that's necessary */
+		if (cmdtype != CMD_UPDATE && estate->es_versioning_start != 0)
+			break;
 		if (cmdtype == CMD_UPDATE &&
 			KeyIsUnchanged(key, versioning->oldslot, slot))
 			continue;
@@ -1226,8 +1226,6 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 			start = GetSystemTime();
 			if (cmdtype == CMD_UPDATE)
 				versioning->newstart = start;
-			else if (estate->es_versioning_start != 0)
-				estate->es_versioning_start = start;
 			WarnTimeAdjusted(rel, start);
 		}
 	}

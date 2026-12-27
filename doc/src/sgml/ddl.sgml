@@ -2257,11 +2257,10 @@ CREATE TABLE prices (
          warning is raised.  Rows that the transaction has changed before
          keep the earlier time.  So the changes of one transaction can have
          several system times, and a query for a time between them shows only a
-         part of these changes.  If a row that has the earlier time is replaced
-         by one with the later time, for example by <literal>ON OVERLAP
-         REPLACE</literal>, the history gets a version of it for the time in
-         between.  Conflicts that are detected only after a row
-         has been stored are errors nevertheless.
+         part of these changes.  Conflicts that are detected only after a row
+         has been stored are errors nevertheless.  So are conflicts that come
+         up when a command has already replaced a part of a row, and would
+         have to replace another part of it at the later time.
         </para>
        </listitem>
       </varlistentry>
