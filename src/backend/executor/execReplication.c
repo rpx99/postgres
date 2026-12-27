@@ -930,6 +930,8 @@ ExecSimpleRelationInsert(ResultRelInfo *resultRelInfo,
 		if (rel->rd_rel->relispartition)
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
+		ExecVersioningAcceptRow(resultRelInfo, estate, slot);
+
 		/* OK, store the tuple and create index entries for it */
 		simple_table_tuple_insert(resultRelInfo->ri_RelationDesc, slot);
 
@@ -1039,6 +1041,9 @@ ExecSimpleRelationUpdate(ResultRelInfo *resultRelInfo,
 		if (rel->rd_rel->relispartition)
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
+		if (write_history)
+			ExecVersioningAcceptRow(resultRelInfo, estate, slot);
+
 		simple_table_tuple_update(rel, tid, slot, estate->es_snapshot,
 								  &update_indexes);
 
@@ -1113,7 +1118,11 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 	if (!skip_tuple)
 	{
 		if (write_history)
+		{
 			ExecVersioningBeginChange(resultRelInfo, estate, tid, false);
+			ExecVersioningAdjustTime(resultRelInfo,
+									 ExecVersioningChangeTime(resultRelInfo));
+		}
 
 		/* OK, delete the tuple */
 		simple_table_tuple_delete(rel, tid, estate->es_snapshot);

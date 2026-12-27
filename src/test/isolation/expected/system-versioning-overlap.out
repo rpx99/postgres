@@ -421,6 +421,80 @@ problem
 (0 rows)
 
 
+starting permutation: b1 tick1 delq2 moveq1 c1 qrows qcheck
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step delq2: DELETE FROM q WHERE code = 'b';
+step moveq1: UPDATE q SET id = 6, code = 'b', x = 2 WHERE id = 1;
+step c1: COMMIT;
+step qrows: 
+  SELECT id, code, x, dense_rank() OVER (ORDER BY sys_start) AS s, sys_end = 'infinity' AS current,
+         EXISTS (SELECT FROM q FOR SYSTEM_TIME ALL n WHERE n.sys_start = o.sys_end) AS goes_on
+    FROM q FOR SYSTEM_TIME ALL o ORDER BY sys_start, id;
+
+id|code|x|s|current|goes_on
+--+----+-+-+-------+-------
+ 1|a   |0|1|f      |t      
+ 5|b   |0|1|f      |t      
+ 6|b   |2|2|t      |f      
+(3 rows)
+
+step qcheck: SELECT problem FROM pg_check_versioning('q');
+problem
+-------
+(0 rows)
+
+
+starting permutation: b1 updq1 delq2 moveq1 c1 qrows qcheck
+step b1: BEGIN;
+step updq1: UPDATE q SET x = 1 WHERE id = 1;
+step delq2: DELETE FROM q WHERE code = 'b';
+step moveq1: UPDATE q SET id = 6, code = 'b', x = 2 WHERE id = 1;
+step c1: COMMIT;
+step qrows: 
+  SELECT id, code, x, dense_rank() OVER (ORDER BY sys_start) AS s, sys_end = 'infinity' AS current,
+         EXISTS (SELECT FROM q FOR SYSTEM_TIME ALL n WHERE n.sys_start = o.sys_end) AS goes_on
+    FROM q FOR SYSTEM_TIME ALL o ORDER BY sys_start, id;
+
+id|code|x|s|current|goes_on
+--+----+-+-+-------+-------
+ 1|a   |0|1|f      |t      
+ 5|b   |0|1|f      |t      
+ 1|a   |1|2|f      |t      
+ 6|b   |2|3|t      |f      
+(4 rows)
+
+step qcheck: SELECT problem FROM pg_check_versioning('q');
+problem
+-------
+(0 rows)
+
+
+starting permutation: skipq1 b1 updq1 delq2 moveq1 c1 qrows qcheck
+step skipq1: CREATE TRIGGER skip BEFORE INSERT ON q2 FOR EACH ROW EXECUTE FUNCTION skip();
+step b1: BEGIN;
+step updq1: UPDATE q SET x = 1 WHERE id = 1;
+step delq2: DELETE FROM q WHERE code = 'b';
+step moveq1: UPDATE q SET id = 6, code = 'b', x = 2 WHERE id = 1;
+step c1: COMMIT;
+step qrows: 
+  SELECT id, code, x, dense_rank() OVER (ORDER BY sys_start) AS s, sys_end = 'infinity' AS current,
+         EXISTS (SELECT FROM q FOR SYSTEM_TIME ALL n WHERE n.sys_start = o.sys_end) AS goes_on
+    FROM q FOR SYSTEM_TIME ALL o ORDER BY sys_start, id;
+
+id|code|x|s|current|goes_on
+--+----+-+-+-------+-------
+ 1|a   |0|1|f      |t      
+ 5|b   |0|1|f      |f      
+ 1|a   |1|2|f      |f      
+(3 rows)
+
+step qcheck: SELECT problem FROM pg_check_versioning('q');
+problem
+-------
+(0 rows)
+
+
 starting permutation: b1 tick1 ins2u rep1counted c1 checks1
 step b1: BEGIN;
 step tick1: INSERT INTO tick VALUES (1);
@@ -453,6 +527,64 @@ t
 (1 row)
 
 step c1: COMMIT;
+
+starting permutation: b1 tick1 ins2u del2u sp1 ins1negative rb1 upd1negative rb1 time1 c1
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step ins2u: INSERT INTO u VALUES ('[1,1]', '2020-06-01', '2021-01-01', 0);
+step del2u: DELETE FROM u WHERE f = '2020-06-01';
+step sp1: SAVEPOINT s;
+step ins1negative: INSERT INTO u VALUES ('[1,1]', '2020-06-01', '2020-08-01', -1);
+ERROR:  new row for relation "u" violates check constraint "x_check"
+step rb1: ROLLBACK TO s;
+step upd1negative: UPDATE u SET t = '2020-08-01', x = -1 WHERE f = '2020-01-01';
+ERROR:  new row for relation "u" violates check constraint "x_check"
+step rb1: ROLLBACK TO s;
+step time1: SELECT pg_system_time() = max(sys_start) AS same_time FROM tick;
+same_time
+---------
+t        
+(1 row)
+
+step c1: COMMIT;
+
+starting permutation: b1 tick1 delq2 sp1 moveq1negative rb1 time1 c1
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step delq2: DELETE FROM q WHERE code = 'b';
+step sp1: SAVEPOINT s;
+step moveq1negative: UPDATE q SET id = 6, code = 'b', x = -1 WHERE id = 1;
+ERROR:  new row for relation "q2" violates check constraint "q_x_check"
+step rb1: ROLLBACK TO s;
+step time1: SELECT pg_system_time() = max(sys_start) AS same_time FROM tick;
+same_time
+---------
+t        
+(1 row)
+
+step c1: COMMIT;
+
+starting permutation: b1 tick1 ins2u suspend1 rep1two resume1 c1 urows
+step b1: BEGIN;
+step tick1: INSERT INTO tick VALUES (1);
+step ins2u: INSERT INTO u VALUES ('[1,1]', '2020-06-01', '2021-01-01', 0);
+step suspend1: ALTER TABLE u SET SYSTEM VERSIONING SUSPEND;
+step rep1two: 
+  INSERT INTO u VALUES ('[1,1]', '2020-02-01', '2020-03-01', 1), ('[1,1]', '2020-04-01', '2020-08-01', 2)
+    ON OVERLAP REPLACE;
+
+step resume1: ALTER TABLE u SET SYSTEM VERSIONING RESUME;
+step c1: COMMIT;
+step urows: SELECT f, t, days, x, sys_end = 'infinity' AS current FROM u FOR SYSTEM_TIME ALL ORDER BY sys_start, f;
+         f|         t|days|x|current
+----------+----------+----+-+-------
+01-01-2020|02-01-2020|  31|0|t      
+02-01-2020|03-01-2020|  29|1|t      
+03-01-2020|04-01-2020|  31|0|t      
+04-01-2020|08-01-2020| 122|2|t      
+08-01-2020|01-01-2021| 153|0|t      
+(5 rows)
+
 
 starting permutation: b1 upd1w ins2w rep1w c1 wrows wcheck
 step b1: BEGIN;

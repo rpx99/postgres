@@ -12,6 +12,7 @@
  * INTERFACE ROUTINES
  *		ExecVersioningPrepareChange	find out if the system time is too early
  *		ExecVersioningBeginChange	look at the old row before a change
+ *		ExecVersioningAcceptRow		adjust the system time for a new row
  *		ExecVersioningSaveOldRow	remember the old row after the change
  *		ExecVersioningRowStart		get the start of system time for a new row
  *		ExecVersioningCheckKey		check a new row against the history
@@ -947,12 +948,71 @@ ExecVersioningPrepareChange(ResultRelInfo *resultRelInfo, EState *estate,
 /*
  * ExecVersioningAdjustTime
  *		Move on to a later system time because of a conflict with a row.
+ *
+ * Does nothing if the current system time is late enough.
  */
 void
 ExecVersioningAdjustTime(ResultRelInfo *resultRelInfo, TimestampTz systemtime)
 {
+	/* Something else can have moved on even further in the meantime */
+	if (systemtime <= GetSystemTime())
+		return;
+
 	AdvanceSystemTime(systemtime);
 	WarnTimeAdjusted(resultRelInfo->ri_RelationDesc, GetSystemTime());
+}
+
+/*
+ * ExecVersioningGetRowStart
+ *		Return the start of system time that a new row in the slot has got.
+ */
+TimestampTz
+ExecVersioningGetRowStart(ResultRelInfo *resultRelInfo, EState *estate,
+						  TupleTableSlot *slot)
+{
+	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
+	Datum		start;
+	bool		isnull;
+
+	start = slot_getattr(slot, versioning->startattno, &isnull);
+	Assert(!isnull);
+
+	return DatumGetTimestampTz(start);
+}
+
+/*
+ * ExecVersioningAcceptRow
+ *		Move on to the system time when a new row in the slot starts.
+ *
+ * With TIME CONFLICT ADJUST, that can be later than the current system time.
+ * Call this when the row has passed all constraints and policies.  One that
+ * is rejected must not have an effect on the system time, nor tell anything
+ * about the rows it is in conflict with.
+ */
+void
+ExecVersioningAcceptRow(ResultRelInfo *resultRelInfo, EState *estate,
+						TupleTableSlot *slot)
+{
+	/* The publisher's system time isn't ours */
+	if (!RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc) ||
+		ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_REPLICATED ||
+		!GetVersioning(resultRelInfo, estate)->adjust)
+		return;
+
+	ExecVersioningAdjustTime(resultRelInfo,
+							 ExecVersioningGetRowStart(resultRelInfo, estate,
+													   slot));
+}
+
+/*
+ * ExecVersioningAdjusts
+ *		Does the table have TIME CONFLICT ADJUST?
+ */
+bool
+ExecVersioningAdjusts(ResultRelInfo *resultRelInfo, EState *estate)
+{
+	return RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc) &&
+		GetVersioning(resultRelInfo, estate)->adjust;
 }
 
 /*
@@ -966,7 +1026,13 @@ ExecVersioningAdjustTime(ResultRelInfo *resultRelInfo, TimestampTz systemtime)
  * "replace" tells that the row is deleted because others take its place that
  * start at the current system time.  Usually, a version of our own transaction
  * just disappears.  But if the system time was adjusted since then, that would
- * leave a gap.
+ * leave a gap.  If they start even later, the caller has to announce that with
+ * ExecVersioningBeginReplace().
+ *
+ * With TIME CONFLICT ADJUST, the change can need a later system time than the
+ * current one.  This doesn't adjust it yet.  Before the row is changed, call
+ * ExecVersioningAcceptRow() for its new version, or ExecVersioningAdjustTime()
+ * with the result of ExecVersioningChangeTime() if there is none.
  */
 void
 ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
@@ -974,6 +1040,9 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 {
 	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
 	TimestampTz systemtime = GetSystemTime();
+
+	if (replace)
+		systemtime = Max(systemtime, estate->es_versioning_start);
 
 	FetchOldRow(versioning, tupleid);
 
@@ -983,8 +1052,7 @@ ExecVersioningBeginChange(ResultRelInfo *resultRelInfo, EState *estate,
 			ReportTimeConflict(resultRelInfo->ri_RelationDesc,
 							   versioning->oldstart, systemtime);
 
-		ExecVersioningAdjustTime(resultRelInfo, versioning->oldstart + 1);
-		systemtime = GetSystemTime();
+		systemtime = versioning->oldstart + 1;
 	}
 
 	if (versioning->own && !(replace && versioning->oldstart < systemtime))
@@ -1020,14 +1088,14 @@ ExecVersioningCheckReplacement(ResultRelInfo *resultRelInfo, EState *estate,
 							   TupleTableSlot *slot, TimestampTz end)
 {
 	Relation	rel = resultRelInfo->ri_RelationDesc;
-	ResultRelVersioning *versioning = GetVersioning(resultRelInfo, estate);
 	TimestampTz start;
-	bool		isnull;
 	char	   *startstr;
 
-	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
-											 &isnull));
-	Assert(!isnull);
+	/* The history has a gap anyway */
+	if (GetVersioning(resultRelInfo, estate)->suspended)
+		return;
+
+	start = ExecVersioningGetRowStart(resultRelInfo, estate, slot);
 	if (start == end)
 		return;
 
@@ -1167,6 +1235,9 @@ ExecVersioningEndReplace(EState *estate)
  *
  * The slot has the new row, complete except for this one column.  This also
  * works for tables that have the columns for system time but no versioning.
+ *
+ * With TIME CONFLICT ADJUST, the result can be later than the current system
+ * time, see ExecVersioningAcceptRow().
  */
 TimestampTz
 ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
@@ -1222,11 +1293,9 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 		latest = LatestHistoryEnd(versioning->history, key, slot, start);
 		if (latest != 0)
 		{
-			AdvanceSystemTime(latest);
-			start = GetSystemTime();
+			start = Max(latest, GetSystemTime());
 			if (cmdtype == CMD_UPDATE)
 				versioning->newstart = start;
-			WarnTimeAdjusted(rel, start);
 		}
 	}
 

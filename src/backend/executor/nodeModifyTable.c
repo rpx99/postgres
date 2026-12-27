@@ -240,6 +240,9 @@ static void ExecReplaceOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot, List *tids);
 static void ExecInsertReplaceLeftovers(ModifyTableContext *context);
+static TimestampTz ExecPrepareMove(ModifyTableContext *context,
+								   ResultRelInfo *resultRelInfo,
+								   TupleTableSlot *slot);
 static bool ExecPrepareFill(ModifyTableContext *context,
 							ResultRelInfo *resultRelInfo,
 							TupleTableSlot *slot);
@@ -1297,8 +1300,8 @@ ExecInsert(ModifyTableContext *context,
 		 * If this is INSERT ... ON OVERLAP REPLACE, find the rows that we
 		 * have to replace.  If we have to adjust the system time because of
 		 * them, the new row starts later, too.  What follows has to see the
-		 * final row, but the adjustment must wait until we know that the row
-		 * is acceptable.
+		 * final row, but as with other conflicts, the adjustment must wait
+		 * until we know that the row is acceptable.
 		 */
 		if (onconflict == ONCONFLICT_OVERLAP_REPLACE &&
 			resultRelInfo->ri_NumIndices > 0)
@@ -1308,7 +1311,11 @@ ExecInsert(ModifyTableContext *context,
 			if (adjusttime != 0 &&
 				ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_GENERATED)
 			{
-				ExecVersioningBeginReplace(estate, adjusttime);
+				TimestampTz start;
+
+				/* A conflict with the history can require an even later one */
+				start = ExecVersioningGetRowStart(resultRelInfo, estate, slot);
+				ExecVersioningBeginReplace(estate, Max(start, adjusttime));
 				ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 										   CMD_INSERT);
 				ExecVersioningEndReplace(estate);
@@ -1373,8 +1380,7 @@ ExecInsert(ModifyTableContext *context,
 			  resultRelInfo->ri_TrigDesc->trig_insert_before_row)))
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
 
-		if (adjusttime != 0)
-			ExecVersioningAdjustTime(resultRelInfo, adjusttime);
+		ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 		if (onconflict != ONCONFLICT_NONE && resultRelInfo->ri_NumIndices > 0)
 		{
@@ -2702,6 +2708,14 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 								  changingPart ||
 								  context->mtstate->mt_onOverlap != NULL);
 
+	/*
+	 * If the row moves to another partition, the new one hasn't been checked
+	 * yet, and ExecInsert will do this.
+	 */
+	if (versioned && !changingPart)
+		ExecVersioningAdjustTime(resultRelInfo,
+								 ExecVersioningChangeTime(resultRelInfo));
+
 	if (changingPart)
 		options |= TABLE_DELETE_CHANGING_PARTITION;
 
@@ -3250,6 +3264,10 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 		MemoryContextSwitchTo(oldcxt);
 	}
 
+	if (ExecVersioningAdjusts(resultRelInfo, estate))
+		ExecVersioningBeginReplace(estate,
+								   ExecPrepareMove(context, resultRelInfo, slot));
+
 	/*
 	 * Row movement, part 1.  Delete the tuple, but skip RETURNING processing.
 	 * We want to return rows from INSERT.
@@ -3260,6 +3278,7 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 			   true,			/* changingPart */
 			   false,			/* canSetTag */
 			   tmresult, &tuple_deleted, &epqslot);
+	ExecVersioningEndReplace(estate);
 
 	/*
 	 * For some reason if DELETE didn't happen (e.g. trigger prevented it, or
@@ -3334,7 +3353,13 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 		ExecInsert(context, mtstate->rootResultRelInfo, slot, canSetTag,
 				   inserted_tuple, insert_destrel);
 	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
+	{
 		ExecVersioningEndReplace(estate);
+
+		/* The old row has ended, even if a trigger has suppressed the new one */
+		ExecVersioningAdjustTime(resultRelInfo,
+								 ExecVersioningChangeTime(resultRelInfo));
+	}
 
 	/*
 	 * Insert temporal leftovers in FOR PORTION OF.  This can reuse the slots
@@ -3349,6 +3374,44 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 
 	/* We're done moving. */
 	return true;
+}
+
+/*
+ * ExecPrepareMove -- subroutine for ExecCrossPartitionUpdate
+ *
+ * With TIME CONFLICT ADJUST, find out when a row can start in the partition
+ * that it moves to.  It can have a conflict with the history there because of
+ * a unique index that the old partition doesn't have.  We have to know that
+ * before we delete the old row, because that has to end at the same time.
+ */
+static TimestampTz
+ExecPrepareMove(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+				TupleTableSlot *slot)
+{
+	ModifyTableState *mtstate = context->mtstate;
+	EState	   *estate = context->estate;
+	TimestampTz start = ExecVersioningGetRowStart(resultRelInfo, estate, slot);
+	ResultRelInfo *destrel;
+	TupleConversionMap *map;
+
+	/* This is what ExecInsert will do, unless a trigger changes the row */
+	map = ExecGetChildToRootMap(resultRelInfo);
+	if (map != NULL)
+		slot = execute_attr_map_slot(map->attrMap, slot,
+									 mtstate->mt_root_tuple_slot);
+	destrel = ExecFindPartition(mtstate, mtstate->rootResultRelInfo,
+								mtstate->mt_partition_tuple_routing,
+								slot, estate);
+	if (!RelationIsSystemVersioned(destrel->ri_RelationDesc))
+		return start;
+	map = ExecGetRootToChildMap(destrel, estate);
+	if (map != NULL)
+		slot = execute_attr_map_slot(map->attrMap, slot,
+									 destrel->ri_PartitionTupleSlot);
+	slot->tts_tableOid = RelationGetRelid(destrel->ri_RelationDesc);
+	ExecComputeStoredGenerated(destrel, estate, slot, CMD_INSERT);
+
+	return Max(start, ExecVersioningGetRowStart(destrel, estate, slot));
 }
 
 /*
@@ -3568,6 +3631,8 @@ lreplace:
 	 */
 	if (resultRelationDesc->rd_att->constr)
 		ExecConstraints(resultRelInfo, slot, estate);
+
+	ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 	/*
 	 * replace the heap tuple

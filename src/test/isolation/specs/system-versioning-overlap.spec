@@ -32,6 +32,15 @@ setup
     PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS))
     WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
   INSERT INTO w VALUES ('[1,1]', '2020-01-01', '2020-06-01', 'a'), ('[2,2]', '2020-01-01', '2020-06-01', 'b');
+  -- one partition has a unique index of its own, and other column numbers
+  CREATE TABLE q (id int, code text, x int CHECK (x >= 0))
+    PARTITION BY RANGE (id) WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+  CREATE TABLE q1 PARTITION OF q FOR VALUES FROM (MINVALUE) TO (5);
+  CREATE TABLE q2 (x int CONSTRAINT q_x_check CHECK (x >= 0), code text, id int NOT NULL) WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+  ALTER TABLE q ATTACH PARTITION q2 FOR VALUES FROM (5) TO (MAXVALUE);
+  CREATE UNIQUE INDEX ON q2 (code);
+  INSERT INTO q VALUES (1, 'a', 0), (5, 'b', 0);
+  CREATE FUNCTION skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
   -- redirects what is left of row a
   CREATE FUNCTION redirect() RETURNS trigger LANGUAGE plpgsql AS
     $$ BEGIN IF NEW.code = 'a' THEN NEW.id = '[2,2]'; END IF; RETURN NEW; END $$;
@@ -39,8 +48,8 @@ setup
 
 teardown
 {
-  DROP TABLE t, u, p, w, tick;
-  DROP FUNCTION counted, redirect;
+  DROP TABLE t, u, p, q, w, tick;
+  DROP FUNCTION counted, redirect, skip;
   DROP SEQUENCE checks;
 }
 
@@ -93,8 +102,16 @@ step rep1negative
 {
   INSERT INTO u VALUES ('[1,1]', '2020-02-01', '2020-08-01', -1) ON OVERLAP REPLACE;
 }
+step ins1negative	{ INSERT INTO u VALUES ('[1,1]', '2020-06-01', '2020-08-01', -1); }
+step upd1negative	{ UPDATE u SET t = '2020-08-01', x = -1 WHERE f = '2020-01-01'; }
 step rb1			{ ROLLBACK TO s; }
 step time1		{ SELECT pg_system_time() = max(sys_start) AS same_time FROM tick; }
+step updq1		{ UPDATE q SET x = 1 WHERE id = 1; }
+step moveq1		{ UPDATE q SET id = 6, code = 'b', x = 2 WHERE id = 1; }
+step moveq1negative	{ UPDATE q SET id = 6, code = 'b', x = -1 WHERE id = 1; }
+step skipq1		{ CREATE TRIGGER skip BEFORE INSERT ON q2 FOR EACH ROW EXECUTE FUNCTION skip(); }
+step suspend1	{ ALTER TABLE u SET SYSTEM VERSIONING SUSPEND; }
+step resume1	{ ALTER TABLE u SET SYSTEM VERSIONING RESUME; }
 step upd1w		{ UPDATE w SET f = '2020-01-02' WHERE code = 'a'; }
 step rep1w
 {
@@ -119,6 +136,7 @@ step other2		{ INSERT INTO p VALUES ('[2,2]', '2020-01-01', '2021-01-01', 0); }
 step ins2w		{ INSERT INTO w VALUES ('[1,1]', '2020-06-01', '2021-01-01', 'f'); }
 step upd2w		{ UPDATE w SET code = 'g' WHERE code = 'b'; }
 step del2w		{ DELETE FROM w WHERE code = 'b'; }
+step delq2		{ DELETE FROM q WHERE code = 'b'; }
 step otherdel2	{ DELETE FROM p WHERE id = '[2,2]'; }
 
 session s3
@@ -148,6 +166,13 @@ step pseamless
 step pcheck		{ SELECT problem FROM pg_check_versioning('p'); }
 step wrows		{ SELECT id, f, t, code, sys_end = 'infinity' AS current FROM w FOR SYSTEM_TIME ALL ORDER BY sys_start, id, f; }
 step wcheck		{ SELECT problem FROM pg_check_versioning('w'); }
+step qrows
+{
+  SELECT id, code, x, dense_rank() OVER (ORDER BY sys_start) AS s, sys_end = 'infinity' AS current,
+         EXISTS (SELECT FROM q FOR SYSTEM_TIME ALL n WHERE n.sys_start = o.sys_end) AS goes_on
+    FROM q FOR SYSTEM_TIME ALL o ORDER BY sys_start, id;
+}
+step qcheck		{ SELECT problem FROM pg_check_versioning('q'); }
 step check		{ SELECT problem FROM pg_check_versioning('t'); }
 
 permutation b1 tick1 ins2 rep1 c1 rows seamless check
@@ -167,11 +192,20 @@ permutation b1 upd1 ins2u del2u upd1longer c1 urows useamless ucheck
 permutation b1 tick1 other2 otherdel2 move1 c1 prows pseamless pcheck
 permutation b1 updp1 other2 otherdel2 move1 c1 prows pseamless pcheck
 permutation b1 updp1 other2 otherdel2 move1portion c1 prows pseamless pcheck
+# there, a unique index can have a conflict that the old partition doesn't know
+permutation b1 tick1 delq2 moveq1 c1 qrows qcheck
+permutation b1 updq1 delq2 moveq1 c1 qrows qcheck
+permutation skipq1 b1 updq1 delq2 moveq1 c1 qrows qcheck
 
 # constraints are checked only once
 permutation b1 tick1 ins2u rep1counted c1 checks1
 # if the row isn't valid, the system time stays the same
 permutation b1 tick1 ins2u sp1 rep1negative rb1 time1 c1
+permutation b1 tick1 ins2u del2u sp1 ins1negative rb1 upd1negative rb1 time1 c1
+permutation b1 tick1 delq2 sp1 moveq1negative rb1 time1 c1
+
+# without a history, it doesn't matter when the old row has ended
+permutation b1 tick1 ins2u suspend1 rep1two resume1 c1 urows
 
 # rows are never split for the history
 permutation b1 upd1w ins2w rep1w c1 wrows wcheck
