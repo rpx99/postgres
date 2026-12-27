@@ -1,333 +1,258 @@
-# Prüfauftrag, Runde 2: Bitemporale Erweiterung für PostgreSQL 19
+# Prüfauftrag, Runde 3: Bitemporale Erweiterung für PostgreSQL 19
 
 Du prüfst fremden Code. Du suchst Fehler und meldest sie. Du änderst nichts.
 
-In Runde 1 hast du den Stand `5491bd47` geprüft und 17 Befunde gemeldet. 15 davon waren Fehler und sollen jetzt behoben sein. Die Korrekturen stammen von einem KI-Modell und wurden noch von niemand anderem geprüft. Sie greifen in heikle Stellen ein: gleichzeitige Änderungen, Rechte und das Schreiben der History.
+In Runde 2 hast du den Stand `af662a68` geprüft und vier Befunde gemeldet, R2-1 bis R2-4. Alle vier haben sich bestätigt. Drei sind behoben, R2-2 ist dokumentiert. Die Korrekturen stammen von einem KI-Modell und wurden noch von niemand anderem geprüft.
 
-Diese Runde hat drei Teile:
-
-1. **Teil A:** Sind die 15 Fehler wirklich behoben?
-2. **Teil B:** Haben die neun neuen Commits neue Fehler eingebaut?
-3. **Teil C:** Absturztests, die in Runde 1 fehlten.
-
-Den ganzen Code noch einmal zu prüfen ist nicht nötig. Findest du nebenbei einen alten Fehler, melde ihn trotzdem.
-
-## Regeln für dich
-
-1. **Nur Befunde.** Ändere keine vorhandene Datei, committe nichts, öffne keinen Pull Request und kein Issue. Schreiben darfst du nur in den Ordner `befunde/runde-2/` im Checkout, in den Installationsordner `$HOME/pg-review2` und nach `/tmp`. Dateien, die beim Bauen und Testen entstehen, sind erlaubt.
-2. **Die Berichte aus Runde 1** liegen vielleicht noch direkt in `befunde/` (`teil-1.md` bis `teil-9.md`, `gesamt.md`, Testdateien). Lies sie und nutze deine alten Testfälle. Ändere und lösche sie nicht. Sie bedeuten nicht, dass in dieser Runde schon etwas erledigt ist.
-3. **Alles in einem Auftrag.** Bearbeite A, B und C nacheinander, ohne zwischendurch nachzufragen.
-4. **Belege statt Vermutungen.** Jeder Befund nennt Datei und Zeile und den Weg, auf dem der Fehler eintritt. Führe wenn möglich einen Testfall aus.
-5. **Ehrlich kennzeichnen.** Schreibe, ob du etwas ausgeführt oder nur gelesen hast. Findest du keinen Fehler, schreibe das und nenne, was du geprüft hast. Erfinde nichts.
-6. **Miss mit zwei Ständen.** Ein Test, der auf dem neuen Stand besteht, beweist erst dann etwas, wenn er auf dem alten Stand scheitert.
-7. **Entschiedenes und bekannte Lücken** (siehe unten) sind keine Befunde. Melde sie nur, wenn die Folgen schlimmer sind als dort beschrieben.
-8. **Stil, Benennung und Formatierung** interessieren hier nicht.
-9. **Beende nur Server und Prozesse, die du selbst gestartet hast**, immer über deren Datenverzeichnis oder Prozessnummer.
-
-## Ablauf
-
-1. Sieh nach, welche Berichte in `befunde/runde-2/` schon mit der Zeile `Teil abgeschlossen` enden. Beginne mit dem ersten, der fehlt.
-2. Prüfe den Stand und baue, siehe unten.
-3. Schreibe jeden Bericht sofort nach dem Teil: `teil-a.md`, `teil-b.md`, `teil-c.md`, jeweils in `befunde/runde-2/`. Die letzte Zeile lautet `Teil abgeschlossen`.
-4. Schreibe zum Schluss `befunde/runde-2/gesamt.md`: Urteil, die Tabelle aus Teil A, alle neuen Befunde nach Schwere und was ungeprüft blieb. Gib diesen Bericht auch als Antwort aus.
-
-Reicht die Sitzung nicht, nenne den letzten fertigen Teil. Kürze keinen Teil, nur um alle zu schaffen.
-
-## Der Stand
-
-Geprüft wird `af662a68`, der Endstand von `bitemporal/review-fixes`. Dieser Branch, `bitemporal/review`, enthält genau diesen Code und dazu nur `GEMINI.md` und `GEMINI-RUNDE-1.md`. Kontrolliere das zuerst:
-
-```bash
-git merge-base --is-ancestor af662a68 HEAD && git diff --stat af662a68 HEAD
-```
-
-Erwartet: genau die zwei Dateien. Kommt ein Fehler oder mehr, ist der Checkout veraltet. Dann `git pull --ff-only` ausführen. Geht auch das nicht, brich ab und melde es.
-
-Alle Änderungen seit Runde 1: `git diff 5491bd47 af662a68`. Einzeln:
+Diese Runde ist klein. Prüfe nur die drei neuen Commits:
 
 | Commit | Inhalt | Befunde |
 | --- | --- | --- |
-| `cd2af737` | `WHERE CURRENT OF` auf Tabellen mit Periode | B1.1 |
-| `9ad03165` | Temporale Fremdschlüssel, Prüfung wiederholen | B1.2 |
-| `1ea1c422` | Alte Versionen anderer Partitionen verbergen | B2.1 |
-| `9c0b1bbe` | Wer Protokolleinträge eingespielt hat | B2.2 |
-| `c82ad1d6` | Warnung bei `REVOKE`, Fehlermeldung zur Mindestfrist | B2.3, B2.5 |
-| `2d55992c` | History innerhalb eines Befehls | B3.1, B3.2 |
-| `4d09b19b` | History partitionierter Tabellen, Replica Identity | B3.3, B4.2, B4.3 |
-| `31bd95d3` | `GRANT` in `pg_dump` | B4.1 |
-| `af662a68` | Wartung der History | B5.1 bis B5.4 |
+| `ec80f53d` | Lücken in der History nach dem Anpassen der Systemzeit, Constraints nur einmal auswerten | R2-1, R2-3 |
+| `f46b22f4` | `REPLICA IDENTITY` der History nach `DETACH PARTITION` | R2-4 |
+| `8bf01261` | Dokumentation zur Verklemmung bei `pg_maintain_history()` | R2-2 |
 
-Begriffe, Regeln und die älteren bekannten Lücken stehen in `GEMINI-RUNDE-1.md`.
+Der Schwerpunkt ist `ec80f53d`. Die Lücken bei `TIME CONFLICT ADJUST` waren nach der ersten Korrektur nicht ganz weg. Finde heraus, ob sie es jetzt sind.
 
-## Entschieden: kein Befund
+## Regeln für dich
 
-- **B2.3:** Der Eigentümer kann die alten Versionen seiner Tabelle immer lesen, auch nach `REVOKE`. Neu ist nur eine Warnung bei `REVOKE SELECT HISTORY`. Bei `REVOKE ALL` kommt bewusst keine.
-- **B2.4:** Für das direkte Lesen der History-Tabelle genügt `SELECT HISTORY`. `SELECT` ist nur für `SELECT ... FOR SYSTEM_TIME` zusätzlich nötig. Die Tabelle der Rechte in `GEMINI-RUNDE-1.md`, Teil 2, verlangt an dieser Stelle zu viel. Maßgeblich ist die Dokumentation in `ddl.sgml`.
+1. **Nur Befunde.** Ändere keine vorhandene Datei, committe nichts, öffne keinen Pull Request und kein Issue. Schreiben darfst du nur in den Ordner `befunde/runde-3/` im Checkout, in den Installationsordner `$HOME/pg-review3`, falls nötig `$HOME/pg-review2`, und nach `/tmp`. Dateien, die beim Bauen und Testen entstehen, sind erlaubt.
+2. **Ein einziger Bericht.** Er heißt `befunde/runde-3/bericht.md`. Schreibe keine Teilberichte. Gib ihn am Ende auch als Antwort aus.
+3. **Ohne Rückfragen.** Bearbeite alles in einem Durchgang.
+4. **Belege statt Vermutungen.** Jeder Befund nennt Datei und Zeile und den Weg, auf dem der Fehler eintritt. Führe wenn möglich einen Testfall aus und schreibe, ob du ihn ausgeführt oder den Code nur gelesen hast.
+5. **Vergleiche mit dem alten Stand `af662a68`.** Ein Test, der auf dem neuen Stand besteht, beweist erst dann etwas, wenn er auf dem alten scheitert.
+6. **Findest du keinen Fehler, schreibe das.** Nenne, was du geprüft hast. Erfinde nichts. Stil und Benennung interessieren nicht.
+7. **Beende nur Server und Prozesse, die du selbst gestartet hast**, immer über deren Datenverzeichnis oder Prozessnummer.
+8. Berichte früherer Runden in `befunde/` darfst du lesen und nutzen, aber nicht ändern.
 
-## Neue bekannte Lücken
+## Der Stand
 
-- Flüchtige Funktionen in `SET` und `WHERE` sehen alte Versionen desselben Befehls noch nicht. Trigger und `RETURNING` sehen sie.
-- Eine ältere `REPEATABLE READ`-Transaktion, die `<name>_history` direkt mit einer oberen Grenze für `sys_end` liest, findet Zeilen nicht, die die Wartung inzwischen aus der Default-Partition verschoben hat. Mit `FOR SYSTEM_TIME` findet sie sie.
-- `REPLICA IDENTITY USING INDEX` hat für die History keine Entsprechung.
-- Autovacuum löscht bei Höchstfristen ab einem Tag weiterhin tageweise. Nur `pg_maintain_history()` ist genau.
-- Das neue `pg_dump` und damit `pg_upgrade` können Server mit einem Zwischenstand der Pakete P4a bis P9 nicht sichern, weil dort die neuen Katalogspalten fehlen.
-- Die Laufzeit wurde nach den Korrekturen nicht neu gemessen.
+Geprüft wird `ec80f53d`, der Endstand von `bitemporal/review-fixes`. Dieser Branch enthält genau diesen Code und dazu nur die Aufträge. Kontrolliere das zuerst:
+
+```bash
+git merge-base --is-ancestor ec80f53d HEAD && git diff --stat ec80f53d HEAD
+```
+
+Erwartet: genau `GEMINI.md`, `GEMINI-RUNDE-1.md` und `GEMINI-RUNDE-2.md`. Kommt ein Fehler oder mehr, führe `git pull --ff-only` aus. Hilft das nicht, brich ab und melde es.
+
+Alle Änderungen seit Runde 2 zeigt `git diff af662a68 ec80f53d`. Begriffe und Regeln stehen in `GEMINI-RUNDE-1.md`, entschiedene Fragen und ältere bekannte Lücken in `GEMINI-RUNDE-2.md`.
+
+## Bekannt: kein Befund
+
+- **R2-2:** Ruft jemand `pg_maintain_history()` in einer Transaktion auf, die die Tabelle vorher schon benutzt hat, kann es weiter eine Verklemmung geben (40P01). Die Funktion kann eine Sperre nicht freigeben, die die Transaktion schon hatte. Das steht jetzt in der Dokumentation.
+- **`DELETE` und danach `INSERT` als zwei Befehle** in einer Transaktion: Wird die Systemzeit dazwischen angepasst, zeigt die History für die Zeit dazwischen keine Zeile. Die Zeile war in dieser Reihenfolge wirklich gelöscht.
+- **Eigene Zeilen behalten ihre Zeit:** Ändert eine Transaktion eine Zeile zweimal und wird die Systemzeit dazwischen angepasst, behält die Zeile bei einem gewöhnlichen `UPDATE` die frühere Systemzeit. Es entsteht keine weitere Version.
+- **Constraints doppelt:** Stellt ein `BEFORE DELETE`-Trigger während `ON OVERLAP REPLACE` die Systemzeit weiter, werden `CHECK` und `WITH CHECK OPTION` weiterhin zweimal ausgewertet.
+- **Laufzeit:** `UPDATE` mit `BEFORE ROW`-Trigger ist etwa 7 bis 14 % langsamer als vor Runde 1.
+- **Fremdschlüssel:** Nach zehn Wiederholungen ist ein falscher Fehler `23503` theoretisch möglich.
+- **Erste Synchronisation:** Sie kann nach einem Absturz des Abonnenten hängen, weil der Slot vor dem Commit gelöscht wird. Dieser Code ist unverändertes PostgreSQL.
 
 ## Bauen
 
-PostgreSQL läuft nicht als `root`. Nötig sind ein C-Compiler, `make`, `bison`, `flex`, `perl` und das Perl-Modul `IPC::Run`.
-
-**Neuer Stand.** Liegt schon ein Checkout vor, entfällt `git clone`. `make clean` ist dann Pflicht, denn Katalog und Header haben sich geändert, und das Makefile verfolgt diese Abhängigkeiten ohne `--enable-depend` nicht.
+PostgreSQL läuft nicht als `root`. Nötig sind ein C-Compiler, `make`, `bison`, `flex`, `perl` und das Perl-Modul `IPC::Run`. In einem vorhandenen Checkout ist `make clean` Pflicht, weil sich Header geändert haben.
 
 ```bash
-git clone --depth 90 --branch bitemporal/review https://github.com/rpx99/postgres bitemporal-review
-cd bitemporal-review
-export NEU="$HOME/pg-review2"
+export NEU="$HOME/pg-review3" ALT="$HOME/pg-review2"
 ./configure --prefix="$NEU" --enable-cassert --enable-debug \
     --enable-tap-tests --enable-injection-points --without-icu --without-readline
 make -s clean
 make -s -j"$(nproc)" world-bin
 make -s install-world-bin
-mkdir -p befunde/runde-2
+mkdir -p befunde/runde-3
 ```
 
-**Alter Stand zum Vergleich.** Aus Runde 1 liegt er meist noch in `$HOME/pg-review`. Fehlt er, baue ihn in einem eigenen Ordner:
+Der alte Stand `af662a68` liegt aus Runde 2 meist noch in `$HOME/pg-review2`. Fehlt er, baue ihn:
 
 ```bash
-export ALT="$HOME/pg-review"
 if [ ! -x "$ALT/bin/postgres" ]; then
-  git worktree add --detach /tmp/pg-alt 5491bd47
-  (cd /tmp/pg-alt && ./configure --prefix="$ALT" --enable-cassert --enable-debug \
+  git worktree add --detach /tmp/pg-alt2 af662a68
+  (cd /tmp/pg-alt2 && ./configure --prefix="$ALT" --enable-cassert --enable-debug \
       --enable-injection-points --without-icu --without-readline \
     && make -s -j"$(nproc)" world-bin && make -s install-world-bin)
 fi
 ```
 
-**Zwei Server**, beide mit neuen Datenverzeichnissen. Das Verzeichnis aus Runde 1 passt nicht zum neuen Stand.
+Zwei Server mit neuen Datenverzeichnissen, der neue Stand auf Port 5555, der alte auf Port 5557:
 
 ```bash
-"$NEU/bin/initdb" -A trust -D /tmp/review2-neu
-"$NEU/bin/pg_ctl" -w -D /tmp/review2-neu -o "-p 5545 -k /tmp -c listen_addresses=" -l /tmp/review2-neu.log start
-"$ALT/bin/initdb" -A trust -D /tmp/review2-alt
-"$ALT/bin/pg_ctl" -w -D /tmp/review2-alt -o "-p 5547 -k /tmp -c listen_addresses=" -l /tmp/review2-alt.log start
+"$NEU/bin/initdb" -A trust -D /tmp/review3-neu
+"$NEU/bin/pg_ctl" -w -D /tmp/review3-neu -o "-p 5555 -k /tmp -c listen_addresses=" -l /tmp/review3-neu.log start
+"$ALT/bin/initdb" -A trust -D /tmp/review3-alt
+"$ALT/bin/pg_ctl" -w -D /tmp/review3-alt -o "-p 5557 -k /tmp -c listen_addresses=" -l /tmp/review3-alt.log start
 ```
 
 Eigene Abläufe mit mehreren Sitzungen, einmal je Server:
 
 ```bash
-for p in 5547 5545; do
-  src/test/isolation/isolationtester "host=/tmp port=$p dbname=postgres" < befunde/runde-2/probe.spec
+for p in 5557 5555; do
+  src/test/isolation/isolationtester "host=/tmp port=$p dbname=postgres" < befunde/runde-3/probe.spec
 done
 ```
 
-**Vorhandene Tests**, nacheinander ausführen:
+Gute Vorlagen sind die Fälle in `src/test/isolation/specs/system-versioning-overlap.spec`. Dort steht auch, wie man eine Lücke erkennt.
+
+Vorhandene Tests, nacheinander ausführen. Sie bestehen, suche also Fälle, die ihnen fehlen:
 
 ```bash
 make -C src/test/regress check
 make -C src/test/isolation check
-make -C src/bin/pg_dump check PROVE_TESTS=t/012_system_versioning.pl
-make -C src/bin/pg_upgrade check PROVE_TESTS=t/010_system_versioning.pl
-make -C src/test/subscription check PROVE_TESTS="t/039_system_versioning.pl t/040_system_versioning_history.pl"
-make -C src/test/recovery check PROVE_TESTS=t/062_system_time.pl
-make -C src/test/modules/test_misc check PROVE_TESTS="t/018_on_overlap_concurrency.pl t/019_history_maintenance.pl"
 ```
 
-Diese Tests bestehen. Wiederhole sie nicht nur, sondern suche Fälle, die ihnen fehlen.
+## Aufgabe 1: Lücken in der History (`ec80f53d`)
 
-## Teil A: Sind die Fehler behoben?
+**So arbeitet der Code.** Trifft eine Transaktion mit `TIME CONFLICT ADJUST` auf eine spätere Änderung, bekommt sie eine spätere Systemzeit. Eine alte Zeile kann dann schon zur früheren Zeit T1 geendet haben, während ihr Ersatz erst zur späteren Zeit T2 beginnt. Für die Zeit von T1 bis T2 schreibt der Code jetzt eine zusätzliche Version in die History (`ExecVersioningFillGap()` in `execVersioning.c`, `ExecFillReplaceGaps()` in `nodeModifyTable.c`). Außerdem sucht `ExecPrepareReplace()` die überlappten Zeilen jetzt, bevor Constraints geprüft werden.
 
-Stelle jeden Befund auf dem alten Stand nach und führe denselben Ablauf auf dem neuen aus. Nimm deine Testfälle aus Runde 1, falls sie noch in `befunde/` liegen. Ändere jeden danach mindestens einmal ab, etwa eine andere Isolationsstufe, eine partitionierte Tabelle oder ein `DELETE` statt eines `UPDATE`. So fällt auf, wenn nur der gemeldete Einzelfall behoben wurde.
+**Das muss gelten.** Solange kein Befehl etwas löscht oder kürzt, geht zu keinem Zeitpunkt der Systemzeit ein Teil des Gültigkeitszeitraums verloren. Zu keinem Zeitpunkt gibt es zwei Versionen für denselben Schlüssel und Zeitraum. Jede Version hat `sys_start < sys_end`.
 
-| Befund | Fehler im alten Stand | Muss jetzt gelten |
-| --- | --- | --- |
-| B1.1 | `UPDATE` und `DELETE ... WHERE CURRENT OF` auf einer Tabelle mit `PERIOD` folgten einer fremden Änderung zur neuesten Version und verloren Reste | 40001 bei jeder fremden Änderung seit dem Lesen durch den Cursor. Kein Fehler bei Rollback, bloßer Zeilensperre oder Änderung durch die eigene Transaktion |
-| B1.2 | `INSERT` ins Kind, gleichzeitig `FOR PORTION OF` auf der Elternzeile: falscher Fehler `23503` | In `READ COMMITTED` gelingt der Befehl, wenn der Zeitraum abgedeckt ist. Ist er es nicht, kommt weiterhin `23503`. In `REPEATABLE READ` kommt 40001 |
-| B2.1 | Wer nur Rechte auf eine Partition hatte, las mit einer billigen eigenen Funktion alte Versionen anderer Partitionen | Keine Funktion und keine Policy sieht Zeilen anderer Partitionen |
-| B2.2 | Jeder konnte über eine eigene Tabelle Einträge in `pg_history_erasure` für fremde Tabellen und Rollen anlegen | Tabellenname stimmt, `herestored` und `vgrestored` nennen die einspielende Rolle, wenn sie kein Superuser ist |
-| B2.5 | Die Fehlermeldung zur Mindestfrist verriet `sys_end` | Den Zeitpunkt sieht nur, wer `SELECT HISTORY` hat |
-| B3.1 | `INSERT ... ON OVERLAP REPLACE` mit `TIME CONFLICT ADJUST` hinterließ Lücken und doppelte Versionen | Neue Zeile und Reste beginnen genau dann, wenn die alten Versionen enden |
-| B3.2 | `BEFORE ROW`-Trigger sahen alte Versionen früherer Zeilen desselben Befehls nicht, `DELETE HISTORY` darin ließ sie stehen | Trigger und flüchtige Funktionen in `RETURNING` sehen und löschen sie |
-| B3.3 | `UNLOGGED`-Partitionen an versionierten Tabellen | Werden auf jedem Weg abgelehnt |
-| B4.1 | `pg_dump` schrieb `GRANT ALL,SELECT HISTORY,...` | Jeder Dump lässt sich einspielen, die Rechte sind danach gleich |
-| B4.2 | Zeilenfilter und `REPLICA IDENTITY FULL` blockierten `DELETE HISTORY`, `REDACT HISTORY`, `ERASE` und die Höchstfrist | Alle vier gelingen |
-| B4.3 | `UNIQUE`-Indizes einzelner Partitionen wurden bei der Prüfung der History übergangen | `SET SYSTEM VERSIONING (HISTORY TABLE ...)` und `pg_check_versioning()` finden Verstöße |
-| B5.1 | Die Wartung entfernte Partitionen, die ältere Snapshots noch lesen | Die Partition bleibt, bis niemand ihre Zeilen mehr sehen kann |
-| B5.2 | 40P01 zwischen Wartung und Transaktionen, die schreiben und danach `ALTER TABLE` ausführen | Keine Verklemmung |
-| B5.3 | `pg_maintain_history()` rundete die Höchstfrist auf Tage | Abgelaufene Versionen sind nach dem Aufruf weg, auch bei Tagen und Monaten |
-| B5.4 | Frühe Rücksprünge ließen eine GUC-Ebene offen | Auf allen Wegen geschlossen |
+Fragen, als Startpunkte und nicht als Grenzen:
 
-Bericht: eine Zeile je Befund mit dem Urteil `behoben`, `teilweise behoben` oder `nicht behoben`, dazu Testfall, Ergebnis auf altem und neuem Stand und deine Abwandlung.
+1. Stelle R2-1 mit deinen beiden Abläufen aus Runde 2 auf beiden Ständen nach. Ist er behoben?
+2. Entsteht auf anderem Weg noch eine Lücke oder Überlappung? Denke an:
+   - `ON OVERLAP REPLACE` mit mehreren Quellzeilen, von denen mehrere nacheinander die Systemzeit anpassen
+   - `UPDATE` und `UPDATE FOR PORTION OF`, die den Schlüssel ändern, auf Zeilen, die die eigene Transaktion schon geändert hat
+   - Wechsel in eine andere Partition, auch bei anderer Spaltenreihenfolge, gelöschten Spalten und mehreren Ebenen
+   - `MERGE`, `ON CONFLICT DO UPDATE`, `ON OVERLAP FILL` und datenändernde CTEs
+   - mehrere `UNIQUE`-Schlüssel, auch ohne `WITHOUT OVERLAPS`
+   - Savepoints mit Rollback zwischen den Befehlen
+   - `REPEATABLE READ` und `SERIALIZABLE`
+3. Hat die zusätzliche Version den richtigen Inhalt? Prüfe gespeicherte und virtuelle generierte Spalten, auch solche, die von `sys_start` abhängen, große Werte (TOAST), Domains, Multiranges und Spalten `WITHOUT SYSTEM VERSIONING`.
+4. Stört die zusätzliche Version etwas anderes? Prüfe partitionierte History, `SYSTEM VERSIONING SUSPEND`, eigene Eindeutigkeitsprüfungen der History, temporale Fremdschlüssel, `pg_check_versioning()` und Dump mit Einspielen.
+5. Trigger: Was geschieht, wenn ein `BEFORE`-Trigger die Zeile verwirft oder ändert, selbst in dieselbe Tabelle schreibt oder die Systemzeit weiterstellt?
+6. Hat sich ohne `ADJUST` oder ohne Versionierung etwas an `INSERT ... ON OVERLAP` geändert, etwa Ergebnis, Reihenfolge der Fehler oder Laufzeit? Die Suche nach überlappten Zeilen läuft jetzt früher.
+7. Werden `CHECK` und `WITH CHECK OPTION` wirklich nur einmal ausgewertet, und sehen sie die endgültige Zeile (R2-3)?
 
-## Teil B: Neue Fehler in den Korrekturen
-
-Lies jeden Commit vollständig mit `git show`, dazu die Aufrufer der geänderten Funktionen. Die Fragen sind Startpunkte, keine Grenzen.
-
-**`cd2af737`, `TidCheckCursorRow()` in `nodeTidscan.c`**
-
-1. Gibt es Fälle mit falschem 40001 oder mit übersehener Änderung? Denke an MultiXact, Savepoints mit Rollback, Cursor `FOR UPDATE`, `WITH HOLD`, Partitionen, Partitionswechsel, Vererbung und Views.
-2. Der Test auf eine Periode läuft beim Start des Plans. Stimmt er für jede Partition und für gespeicherte Pläne?
-3. Bleibt eine Sperre oder ein Buffer hängen?
-
-**`9ad03165`, Wiederholung in `ri_PerformCheck()` und `ri_TemporalLostPeriod()`**
-
-1. Kann eine Wiederholung einen echten Verstoß verdecken, bei `NO ACTION`, `RESTRICT`, `CASCADE` oder `SET NULL`?
-2. Was geschieht nach zehn Wiederholungen unter dauernder Last? Kommt dann ein falscher Fehler, und ist das vertretbar?
-3. Stimmen Snapshots, Speicher und die Freigabe gespeicherter Pläne, wenn eine Wiederholung mit einem Fehler endet?
-4. Leiden normale Fremdschlüssel ohne `PERIOD` in Ergebnis oder Laufzeit?
-
-**`1ea1c422`, `securityQuals` in `rewritePeriod.c` und `rewriteHandler.c`**
-
-1. Ist die Reihenfolge richtig, wenn Partitionsbedingung, RLS der Partition und eine `security_barrier`-View zusammenkommen?
-2. Gilt das auch für mehrstufige, Hash- und Default-Partitionen, `NULL` im Partitionsschlüssel, `COPY (SELECT ...)`, `default_system_time` und vorbereitete Anweisungen nach einem Rollenwechsel?
-3. Verraten `EXPLAIN ANALYZE`, Fehlermeldungen oder Statistik weiter etwas über andere Partitionen?
-4. Fehlen jetzt Zeilen, die zur Partition gehören?
-
-**`9c0b1bbe`, eingespielte Protokolleinträge**
-
-1. `pg_restore_versioning_gap()` ist nicht mehr `STRICT`. Führt irgendein `NULL` zu Absturz oder unsinnigem Eintrag?
-2. Lassen sich Rolle oder Tabelle weiter fälschen, etwa über `SECURITY DEFINER`, `SET ROLE`, Umbenennen oder Eigentümerwechsel?
-3. Bleiben die Angaben nach mehrfachem Dump und Einspielen gleich, als Eigentümer und als Superuser?
-
-**`c82ad1d6`, Warnung und Fehlermeldung**
-
-1. Kommt die Warnung, wenn sie soll, und nur dann? Denke an Spaltenrechte, `ALL TABLES IN SCHEMA`, `PUBLIC`, Partitionen und `ALTER DEFAULT PRIVILEGES`.
-
-**`2d55992c`, `nodeModifyTable.c` und `execVersioning.c`**
-
-Das ist der riskanteste Commit. Alle Zeitkonflikte werden jetzt vor der ersten Änderung geklärt, danach werden generierte Spalten, `WITH CHECK OPTION` und Constraints neu berechnet.
-
-1. Stimmt das bei mehreren Quellzeilen im selben Befehl, Partitionen, mehreren Überschneidungen und Zeilen, die dieselbe Transaktion schon geändert hat?
-2. Werden flüchtige Funktionen oder Trigger dadurch doppelt ausgeführt? Entstehen doppelte Fehler oder Warnungen?
-3. `ExecVersioningFlush()` läuft jetzt vor jedem `BEFORE ROW`-Trigger und vor `RETURNING` mit flüchtigen Funktionen. Kann das eine Version doppelt oder zu früh schreiben, wenn der Trigger die Zeile verwirft, selbst ändert oder einen Fehler auslöst, den ein Savepoint abfängt?
-4. Gehen verschachtelte Befehle in Triggern, `MERGE`, `ON CONFLICT DO UPDATE` und datenändernde CTEs weiter richtig?
-5. Wie viel langsamer wird ein `UPDATE` vieler Zeilen mit `BEFORE ROW`-Trigger? Vergleiche beide Stände.
-
-**`4d09b19b`, `tablecmds.c` und `historycheck.c`**
-
-1. Bleibt die Replica Identity der History richtig nach jeder Folge von `REPLICA IDENTITY`, `ADD` und `DROP PRIMARY KEY`, `ATTACH`, `DETACH` und Dump?
-2. Führt der Wechsel auf `FULL` zu fehlenden oder doppelten Löschungen beim Abonnenten, etwa bei zwei gleichen alten Versionen oder partitionierter History?
-3. Prüft `CheckKey()` mit der Partitionsbedingung richtig bei anderer Spaltenreihenfolge, gelöschten Spalten, `NULLS NOT DISTINCT` und Unterpartitionen?
-4. Lässt sich eine `UNLOGGED`-Partition doch noch erreichen, etwa mit `CREATE TABLE ... LIKE`, `SET UNLOGGED` vor `ATTACH`, Unterpartitionen oder `pg_restore`?
-
-**`31bd95d3`, `parseAclItem()` in `dumputils.c`**
-
-1. Stimmen die Rechte nach Dump und Einspielen für Tabellen, Spalten, Sequenzen, Views und Default-Rechte, mit und ohne `WITH GRANT OPTION`, auch bei entzogenen Rechten des Eigentümers?
-2. Hat sich der Dump gewöhnlicher Tabellen geändert? Vergleiche beide Stände an einer Datenbank ohne Versionierung.
-
-**`af662a68`, `historymaint.c`**
-
-`LockHistoryForMaintenance()` nimmt Sperren in neuer Reihenfolge und versucht es notfalls erneut.
-
-1. Gibt es noch eine Verklemmung oder eine Endlosschleife? Denke an zwei Wartungen, `ALTER TABLE`, `ERASE`, `DROP TABLE`, `ATTACH`, `SET SYSTEM VERSIONING`, `LOCK TABLE` und Wartung innerhalb einer eigenen Transaktion.
-2. Kann die Tabelle oder ihre History zwischen Freigabe und erneuter Sperre wechseln, sodass die falsche Tabelle bearbeitet wird?
-3. Kann eine Partition verschwinden, in die gleichzeitig geschrieben wird?
-4. Bleibt eine leere Partition für immer liegen?
-5. Bleiben nach einem Fehler oder Abbruch Sperren, Rolle oder Einstellungen verändert?
-
-## Teil C: Absturztests
-
-Die Regeln: Nach jedem Absturz passen Haupttabelle und History zusammen. Bestätigte Transaktionen sind vollständig da, unbestätigte gar nicht. Neue Systemzeiten sind später als alle gespeicherten.
-
-**Grundtest.** Das Skript bricht den Server unter Last wiederholt mit `SIGKILL` ab, startet neu und prüft jede Version. Speichere es als `befunde/runde-2/absturz.sh`:
+**Belastungstest.** Das Skript ändert mit mehreren Sitzungen gleichzeitig eine einfache und eine partitionierte Tabelle und eine mit Multiranges. Kein Befehl darin löscht oder kürzt etwas, also darf nie ein Zeitraum verloren gehen. Speichere es als `befunde/runde-3/last.sh`:
 
 ```bash
 #!/bin/bash
-# Bricht den Server unter Last immer wieder hart ab und prüft danach die History.
-# Aufruf: absturz.sh [Runden]; braucht den bin-Ordner der Installation im PATH
-D=/tmp/review2-crash; export PGHOST=/tmp PGPORT=5546 PGDATABASE=postgres
-pg_ctl -s -D $D -m immediate stop 2>/dev/null; rm -rf $D
-initdb -A trust -D $D >/dev/null || exit 1
-cat >> $D/postgresql.conf <<'EOF'
-port = 5546
-unix_socket_directories = '/tmp'
-listen_addresses = ''
-checkpoint_timeout = 30s
-autovacuum_naptime = 1s
+# Ändert versionierte Tabellen mit mehreren Sitzungen und sucht danach in der
+# History nach Lücken und Überlappungen.
+# Aufruf: last.sh <Port> [Transaktionen je Sitzung]
+export PGHOST=/tmp PGPORT=${1:?Port fehlt} PGDATABASE=postgres
+export PGOPTIONS="-c client_min_messages=error -c deadlock_timeout=10ms"
+N=${2:-300}; D=$(mktemp -d)
+psql -Xq -v ON_ERROR_STOP=1 <<'EOF' || exit 1
+DROP TABLE IF EXISTS last_t, last_p, last_m;
+DROP SEQUENCE IF EXISTS last_s;
+CREATE SEQUENCE last_s;
+CREATE TABLE last_t (id int4range, f date, t date, x int,
+  len int GENERATED ALWAYS AS (t - f) STORED,
+  PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS))
+  WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+CREATE TABLE last_p (id int4range, f date, t date, x int,
+  len int GENERATED ALWAYS AS (t - f) STORED,
+  PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS)) PARTITION BY RANGE (id)
+  WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+CREATE TABLE last_p1 PARTITION OF last_p FOR VALUES FROM (MINVALUE) TO ('[3,3]');
+-- die zweite Partition hat eine andere Spaltenreihenfolge
+CREATE TABLE last_p2 (x int, t date, id int4range NOT NULL, f date,
+  len int GENERATED ALWAYS AS (t - f) STORED,
+  PERIOD FOR v (f, t), PRIMARY KEY (id, v WITHOUT OVERLAPS))
+  WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
+ALTER TABLE last_p ATTACH PARTITION last_p2 FOR VALUES FROM ('[3,3]') TO (MAXVALUE);
+CREATE TABLE last_m (id int4range, v int4multirange, x int,
+  PRIMARY KEY (id, v WITHOUT OVERLAPS))
+  WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
 EOF
-pg_ctl -s -w -D $D -l $D.log start || exit 1
-psql -Xq <<'EOF'
-CREATE TABLE acc (id int PRIMARY KEY, n int NOT NULL)
-  WITH SYSTEM VERSIONING (HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
-INSERT INTO acc SELECT g, 0 FROM generate_series(1, 50) g;
-EOF
-cat > $D.sql <<'EOF'
-\set id random(1, 50)
-BEGIN;
-UPDATE acc SET n = n + 1 WHERE id = :id;
-COMMIT;
-EOF
-for i in $(seq ${1:-10}); do
-  pgbench -n -c 8 -j 2 -T 60 --max-tries=100 -f $D.sql >/dev/null 2>&1 &
-  sleep $((RANDOM % 4 + 1)).$((RANDOM % 10))
-  kill -9 $(head -1 $D/postmaster.pid)
-  wait
-  # Nach SIGKILL beenden sich die übrigen Prozesse erst nach und nach. Solange
-  # lehnt der Server den Start ab. Die Datei postmaster.pid nie selbst löschen.
-  for t in $(seq 30); do
-    pg_ctl -s -w -D $D -l $D.log start 2>/dev/null && break
-    sleep 1
-  done
-  pg_ctl -s -D $D status >/dev/null || { echo "Runde $i: kein Neustart"; exit 1; }
-  # Jede Änderung zählt n um 1 hoch. Also muss es zu jeder Zeile genau die
-  # Versionen 0 bis n geben, und jede endet, wenn die nächste beginnt.
+for T in last_t last_p last_m; do
+  # Zeitraum ab Tag $1 mit Länge $2, als Werte für die Spalten
+  if [ $T = last_m ]; then
+    C="id, v, x"; R=v; MR=int4multirange
+    z() { echo "int4multirange(int4range($1, $1 + $2))"; }
+  else
+    C="id, f, t, x"; R="daterange(f, t)"; MR=datemultirange
+    z() { echo "date '2020-01-01' + $1, date '2020-01-01' + $1 + $2"; }
+  fi
+  {
+    for i in 1 2 3; do echo "\\set f$i random(0, 80)"; echo "\\set l$i random(1, 30)"; done
+    echo "\\set a random(1, 4)"; echo "\\set b random(1, 4)"; echo "\\set us random(0, 1500)"
+    echo "BEGIN;"
+    echo "INSERT INTO $T ($C) VALUES (int4range(:a, :a, '[]'), $(z :f1 :l1), nextval('last_s')) ON OVERLAP REPLACE;"
+    echo "\\sleep :us us"
+    echo "INSERT INTO $T ($C) VALUES (int4range(:b, :b, '[]'), $(z :f2 :l2), nextval('last_s')), (int4range(:b, :b, '[]'), $(z ":f2 + :l2 + 3" :l3), nextval('last_s')), (int4range(:a + 4, :a + 4, '[]'), $(z :f1 :l3), nextval('last_s')) ON OVERLAP REPLACE;"
+    [ $T = last_m ] || echo "UPDATE $T FOR PORTION OF v FROM date '2020-01-01' + :f3 TO date '2020-01-01' + :f3 + :l3 SET x = nextval('last_s') WHERE id = int4range(:a, :a, '[]');"
+    echo "INSERT INTO $T ($C) VALUES (int4range(:a, :a, '[]'), $(z :f3 :l3), nextval('last_s')) ON OVERLAP REPLACE;"
+    echo "COMMIT;"
+  } > "$D/$T.sql"
+  pgbench -n -c 6 -j 2 -t "$N" --max-tries=3 -f "$D/$T.sql" > "$D/$T.out" 2>&1 ||
+    { cat "$D/$T.out"; exit 1; }
+  # Zu jeder Grenze der Systemzeit muss der abgedeckte Zeitraum eines Schlüssels
+  # mindestens der von vorher sein.
   psql -XAt <<EOF
-WITH v AS (
-  SELECT id, n, sys_start, sys_end,
-         lead(n) OVER w AS n2, lead(sys_start) OVER w AS s2
-    FROM acc FOR SYSTEM_TIME ALL WINDOW w AS (PARTITION BY id ORDER BY sys_start))
-SELECT 'Runde $i: ' || count(*) || ' Versionen, '
-       || count(*) FILTER (WHERE n2 <> n + 1 OR s2 <> sys_end
-                           OR (n2 IS NULL AND sys_end <> 'infinity')) || ' Fehler, '
-       || (SELECT count(*) FROM pg_check_versioning('acc')) || ' Meldungen'
-  FROM v;
+WITH h AS MATERIALIZED (
+  SELECT id, $R AS r, sys_start AS s, sys_end AS e FROM $T FOR SYSTEM_TIME ALL),
+b AS (SELECT id, s AS zeit FROM h UNION SELECT id, e FROM h WHERE e < 'infinity'),
+c AS (SELECT id, zeit,
+        (SELECT range_agg(u) FROM h, unnest(h.r::$MR) u
+          WHERE h.id = b.id AND s <= zeit AND e > zeit) AS da FROM b),
+d AS (SELECT da, lag(da) OVER (PARTITION BY id ORDER BY zeit) AS vorher FROM c)
+SELECT '$T: ' || count(*) || ' Zeitpunkte, '
+       || count(*) FILTER (WHERE vorher IS NOT NULL AND NOT coalesce(da @> vorher, false)) || ' Lücken, '
+       || (SELECT count(*) FROM h x JOIN h y ON x.id = y.id AND x.r && y.r AND x.s < y.e
+             AND y.s < x.e AND (x.s, x.r) < (y.s, y.r)) || ' Überlappungen, '
+       || (SELECT count(*) FROM pg_check_versioning('$T')) || ' Meldungen'
+  FROM d;
 EOF
 done
-pg_ctl -s -D $D -m fast stop
+rm -r "$D"
 ```
 
-Aufruf und Ergebnis auf dem Rechner des Entwicklers:
+Aufruf für beide Stände:
 
 ```bash
-PATH="$NEU/bin:$PATH" bash befunde/runde-2/absturz.sh 20
+PATH="$NEU/bin:$PATH" bash befunde/runde-3/last.sh 5555
+PATH="$ALT/bin:$PATH" bash befunde/runde-3/last.sh 5557
 ```
 
+Ergebnis auf dem Rechner des Entwicklers, neuer Stand und danach alter Stand:
+
 ```
-Runde 1: 6466 Versionen, 0 Fehler, 0 Meldungen
-Runde 2: 11476 Versionen, 0 Fehler, 0 Meldungen
+last_t: 3119 Zeitpunkte, 0 Lücken, 0 Überlappungen, 0 Meldungen
+last_p: 3218 Zeitpunkte, 0 Lücken, 0 Überlappungen, 0 Meldungen
+last_m: 3225 Zeitpunkte, 0 Lücken, 0 Überlappungen, 0 Meldungen
+
+last_t: 3163 Zeitpunkte, 24 Lücken, 0 Überlappungen, 0 Meldungen
+last_p: 3157 Zeitpunkte, 30 Lücken, 0 Überlappungen, 0 Meldungen
+last_m: 3272 Zeitpunkte, 29 Lücken, 0 Überlappungen, 0 Meldungen
 ```
 
-Die Anzahl der Versionen ist bei dir anders. Fehler und Meldungen müssen 0 sein. Prüfe zuerst, dass das Skript Fehler überhaupt erkennt: Lösche in einer Kopie vor der Abfrage einzelne Versionen mit `DELETE HISTORY`.
+Die Zahlen sind bei dir anders. Auf dem neuen Stand müssen Lücken, Überlappungen und Meldungen überall 0 sein. Abgebrochene Transaktionen (40001, 40P01) sind normal. Ein Lauf dauert ein bis zwei Minuten. Erweitere das Skript danach um Fälle aus Frage 2, die ihm fehlen.
 
-**Weitere Fälle.** Schreibe dafür eigene Skripte nach demselben Muster und wähle die Abbruchzeit zufällig, mit mindestens 10 Runden je Fall. Suche danach auch im Serverlog nach `PANIC` und `TRAP`.
+## Aufgabe 2: `REPLICA IDENTITY` nach `DETACH` (`f46b22f4`)
 
-1. **Bestätigte Transaktionen:** Der Client schreibt nach jedem `COMMIT` mit, was er bestätigt bekam. Fehlt davon nach dem Neustart etwas in Haupttabelle oder History?
-2. **Wartung:** Abbruch, während `pg_maintain_history()` viele Zeilen aus der Default-Partition verschiebt, Partitionen anlegt, leert oder entfernt.
-3. **Löschen:** Abbruch während `ERASE`, `DELETE HISTORY` und `REDACT HISTORY`. Passen Daten und `pg_history_erasure` zusammen?
-4. **Schemaänderungen:** Abbruch während `ATTACH`, `DETACH`, `SET SYSTEM VERSIONING` und `DROP SYSTEM VERSIONING` auf Tabellen mit vielen alten Versionen.
-5. **Vorbereitete Transaktionen:** `PREPARE TRANSACTION`, Absturz, Neustart, neue Änderungen an anderen Zeilen, dann `COMMIT PREPARED`. Ist `pg_system_time_horizon()` zwischendurch richtig?
-6. **Uhr zurückgestellt:** Absturz, danach Neustart mit früherer Uhrzeit, falls du das ohne Eingriff in den Rechner kannst, etwa mit `faketime`. Es muss 40001 kommen, keine Version mit `sys_start >= sys_end`.
-7. **Standby:** Absturz des Primärservers unter Last, dann den Standby hochstufen. Gleiche Prüfungen dort.
-8. **Logische Replikation:** Abbruch mit `SIGKILL` beim Abonnenten während der ersten Synchronisation und danach bei laufenden Änderungen. Fehlt eine Version, oder ist eine doppelt?
-9. **Autovacuum:** Abbruch des Autovacuum-Prozesses während der Wartung, nicht des ganzen Servers. PostgreSQL startet dann alle Sitzungen neu.
+1. Ist R2-4 behoben, auch wenn mehrere Partitionen `FULL` haben, die abgehängte Partition selbst Unterpartitionen hat oder die History partitioniert ist?
+2. Hat die History der abgehängten Partition die richtige Identität?
+3. Der neue Code sperrt dafür die gemeinsame History stärker als vorher. Führt das bei `DETACH` und `DETACH CONCURRENTLY` mit gleichzeitigen Änderungen an anderen Partitionen zu einer neuen Verklemmung?
 
-Was auf deinem Rechner nicht geht, führst du unter „nicht geprüft“ auf.
+## Aufgabe 3: Dokumentation (`8bf01261`)
+
+Beschreibt der neue Absatz zu `pg_maintain_history()` in `func-info.sgml` das Verhalten richtig? Stimmt auch der neue Satz zu `TIME CONFLICT ADJUST` in `ddl.sgml`, der zu `ec80f53d` gehört?
 
 ## So berichtest du
 
-Beginne jeden Bericht mit einer Zeile Urteil (keine Befunde, Befunde ohne Datenverlust, Befunde mit Datenverlust oder Rechteproblem). Dann der geprüfte Commit und ob du gebaut und getestet hast. Neue Befunde heißen `R2-1`, `R2-2` und so weiter, die schwersten zuerst:
+`befunde/runde-3/bericht.md` hat diesen Aufbau:
+
+1. **Urteil** in einer Zeile: keine Befunde, Befunde ohne Datenverlust, oder Befunde mit Datenverlust oder Rechteproblem.
+2. **Stand:** geprüfter Commit und ob du gebaut und getestet hast.
+3. **R2-1, R2-3 und R2-4:** je eine Zeile mit `behoben`, `teilweise behoben` oder `nicht behoben`, dazu Testfall und Ergebnis auf beiden Ständen.
+4. **Belastungstest:** die Ausgabe auf beiden Ständen.
+5. **Neue Befunde**, die schwersten zuerst, jeweils so:
 
 ```
-### R2-<Nummer>: <ein Satz, was falsch ist>
+### R3-<Nummer>: <ein Satz, was falsch ist>
 - Schwere: kritisch | hoch | mittel | niedrig
-- Herkunft: neu durch <Commit> | schon im Stand 5491bd47 | unklar
+- Herkunft: neu durch <Commit> | schon im Stand af662a68 | unklar
 - Stelle: <Datei:Zeile, Funktion>
 - Nachweis: ausgeführt | nur gelesen
-- Ablauf: <SQL, Skript oder Spec-Datei, alle Sitzungen, vollständig>
+- Ablauf: <SQL, Skript oder Spec, alle Sitzungen, vollständig im Bericht>
 - Erwartet: <Ergebnis nach den Regeln>
 - Tatsächlich: <Ergebnis oder Fehlermeldung>
 - Ursache: <warum der Code das tut>
 - Sicherheit der Aussage: hoch | mittel | niedrig
 ```
+
+6. **Antworten** auf jede Frage der drei Aufgaben, kurz.
+7. **Nicht geprüft:** alles, was offen blieb.
 
 | Schwere | Bedeutung |
 | --- | --- |
@@ -336,4 +261,4 @@ Beginne jeden Bericht mit einer Zeile Urteil (keine Befunde, Befunde ohne Datenv
 | mittel | unnötiger Fehler oder falsches Verhalten in seltenen Fällen |
 | niedrig | falsche Meldung, Dokumentation weicht ab |
 
-Schließe mit einer kurzen Antwort auf jede Frage des Teils und einer Liste dessen, was du nicht geprüft hast. Fertig bist du erst, wenn `teil-a.md`, `teil-b.md`, `teil-c.md` und `gesamt.md` in `befunde/runde-2/` vorliegen.
+Die letzte Zeile lautet `Bericht abgeschlossen`. Schreibe Abläufe vollständig in den Bericht, denn nur diese eine Datei wird weitergegeben.
