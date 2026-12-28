@@ -7449,6 +7449,18 @@ genericcostestimate(PlannerInfo *root,
 	selectivityQuals = add_predicate_to_index_quals(index, indexQuals);
 
 	/*
+	 * If the scan looks for overlapping ranges, it stops after the rows that
+	 * match.  We don't charge anything for that: such a scan never visits more
+	 * rows than one that ignores the condition, so it should always win, even if
+	 * we believe that there's just one row to visit.
+	 */
+	if (path->indexclauses != NIL &&
+		llast_node(IndexClause, path->indexclauses)->overlap)
+		selectivityQuals =
+			lappend(list_copy(selectivityQuals),
+					llast_node(IndexClause, path->indexclauses)->rinfo);
+
+	/*
 	 * If caller didn't give us an estimate for ScalarArrayOpExpr index scans,
 	 * just assume that the number of index descents is the number of distinct
 	 * combinations of array elements from all of the scan's SAOP clauses.
@@ -7962,6 +7974,10 @@ btcostestimate(PlannerInfo *root, IndexPath *path, double loop_count,
 		}
 
 		Assert(indexcol == iclause->indexcol);
+
+		/* This limits the scan, though there is no indexqual for it */
+		if (iclause->overlap)
+			indexBoundQuals = lappend(indexBoundQuals, iclause->rinfo);
 
 		/* Examine each indexqual associated with this index clause */
 		foreach(lc2, iclause->indexquals)

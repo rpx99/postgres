@@ -108,6 +108,9 @@ static List *build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 							   bool useful_predicate,
 							   ScanTypeControl scantype,
 							   bool *skip_nonnative_saop);
+static bool index_path_uses_overlap(IndexPath *ipath);
+static bool index_clauses_fix_prefix(IndexOptInfo *index, List *index_clauses);
+static IndexClause *make_overlap_clause(RestrictInfo *rinfo, int indexcol);
 static List *build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
 								List *clauses, List *other_clauses);
 static List *generate_bitmap_or_paths(PlannerInfo *root, RelOptInfo *rel,
@@ -750,6 +753,7 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 			add_path(rel, (Path *) ipath);
 
 		if (index->amhasgetbitmap &&
+			!index_path_uses_overlap(ipath) &&
 			(ipath->path.pathkeys == NIL ||
 			 ipath->indexselectivity < 1.0))
 			*bitindexpaths = lappend(*bitindexpaths, ipath);
@@ -769,6 +773,17 @@ get_index_paths(PlannerInfo *root, RelOptInfo *rel,
 									   NULL);
 		*bitindexpaths = list_concat(*bitindexpaths, indexpaths);
 	}
+}
+
+/*
+ * index_path_uses_overlap
+ *	  Does the path have a clause that only plain index scans can use?
+ */
+static bool
+index_path_uses_overlap(IndexPath *ipath)
+{
+	return ipath->indexclauses != NIL &&
+		llast_node(IndexClause, ipath->indexclauses)->overlap;
 }
 
 /*
@@ -815,6 +830,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	List	   *result = NIL;
 	IndexPath  *ipath;
 	List	   *index_clauses;
+	IndexClause *overlap_clause;
 	Relids		outer_relids;
 	double		loop_count;
 	List	   *orderbyclauses;
@@ -859,6 +875,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	 * otherwise accounted for.
 	 */
 	index_clauses = NIL;
+	overlap_clause = NULL;
 	outer_relids = bms_copy(rel->lateral_relids);
 	for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 	{
@@ -880,6 +897,16 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 				 * We must omit this clause (and tell caller about it).
 				 */
 				*skip_nonnative_saop = true;
+				continue;
+			}
+
+			/* These clauses need a special kind of scan, see below */
+			if (iclause->overlap)
+			{
+				if (overlap_clause == NULL ||
+					bms_num_members(rinfo->clause_relids) <
+					bms_num_members(overlap_clause->rinfo->clause_relids))
+					overlap_clause = iclause;
 				continue;
 			}
 
@@ -1058,7 +1085,65 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 		}
 	}
 
+	/*
+	 * 6. If the index is a B-tree index of a WITHOUT OVERLAPS constraint, and
+	 * we look for rows whose range overlaps another one, consider a backward
+	 * scan that stops early.  That requires equality conditions for all other
+	 * key columns, since ranges with different keys can overlap.
+	 */
+	if (overlap_clause != NULL && scantype != ST_BITMAPSCAN &&
+		index_clauses_fix_prefix(index, index_clauses))
+	{
+		outer_relids = bms_add_members(bms_copy(outer_relids),
+									   overlap_clause->rinfo->clause_relids);
+		outer_relids = bms_del_member(outer_relids, rel->relid);
+		loop_count = get_loop_count(root, rel->relid, outer_relids);
+
+		ipath = create_index_path(root, index,
+								  lappend(list_copy(index_clauses),
+										  overlap_clause),
+								  NIL,
+								  NIL,
+								  NIL,
+								  BackwardScanDirection,
+								  false,
+								  outer_relids,
+								  loop_count,
+								  false);
+
+		/* Put it first, so that add_path() prefers it if the costs are equal */
+		result = lcons(ipath, result);
+	}
+
 	return result;
+}
+
+/*
+ * index_clauses_fix_prefix
+ *	  Do the clauses determine a single value for each key column of the index
+ *	  but the last one?
+ */
+static bool
+index_clauses_fix_prefix(IndexOptInfo *index, List *index_clauses)
+{
+	int			indexcol = 0;
+
+	foreach_node(IndexClause, iclause, index_clauses)
+	{
+		OpExpr	   *op;
+
+		if (iclause->indexcol > indexcol)
+			return false;
+		if (iclause->indexcol < indexcol ||
+			list_length(iclause->indexquals) != 1)
+			continue;
+		op = (OpExpr *) linitial_node(RestrictInfo, iclause->indexquals)->clause;
+		if (IsA(op, OpExpr) &&
+			get_op_opfamily_strategy(op->opno, index->opfamily[indexcol]) == BTEqualStrategyNumber &&
+			++indexcol == index->nkeycolumns - 1)
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -2957,6 +3042,17 @@ match_opclause_to_indexcol(PlannerInfo *root,
 		}
 
 		/*
+		 * A B-tree index of a WITHOUT OVERLAPS constraint can be used to find
+		 * overlapping ranges, too.
+		 */
+		if (index->nooverlaps && indexcol == index->nkeycolumns - 1 &&
+			(expr_op == OID_RANGE_OVERLAP_OP ||
+			 expr_op == OID_RANGE_CONTAINS_OP ||
+			 expr_op == OID_RANGE_CONTAINED_OP ||
+			 expr_op == OID_RANGE_CONTAINS_ELEM_OP))
+			return make_overlap_clause(rinfo, indexcol);
+
+		/*
 		 * If we didn't find a member of the index's opfamily, try the support
 		 * function for the operator's underlying function.
 		 */
@@ -2996,6 +3092,14 @@ match_opclause_to_indexcol(PlannerInfo *root,
 			}
 		}
 
+		/* As above */
+		if (index->nooverlaps && indexcol == index->nkeycolumns - 1 &&
+			(expr_op == OID_RANGE_OVERLAP_OP ||
+			 expr_op == OID_RANGE_CONTAINS_OP ||
+			 expr_op == OID_RANGE_CONTAINED_OP ||
+			 expr_op == OID_RANGE_ELEM_CONTAINED_OP))
+			return make_overlap_clause(rinfo, indexcol);
+
 		/*
 		 * If we didn't find a member of the index's opfamily, try the support
 		 * function for the operator's underlying function.
@@ -3010,6 +3114,24 @@ match_opclause_to_indexcol(PlannerInfo *root,
 	}
 
 	return NULL;
+}
+
+/*
+ * make_overlap_clause()
+ *	  Make an IndexClause that says that only overlapping ranges are of interest.
+ */
+static IndexClause *
+make_overlap_clause(RestrictInfo *rinfo, int indexcol)
+{
+	IndexClause *iclause = makeNode(IndexClause);
+
+	iclause->rinfo = rinfo;
+	iclause->indexquals = NIL;
+	iclause->lossy = true;
+	iclause->indexcol = indexcol;
+	iclause->indexcols = NIL;
+	iclause->overlap = true;
+	return iclause;
 }
 
 /*

@@ -606,6 +606,13 @@ typedef struct SampleScan
  *
  * indexorderdir specifies the scan ordering, for indexscans on amcanorder
  * indexes (for other indexes it should be "don't care").
+ *
+ * overlaptarget is set if the index is a B-tree index of a WITHOUT OVERLAPS
+ * constraint, and only rows whose range overlaps the given one are of interest.
+ * It's an expression for that range, or for a single element of it.  indexqual
+ * must have equality conditions for all other key columns, and the scan must
+ * go backwards.  overlapqualorig is a list of the condition this is from.  It's
+ * needed for EXPLAIN only, since that condition is also part of the plan's qual.
  * ----------------
  */
 typedef struct IndexScan
@@ -625,6 +632,10 @@ typedef struct IndexScan
 	List	   *indexorderbyops;
 	/* forward or backward or don't care */
 	ScanDirection indexorderdir;
+	/* range that the rows must overlap, or NULL */
+	Expr	   *overlaptarget;
+	/* the condition that has it, in original form */
+	List	   *overlapqualorig;
 } IndexScan;
 
 /* ----------------

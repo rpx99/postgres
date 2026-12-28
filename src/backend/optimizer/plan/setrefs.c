@@ -710,6 +710,12 @@ set_plan_refs(PlannerInfo *root, Plan *plan, int rtoffset)
 				splan->indexorderbyorig =
 					fix_scan_list(root, splan->indexorderbyorig,
 								  rtoffset, NUM_EXEC_QUAL(plan));
+				splan->overlaptarget = (Expr *)
+					fix_scan_expr(root, (Node *) splan->overlaptarget,
+								  rtoffset, 1);
+				splan->overlapqualorig =
+					fix_scan_list(root, splan->overlapqualorig,
+								  rtoffset, 1);
 			}
 			break;
 		case T_IndexOnlyScan:

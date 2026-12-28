@@ -215,10 +215,12 @@ UPDATE pp FOR PORTION OF valid_at FROM '2026-05-05' TO '2026-05-08' SET rate = 1
                                                                                QUERY PLAN                                                                                
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Update on period_portion.pp
-   ->  Index Scan using pp_pkey on period_portion.pp
+   ->  Index Scan Backward using pp_pkey on period_portion.pp
          Output: 1, lower(range_intersect(valid_at, '[2026-05-05,2026-05-08)'::daterange)), upper(range_intersect(valid_at, '[2026-05-05,2026-05-08)'::daterange)), ctid
-         Index Cond: ((pp.id = '[1,2)'::int4range) AND (pp.valid_at && '[2026-05-05,2026-05-08)'::daterange))
-(4 rows)
+         Index Cond: (pp.id = '[1,2)'::int4range)
+         Overlap Cond: (pp.valid_at && '[2026-05-05,2026-05-08)'::daterange)
+         Filter: (pp.valid_at && '[2026-05-05,2026-05-08)'::daterange)
+(6 rows)
 
 -- a prepared statement; below it has to notice that the period is dropped
 PREPARE pp_upd(date, date, int) AS
@@ -234,7 +236,7 @@ SELECT pp_show();
 UPDATE pp SET b = '2026-05-14' WHERE id = '[1,1]' AND a = '2026-05-08';
 UPDATE pp SET b = '2026-05-30' WHERE id = '[1,1]' AND a = '2026-05-04';  -- fail
 ERROR:  conflicting key value violates exclusion constraint "pp_pkey"
-DETAIL:  Key (id, valid_at)=([1,2), [2026-05-04,2026-05-30)) conflicts with existing key (id, valid_at)=([1,2), [2026-05-05,2026-05-08)).
+DETAIL:  Key (id, valid_at)=([1,2), [2026-05-04,2026-05-30)) conflicts with existing key (id, valid_at)=([1,2), [2026-05-18,2026-05-20)).
 UPDATE pp SET b = a WHERE id = '[1,1]' AND a = '2026-05-04';  -- fail
 ERROR:  new row for relation "pp" violates check constraint "valid_at_check"
 DETAIL:  Failing row contains ([1,2), 1, 2026-05-04, 2026-05-04, empty).

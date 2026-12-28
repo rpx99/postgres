@@ -123,7 +123,8 @@ IndexNext(IndexScanState *node)
 		 * If no run-time keys to calculate or they are ready, go ahead and
 		 * pass the scankeys to the index AM.
 		 */
-		if (node->iss_NumRuntimeKeys == 0 || node->iss_RuntimeKeysReady)
+		if ((node->iss_NumRuntimeKeys == 0 && !node->iss_OverlapTarget) ||
+			node->iss_RuntimeKeysReady)
 			index_rescan(scandesc,
 						 node->iss_ScanKeys, node->iss_NumScanKeys,
 						 node->iss_OrderByKeys, node->iss_NumOrderByKeys);
@@ -132,9 +133,19 @@ IndexNext(IndexScanState *node)
 	/*
 	 * ok, now that we have what we need, fetch the next tuple.
 	 */
-	while (index_getnext_slot(scandesc, direction, slot))
+	while (!node->iss_OverlapNull &&
+		   index_getnext_slot(scandesc, direction, slot))
 	{
 		CHECK_FOR_INTERRUPTS();
+
+		/*
+		 * If we are only interested in overlapping ranges, and this one ends
+		 * earlier, there won't be any more.  (If we get called again, we
+		 * return more rows, but these don't pass the plan's qual.)
+		 */
+		if (node->iss_OverlapSearch && ScanDirectionIsBackward(direction) &&
+			ExecOverlapSearchDone(node->iss_OverlapSearch, slot))
+			break;
 
 		/*
 		 * If the index was lossy, we have to recheck the index quals using
@@ -529,7 +540,8 @@ ExecIndexScan(PlanState *pstate)
 	/*
 	 * If we have runtime keys and they've not already been set up, do it now.
 	 */
-	if (node->iss_NumRuntimeKeys != 0 && !node->iss_RuntimeKeysReady)
+	if ((node->iss_NumRuntimeKeys != 0 || node->iss_OverlapTarget) &&
+		!node->iss_RuntimeKeysReady)
 		ExecReScan((PlanState *) node);
 
 	if (node->iss_NumOrderByKeys > 0)
@@ -563,7 +575,7 @@ ExecReScanIndexScan(IndexScanState *node)
 	 * scanned.  Note this assumes that we will recalculate *all* runtime keys
 	 * on each call.
 	 */
-	if (node->iss_NumRuntimeKeys != 0)
+	if (node->iss_NumRuntimeKeys != 0 || node->iss_OverlapTarget)
 	{
 		ExprContext *econtext = node->iss_RuntimeContext;
 
@@ -571,6 +583,20 @@ ExecReScanIndexScan(IndexScanState *node)
 		ExecIndexEvalRuntimeKeys(econtext,
 								 node->iss_RuntimeKeys,
 								 node->iss_NumRuntimeKeys);
+		if (node->iss_OverlapTarget)
+		{
+			/* The last scan key is a limit for the overlapping ranges. */
+			Datum		target;
+			MemoryContext oldcontext;
+
+			oldcontext = MemoryContextSwitchTo(econtext->ecxt_per_tuple_memory);
+			target = ExecEvalExpr(node->iss_OverlapTarget, econtext,
+								  &node->iss_OverlapNull);
+			if (!node->iss_OverlapNull)
+				ExecSetOverlapTarget(node->iss_OverlapSearch, target,
+									 &node->iss_ScanKeys[node->iss_NumScanKeys - 1]);
+			MemoryContextSwitchTo(oldcontext);
+		}
 	}
 	node->iss_RuntimeKeysReady = true;
 
@@ -1021,6 +1047,32 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 						   NULL,	/* no ArrayKeys */
 						   NULL);
 
+	/* If we look for overlapping ranges, add a scan key for that */
+	if (node->overlaptarget)
+	{
+		Relation	index = indexstate->iss_RelationDesc;
+		int			nkeys = indexstate->iss_NumScanKeys;
+
+		indexstate->iss_OverlapTarget =
+			ExecInitExpr(node->overlaptarget, (PlanState *) indexstate);
+		indexstate->iss_OverlapSearch =
+			ExecInitOverlapSearch(index, estate->es_snapshot,
+								  exprType((Node *) node->overlaptarget));
+
+		/* IndexRuntimeKeyInfo has pointers to the old array */
+		{
+			ScanKeyData *oldkeys = indexstate->iss_ScanKeys;
+			ScanKeyData *newkeys = palloc0_array(ScanKeyData, nkeys + 1);
+
+			memcpy(newkeys, oldkeys, nkeys * sizeof(ScanKeyData));
+			for (int i = 0; i < indexstate->iss_NumRuntimeKeys; i++)
+				indexstate->iss_RuntimeKeys[i].scan_key =
+					newkeys + (indexstate->iss_RuntimeKeys[i].scan_key - oldkeys);
+			indexstate->iss_ScanKeys = newkeys;
+			indexstate->iss_NumScanKeys = nkeys + 1;
+		}
+	}
+
 	/* Initialize sort support, if we need to re-check ORDER BY exprs */
 	if (indexstate->iss_NumOrderByKeys > 0)
 	{
@@ -1084,7 +1136,7 @@ ExecInitIndexScan(IndexScan *node, EState *estate, int eflags)
 	 * for every tuple.  So, build another context just like the other one...
 	 * -tgl 7/11/00
 	 */
-	if (indexstate->iss_NumRuntimeKeys != 0)
+	if (indexstate->iss_NumRuntimeKeys != 0 || indexstate->iss_OverlapTarget)
 	{
 		ExprContext *stdecontext = indexstate->ss.ps.ps_ExprContext;
 

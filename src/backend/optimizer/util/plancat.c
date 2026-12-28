@@ -465,6 +465,10 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			info->nullsnotdistinct = index->indnullsnotdistinct;
 			/* rows can break a key while the statement changing them runs */
 			info->immediate = index->indimmediate && !index->indstmtend;
+			/* Rows with deferrable constraints aren't always checked */
+			info->nooverlaps = index->indisunique && index->indisexclusion &&
+				index->indimmediate &&
+				indexRelation->rd_rel->relam == BTREE_AM_OID;
 			info->hypothetical = false;
 
 			/*

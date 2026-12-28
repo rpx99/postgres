@@ -1434,6 +1434,8 @@ typedef struct IndexOptInfo
 	bool		nullsnotdistinct;
 	/* is uniqueness enforced immediately? */
 	bool		immediate;
+	/* B-tree whose last key column is a range that's WITHOUT OVERLAPS? */
+	bool		nooverlaps;
 	/* true if paths using this index should be marked disabled */
 	bool		disabled;
 	/* true if index doesn't really exist */
@@ -2121,6 +2123,12 @@ typedef struct IndexPath
  * columns of the actual indexable RowCompareExpr in indexquals, which
  * might be different from the original in rinfo.)
  *
+ * If the "overlap" flag is set, the clause can only be true for rows whose range
+ * overlaps some other range, and the index is a B-tree index of a WITHOUT
+ * OVERLAPS constraint.  Then nodeIndexscan.c knows how to find these rows, so
+ * there are no indexquals.  Only plain index scans that go backwards can use
+ * such a clause.  See ExecInitOverlapSearch().
+ *
  * An IndexPath's IndexClause list is required to be ordered by index
  * column, i.e. the indexcol values must form a nondecreasing sequence.
  * (The order of multiple clauses for the same index column is unspecified.)
@@ -2135,6 +2143,7 @@ typedef struct IndexClause
 	bool		lossy;			/* are indexquals a lossy version of clause? */
 	AttrNumber	indexcol;		/* index column the clause uses (zero-based) */
 	List	   *indexcols;		/* multiple index columns, if RowCompare */
+	bool		overlap;		/* search for overlapping range? */
 } IndexClause;
 
 /*

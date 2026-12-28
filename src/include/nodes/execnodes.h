@@ -1853,6 +1853,9 @@ typedef struct
  *		OrderByTypByVals   is the datatype of order by expression pass-by-value?
  *		OrderByTypLens	   typlens of the datatypes of order by expressions
  *		PscanLen		   size of parallel index scan descriptor
+ *		OverlapTarget	   the range that rows must overlap, if any
+ *		OverlapSearch	   private state for finding these rows
+ *		OverlapNull		   true if the range is null, so there are none
  * ----------------
  */
 typedef struct IndexScanState
@@ -1882,6 +1885,11 @@ typedef struct IndexScanState
 	bool	   *iss_OrderByTypByVals;
 	int16	   *iss_OrderByTypLens;
 	Size		iss_PscanLen;
+
+	/* These are for finding overlapping ranges with a B-tree index */
+	ExprState  *iss_OverlapTarget;
+	struct OverlapSearch *iss_OverlapSearch;
+	bool		iss_OverlapNull;
 } IndexScanState;
 
 /* ----------------

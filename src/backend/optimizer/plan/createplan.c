@@ -185,7 +185,9 @@ static IndexScan *make_indexscan(List *qptlist, List *qpqual, Index scanrelid,
 								 Oid indexid, List *indexqual, List *indexqualorig,
 								 List *indexorderby, List *indexorderbyorig,
 								 List *indexorderbyops,
-								 ScanDirection indexscandir);
+								 ScanDirection indexscandir,
+								 Expr *overlaptarget,
+								 List *overlapqualorig);
 static IndexOnlyScan *make_indexonlyscan(List *qptlist, List *qpqual,
 										 Index scanrelid, Oid indexid,
 										 List *indexqual, List *recheckqual,
@@ -2888,6 +2890,8 @@ create_indexscan_plan(PlannerInfo *root,
 	List	   *fixed_indexquals;
 	List	   *fixed_indexorderbys;
 	List	   *indexorderbyops = NIL;
+	Expr	   *overlaptarget = NULL;
+	List	   *overlapqualorig = NIL;
 	ListCell   *l;
 
 	/* it should be a base rel... */
@@ -2963,6 +2967,26 @@ create_indexscan_plan(PlannerInfo *root,
 	qpqual = extract_actual_clauses(qpqual, false);
 
 	/*
+	 * If the scan is to find overlapping ranges, get what the range column of
+	 * the index is compared to.  The clause isn't redundant, so it's part of
+	 * the qpqual, too.
+	 */
+	if (indexclauses != NIL &&
+		llast_node(IndexClause, indexclauses)->overlap)
+	{
+		IndexClause *iclause = llast_node(IndexClause, indexclauses);
+		OpExpr	   *op = castNode(OpExpr, iclause->rinfo->clause);
+
+		Assert(!indexonly);
+		overlapqualorig = list_make1(op);
+		if (match_index_to_operand(linitial(op->args), iclause->indexcol,
+								   indexinfo))
+			overlaptarget = lsecond(op->args);
+		else
+			overlaptarget = linitial(op->args);
+	}
+
+	/*
 	 * We have to replace any outer-relation variables with nestloop params in
 	 * the indexqualorig, qpqual, and indexorderbyorig expressions.  A bit
 	 * annoying to have to do this separately from the processing in
@@ -2979,6 +3003,10 @@ create_indexscan_plan(PlannerInfo *root,
 			replace_nestloop_params(root, (Node *) qpqual);
 		indexorderbys = (List *)
 			replace_nestloop_params(root, (Node *) indexorderbys);
+		overlaptarget = (Expr *)
+			replace_nestloop_params(root, (Node *) overlaptarget);
+		overlapqualorig = (List *)
+			replace_nestloop_params(root, (Node *) overlapqualorig);
 	}
 
 	/*
@@ -3054,7 +3082,9 @@ create_indexscan_plan(PlannerInfo *root,
 											fixed_indexorderbys,
 											indexorderbys,
 											indexorderbyops,
-											best_path->indexscandir);
+											best_path->indexscandir,
+											overlaptarget,
+											overlapqualorig);
 
 	copy_generic_path_info(&scan_plan->plan, &best_path->path);
 
@@ -5599,7 +5629,9 @@ make_indexscan(List *qptlist,
 			   List *indexorderby,
 			   List *indexorderbyorig,
 			   List *indexorderbyops,
-			   ScanDirection indexscandir)
+			   ScanDirection indexscandir,
+			   Expr *overlaptarget,
+			   List *overlapqualorig)
 {
 	IndexScan  *node = makeNode(IndexScan);
 	Plan	   *plan = &node->scan.plan;
@@ -5616,6 +5648,8 @@ make_indexscan(List *qptlist,
 	node->indexorderbyorig = indexorderbyorig;
 	node->indexorderbyops = indexorderbyops;
 	node->indexorderdir = indexscandir;
+	node->overlaptarget = overlaptarget;
+	node->overlapqualorig = overlapqualorig;
 
 	return node;
 }

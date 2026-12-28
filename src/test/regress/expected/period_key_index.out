@@ -1,0 +1,558 @@
+--
+-- WITHOUT OVERLAPS keys on periods, which use B-tree indexes
+--
+SET datestyle TO ISO, YMD;
+-- No extension is needed for scalar columns.
+CREATE TABLE pk1 (id int, f date NOT NULL, t date NOT NULL, x int,
+  PERIOD FOR p (f, t), PRIMARY KEY (id, p WITHOUT OVERLAPS));
+\d pk1
+                Table "public.pk1"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ id     | integer |           | not null | 
+ f      | date    |           | not null | 
+ t      | date    |           | not null | 
+ x      | integer |           |          | 
+Indexes:
+    "pk1_pkey" PRIMARY KEY (id, p WITHOUT OVERLAPS)
+Periods:
+    PERIOD FOR p (f, t)
+Check constraints:
+    "p_check" CHECK (f < t)
+
+SELECT pg_get_indexdef('pk1_pkey'::regclass);
+                        pg_get_indexdef                         
+----------------------------------------------------------------
+ CREATE UNIQUE INDEX pk1_pkey ON public.pk1 USING btree (id, p)
+(1 row)
+
+SELECT conname, conexclop::regoper[] FROM pg_constraint
+  WHERE conrelid = 'pk1'::regclass AND contype = 'p';
+ conname  |          conexclop           
+----------+------------------------------
+ pk1_pkey | {pg_catalog.=,pg_catalog.&&}
+(1 row)
+
+-- Range columns without a period use GiST, which lacks the operator class.
+CREATE TABLE pk2 (id int, p daterange, PRIMARY KEY (id, p WITHOUT OVERLAPS));  -- fail
+ERROR:  data type integer has no default operator class for access method "gist"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.  The extension "btree_gist" has operator classes for many data types.
+CREATE TABLE pk2 (id int4range, p daterange, PRIMARY KEY (id, p WITHOUT OVERLAPS));
+SELECT pg_get_indexdef('pk2_pkey'::regclass);
+                        pg_get_indexdef                        
+---------------------------------------------------------------
+ CREATE UNIQUE INDEX pk2_pkey ON public.pk2 USING gist (id, p)
+(1 row)
+
+DROP TABLE pk2;
+-- The same goes for a type that can't be sorted.
+CREATE TABLE pk2 (id xid, f date NOT NULL, t date NOT NULL,
+  PERIOD FOR p (f, t), PRIMARY KEY (id, p WITHOUT OVERLAPS));  -- fail
+ERROR:  data type xid has no default operator class for access method "gist"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.
+-- All ways to overlap
+INSERT INTO pk1 SELECT 1, date '2020-01-01' + 10 * i, date '2020-01-06' + 10 * i, i
+  FROM generate_series(0, 9) i;
+INSERT INTO pk1 VALUES (2, '-infinity', 'infinity', 0);
+INSERT INTO pk1 VALUES (1, '2020-01-06', '2020-01-11', 10);
+INSERT INTO pk1 VALUES (1, '2020-01-15', '2020-01-17', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-15,2020-01-17)) conflicts with existing key (id, p)=(1, [2020-01-11,2020-01-16)).
+INSERT INTO pk1 VALUES (1, '2020-01-20', '2020-01-22', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-20,2020-01-22)) conflicts with existing key (id, p)=(1, [2020-01-21,2020-01-26)).
+INSERT INTO pk1 VALUES (1, '2020-01-22', '2020-01-24', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-22,2020-01-24)) conflicts with existing key (id, p)=(1, [2020-01-21,2020-01-26)).
+INSERT INTO pk1 VALUES (1, '2020-01-20', '2020-01-28', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-20,2020-01-28)) conflicts with existing key (id, p)=(1, [2020-01-21,2020-01-26)).
+INSERT INTO pk1 VALUES (1, '2020-01-21', '2020-01-26', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-21,2020-01-26)) conflicts with existing key (id, p)=(1, [2020-01-21,2020-01-26)).
+INSERT INTO pk1 VALUES (1, '-infinity', '2020-01-02', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [-infinity,2020-01-02)) conflicts with existing key (id, p)=(1, [2020-01-01,2020-01-06)).
+INSERT INTO pk1 VALUES (1, '2020-04-04', 'infinity', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-04-04,infinity)) conflicts with existing key (id, p)=(1, [2020-03-31,2020-04-05)).
+INSERT INTO pk1 VALUES (1, '-infinity', 'infinity', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [-infinity,infinity)) conflicts with existing key (id, p)=(1, [2020-03-31,2020-04-05)).
+INSERT INTO pk1 VALUES (2, '2020-01-01', '2020-01-02', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(2, [2020-01-01,2020-01-02)) conflicts with existing key (id, p)=(2, [-infinity,infinity)).
+INSERT INTO pk1 VALUES (1, '-infinity', '2020-01-01', 11), (1, '2020-04-05', 'infinity', 12);
+SELECT count(*) FROM pk1;
+ count 
+-------
+    14
+(1 row)
+
+-- Moving rows, with rows that violate the key in between
+BEGIN;
+UPDATE pk1 SET f = f + 5, t = t + 5 WHERE id = 1 AND x < 11;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-04-05,2020-04-10)) conflicts with existing key (id, p)=(1, [2020-04-05,infinity)).
+ROLLBACK;
+BEGIN;
+DELETE FROM pk1 WHERE id = 1 AND x IN (10, 12);
+UPDATE pk1 SET f = f + 5, t = t + 5 WHERE id = 1 AND x < 11;
+UPDATE pk1 SET f = f - 5, t = t - 5 WHERE id = 1 AND x < 11;
+UPDATE pk1 SET f = f + 5, t = t + 5 WHERE id = 1 AND x = 1;
+SAVEPOINT s;
+UPDATE pk1 SET f = f + 1, t = t + 1 WHERE id = 1 AND x = 1;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-17,2020-01-22)) conflicts with existing key (id, p)=(1, [2020-01-21,2020-01-26)).
+ROLLBACK TO s;
+UPDATE pk1 SET f = date '2020-05-01' - (f - date '2020-01-01'),
+  t = date '2020-05-06' - (f - date '2020-01-01') WHERE id = 1 AND x BETWEEN 1 AND 10;
+SELECT x, f, t FROM pk1 WHERE id = 1 ORDER BY f;
+ x  |     f      |     t      
+----+------------+------------
+ 11 | -infinity  | 2020-01-01
+  0 | 2020-01-01 | 2020-01-06
+  9 | 2020-02-01 | 2020-02-06
+  8 | 2020-02-11 | 2020-02-16
+  7 | 2020-02-21 | 2020-02-26
+  6 | 2020-03-02 | 2020-03-07
+  5 | 2020-03-12 | 2020-03-17
+  4 | 2020-03-22 | 2020-03-27
+  3 | 2020-04-01 | 2020-04-06
+  2 | 2020-04-11 | 2020-04-16
+  1 | 2020-04-16 | 2020-04-21
+(11 rows)
+
+ROLLBACK;
+-- Queries
+ANALYZE pk1;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+SET enable_indexonlyscan = off;
+EXPLAIN (COSTS OFF) SELECT x FROM pk1 WHERE id = 1 AND p @> date '2020-01-23';
+                QUERY PLAN                 
+-------------------------------------------
+ Index Scan Backward using pk1_pkey on pk1
+   Index Cond: (id = 1)
+   Overlap Cond: (p @> '2020-01-23'::date)
+   Filter: (p @> '2020-01-23'::date)
+(4 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> date '2020-01-23';
+ x 
+---
+ 2
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> date '2020-01-26';
+ x 
+---
+(0 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> date '-infinity';
+ x  
+----
+ 11
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> date 'infinity';
+ x 
+---
+(0 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND date '2020-01-21' <@ p;
+ x 
+---
+ 2
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> NULL::date;
+ x 
+---
+(0 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND p && '[2020-01-15,2020-01-31]' ORDER BY f;
+ x 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND '(2020-01-20,2020-01-31)' && p ORDER BY f;
+ x 
+---
+ 2
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p @> '[2020-01-22,2020-01-24)' ORDER BY f;
+ x 
+---
+ 2
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p <@ '[2020-01-15,2020-01-31]' ORDER BY f;
+ x 
+---
+ 2
+(1 row)
+
+SELECT x FROM pk1 WHERE id = 1 AND p && '(,2020-01-12)' ORDER BY f;
+ x  
+----
+ 11
+  0
+ 10
+  1
+(4 rows)
+
+SELECT x FROM pk1 WHERE id = 1 AND p && '[2020-03-25,)' ORDER BY f;
+ x  
+----
+  8
+  9
+ 12
+(3 rows)
+
+SELECT count(*) FROM pk1 WHERE id = 1 AND p && '(,)';
+ count 
+-------
+    13
+(1 row)
+
+SELECT count(*) FROM pk1 WHERE id = 1 AND p && 'empty';
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM pk1 WHERE id = 1 AND p @> 'empty';
+ count 
+-------
+    13
+(1 row)
+
+-- with parameters, also from a join
+SET plan_cache_mode = force_generic_plan;
+PREPARE q1 (int, date) AS SELECT x FROM pk1 WHERE id = $1 AND p @> $2;
+EXPLAIN (COSTS OFF) EXECUTE q1 (1, '2020-01-23');
+                QUERY PLAN                 
+-------------------------------------------
+ Index Scan Backward using pk1_pkey on pk1
+   Index Cond: (id = $1)
+   Overlap Cond: (p @> $2)
+   Filter: (p @> $2)
+(4 rows)
+
+EXECUTE q1 (1, '2020-01-23');
+ x 
+---
+ 2
+(1 row)
+
+EXECUTE q1 (2, '2020-01-23');
+ x 
+---
+ 0
+(1 row)
+
+EXECUTE q1 (1, NULL);
+ x 
+---
+(0 rows)
+
+EXECUTE q1 (NULL, '2020-01-23');
+ x 
+---
+(0 rows)
+
+RESET plan_cache_mode;
+SET enable_hashjoin = off;
+SET enable_mergejoin = off;
+SET enable_material = off;
+EXPLAIN (COSTS OFF)
+SELECT d, x FROM (VALUES (date '2020-01-02'), ('2020-02-03'), ('2020-02-07')) v (d)
+  LEFT JOIN pk1 ON id = 1 AND p @> d;
+                   QUERY PLAN                    
+-------------------------------------------------
+ Nested Loop Left Join
+   ->  Values Scan on "*VALUES*"
+   ->  Index Scan Backward using pk1_pkey on pk1
+         Index Cond: (id = 1)
+         Overlap Cond: (p @> "*VALUES*".column1)
+         Filter: (p @> "*VALUES*".column1)
+(6 rows)
+
+SELECT d, x FROM (VALUES (date '2020-01-02'), ('2020-02-03'), ('2020-02-07')) v (d)
+  LEFT JOIN pk1 ON id = 1 AND p @> d;
+     d      | x 
+------------+---
+ 2020-01-02 | 0
+ 2020-02-03 | 3
+ 2020-02-07 |  
+(3 rows)
+
+RESET enable_hashjoin;
+RESET enable_mergejoin;
+RESET enable_material;
+-- can't be used without conditions for the other columns
+EXPLAIN (COSTS OFF) SELECT x FROM pk1 WHERE id > 1 AND p @> date '2020-01-23';
+             QUERY PLAN              
+-------------------------------------
+ Index Scan using pk1_pkey on pk1
+   Index Cond: (id > 1)
+   Filter: (p @> '2020-01-23'::date)
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT x FROM pk1 WHERE id IN (1, 2) AND p @> date '2020-01-23';
+                  QUERY PLAN                   
+-----------------------------------------------
+ Index Scan using pk1_pkey on pk1
+   Index Cond: (id = ANY ('{1,2}'::integer[]))
+   Filter: (p @> '2020-01-23'::date)
+(3 rows)
+
+SELECT x FROM pk1 WHERE id IN (1, 2) AND p @> date '2020-01-23' ORDER BY x;
+ x 
+---
+ 0
+ 2
+(2 rows)
+
+-- scrolling
+BEGIN;
+DECLARE c SCROLL CURSOR FOR
+  SELECT x FROM pk1 WHERE id = 1 AND p && '[2020-01-15,2020-01-31]';
+FETCH ALL FROM c;
+ x 
+---
+ 3
+ 2
+ 1
+(3 rows)
+
+FETCH BACKWARD ALL FROM c;
+ x 
+---
+ 1
+ 2
+ 3
+(3 rows)
+
+FETCH ALL FROM c;
+ x 
+---
+ 3
+ 2
+ 1
+(3 rows)
+
+COMMIT;
+-- While a command is running, triggers can see rows that violate the key.
+CREATE FUNCTION pk1_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE 'before %: %', OLD.x,
+    (SELECT x FROM pk1 WHERE id = 3 AND p @> date '2020-01-20');
+  RETURN NEW;
+END $$;
+CREATE TRIGGER pk1_trigger BEFORE UPDATE ON pk1
+  FOR EACH ROW EXECUTE FUNCTION pk1_trigger();
+INSERT INTO pk1 VALUES (3, '2020-01-01', '2020-01-02', 101), (3, '2020-01-10', '2020-01-12', 102);
+EXPLAIN (COSTS OFF) SELECT x FROM pk1 WHERE id = 3 AND p @> date '2020-01-20';
+                QUERY PLAN                 
+-------------------------------------------
+ Index Scan Backward using pk1_pkey on pk1
+   Index Cond: (id = 3)
+   Overlap Cond: (p @> '2020-01-20'::date)
+   Filter: (p @> '2020-01-20'::date)
+(4 rows)
+
+UPDATE pk1 SET f = CASE x WHEN 101 THEN date '2020-01-05' ELSE '2020-02-10' END,
+  t = CASE x WHEN 101 THEN date '2020-01-30' ELSE '2020-02-12' END WHERE id = 3;
+NOTICE:  before 101: <NULL>
+NOTICE:  before 102: 101
+SELECT x, f, t FROM pk1 WHERE id = 3 ORDER BY f;
+  x  |     f      |     t      
+-----+------------+------------
+ 101 | 2020-01-05 | 2020-01-30
+ 102 | 2020-02-10 | 2020-02-12
+(2 rows)
+
+-- parallel workers have to know that, too
+CREATE OR REPLACE FUNCTION pk1_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r int;
+BEGIN
+  -- SELECT INTO would never use a worker
+  EXECUTE 'SELECT x FROM pk1 WHERE id = 3 AND p @> date ''2020-01-20''' INTO r;
+  RAISE NOTICE 'before %: %', OLD.x, r;
+  RETURN NEW;
+END $$;
+BEGIN;
+DELETE FROM pk1 WHERE id = 3;
+INSERT INTO pk1 VALUES (3, '2020-01-01', '2020-01-02', 101), (3, '2020-01-10', '2020-01-12', 102);
+SET LOCAL debug_parallel_query = on;
+UPDATE pk1 SET f = CASE x WHEN 101 THEN date '2020-01-05' ELSE '2020-02-10' END,
+  t = CASE x WHEN 101 THEN date '2020-01-30' ELSE '2020-02-12' END WHERE id = 3;
+NOTICE:  before 101: <NULL>
+NOTICE:  before 102: 101
+COMMIT;
+DROP TRIGGER pk1_trigger ON pk1;
+-- Such keys can't prove that there's a single row, either.
+EXPLAIN (COSTS OFF) SELECT a.id FROM pk1 a LEFT JOIN pk1 b ON a.id = b.id AND a.p = b.p;
+                  QUERY PLAN                   
+-----------------------------------------------
+ Merge Left Join
+   Merge Cond: ((a.id = b.id) AND (a.p = b.p))
+   ->  Index Scan using pk1_pkey on pk1 a
+   ->  Index Scan using pk1_pkey on pk1 b
+(4 rows)
+
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+RESET enable_indexonlyscan;
+-- Deferred checks, where one violation hides behind a row that is fine
+CREATE TABLE pk3 (id int, f date NOT NULL, t date NOT NULL, x int,
+  PERIOD FOR p (f, t),
+  CONSTRAINT pk3_key PRIMARY KEY (id, p WITHOUT OVERLAPS) DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO pk3 VALUES (1, '2020-01-10', '2020-01-12', 1);
+BEGIN;
+INSERT INTO pk3 VALUES (1, '2020-01-01', '2020-01-31', 2);
+INSERT INTO pk3 VALUES (1, '2020-01-20', '2020-01-22', 3);
+DELETE FROM pk3 WHERE x = 1;
+COMMIT;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk3_key"
+DETAIL:  Key (id, p)=(1, [2020-01-01,2020-01-31)) conflicts with existing key (id, p)=(1, [2020-01-20,2020-01-22)).
+BEGIN;
+INSERT INTO pk3 VALUES (1, '2020-01-01', '2020-01-31', 2);
+INSERT INTO pk3 VALUES (1, '2020-01-20', '2020-01-22', 3);
+DELETE FROM pk3 WHERE x = 2;
+COMMIT;
+SELECT x, f, t FROM pk3 ORDER BY f;
+ x |     f      |     t      
+---+------------+------------
+ 1 | 2020-01-10 | 2020-01-12
+ 3 | 2020-01-20 | 2020-01-22
+(2 rows)
+
+BEGIN;
+INSERT INTO pk3 VALUES (1, '2020-01-01', '2020-01-31', 4);
+INSERT INTO pk3 VALUES (1, '2020-01-15', '2020-01-16', 5) ON OVERLAP REPLACE;
+DELETE FROM pk3 WHERE x IN (1, 3);
+COMMIT;
+SELECT x, f, t FROM pk3 ORDER BY f;
+ x |     f      |     t      
+---+------------+------------
+ 4 | 2020-01-01 | 2020-01-15
+ 5 | 2020-01-15 | 2020-01-16
+ 4 | 2020-01-16 | 2020-01-31
+(3 rows)
+
+TRUNCATE pk3;
+-- A check that succeeds in a subtransaction doesn't count after a rollback.
+BEGIN;
+INSERT INTO pk3 VALUES (1, '2020-01-01', '2020-01-10', 1), (1, '2020-01-05', '2020-01-06', 2);
+SAVEPOINT s;
+DELETE FROM pk3 WHERE x = 1;
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK TO s;
+SET CONSTRAINTS ALL DEFERRED;
+INSERT INTO pk3 VALUES (1, '2020-01-08', '2020-01-09', 3);
+DELETE FROM pk3 WHERE x = 2;
+COMMIT;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk3_key"
+DETAIL:  Key (id, p)=(1, [2020-01-08,2020-01-09)) conflicts with existing key (id, p)=(1, [2020-01-01,2020-01-10)).
+-- The order of the checks doesn't matter.
+BEGIN;
+INSERT INTO pk3 SELECT 1, date '2020-01-01' + i, date '2020-01-02' + i, i
+  FROM generate_series(1, 200) i;
+UPDATE pk3 SET f = f + 1, t = t + 1;
+UPDATE pk3 SET f = f - 1, t = t - 1;
+SET CONSTRAINTS ALL IMMEDIATE;
+UPDATE pk3 SET f = date '2021-01-01' - x, t = date '2021-01-02' - x;
+COMMIT;
+SELECT count(*), min(f), max(t) FROM pk3;
+ count |    min     |    max     
+-------+------------+------------
+   200 | 2020-06-15 | 2021-01-01
+(1 row)
+
+DROP TABLE pk3;
+-- Nulls
+CREATE TABLE pk4 (a int, f timestamptz NOT NULL, t timestamptz NOT NULL,
+  PERIOD FOR p (f, t), UNIQUE NULLS NOT DISTINCT (a, p WITHOUT OVERLAPS));
+INSERT INTO pk4 VALUES (NULL, '2020-01-01 UTC', '2020-01-03 UTC'), (1, '2020-01-01 UTC', '2020-01-03 UTC');
+SET timezone TO 'UTC';
+INSERT INTO pk4 VALUES (NULL, '2020-01-02 UTC', '2020-01-04 UTC');  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk4_a_p_key"
+DETAIL:  Key (a, p)=(null, ["2020-01-02 00:00:00+00","2020-01-04 00:00:00+00")) conflicts with existing key (a, p)=(null, ["2020-01-01 00:00:00+00","2020-01-03 00:00:00+00")).
+INSERT INTO pk4 VALUES (NULL, '2020-01-03 UTC', '2020-01-04 UTC');
+RESET timezone;
+DROP TABLE pk4;
+-- Changes to the table, copies of it, and partitions
+ALTER TABLE pk1 ALTER id TYPE bigint;
+SELECT pg_get_indexdef('pk1_pkey'::regclass);
+                        pg_get_indexdef                         
+----------------------------------------------------------------
+ CREATE UNIQUE INDEX pk1_pkey ON public.pk1 USING btree (id, p)
+(1 row)
+
+REINDEX TABLE pk1;
+INSERT INTO pk1 VALUES (1, '2020-01-20', '2020-01-21', 0);
+INSERT INTO pk1 VALUES (1, '2020-01-19', '2020-01-21', 0);  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk1_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-19,2020-01-21)) conflicts with existing key (id, p)=(1, [2020-01-20,2020-01-21)).
+CREATE TABLE pk5 (LIKE pk1 INCLUDING ALL);
+SELECT pg_get_indexdef(indexrelid) FROM pg_index WHERE indrelid = 'pk5'::regclass;
+                        pg_get_indexdef                         
+----------------------------------------------------------------
+ CREATE UNIQUE INDEX pk5_pkey ON public.pk5 USING btree (id, p)
+(1 row)
+
+DROP TABLE pk5;
+CREATE TABLE pk6 (id int, f date NOT NULL, t date NOT NULL,
+  PERIOD FOR p (f, t), PRIMARY KEY (id, p WITHOUT OVERLAPS)) PARTITION BY LIST (id);
+CREATE TABLE pk6_1 PARTITION OF pk6 FOR VALUES IN (1);
+CREATE TABLE pk6_2 (id int NOT NULL, f date NOT NULL, t date NOT NULL,
+  PERIOD FOR p (f, t));
+INSERT INTO pk6_2 VALUES (2, '2020-01-01', '2020-01-10'), (2, '2020-01-09', '2020-01-12');
+ALTER TABLE pk6 ATTACH PARTITION pk6_2 FOR VALUES IN (2);  -- fail
+ERROR:  could not create exclusion constraint "pk6_2_pkey"
+DETAIL:  Key (id, p)=(2, [2020-01-01,2020-01-10)) conflicts with key (id, p)=(2, [2020-01-09,2020-01-12)).
+DELETE FROM pk6_2 WHERE f = '2020-01-09';
+ALTER TABLE pk6 ATTACH PARTITION pk6_2 FOR VALUES IN (2);
+SELECT pg_get_indexdef(indexrelid) FROM pg_index
+  WHERE indrelid::regclass::text LIKE 'pk6%' ORDER BY indrelid::regclass::text COLLATE "C";
+                           pg_get_indexdef                           
+---------------------------------------------------------------------
+ CREATE UNIQUE INDEX pk6_pkey ON ONLY public.pk6 USING btree (id, p)
+ CREATE UNIQUE INDEX pk6_1_pkey ON public.pk6_1 USING btree (id, p)
+ CREATE UNIQUE INDEX pk6_2_pkey ON public.pk6_2 USING btree (id, p)
+(3 rows)
+
+INSERT INTO pk6 VALUES (2, '2020-01-09', '2020-01-10');  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk6_2_pkey"
+DETAIL:  Key (id, p)=(2, [2020-01-09,2020-01-10)) conflicts with existing key (id, p)=(2, [2020-01-01,2020-01-10)).
+-- Foreign keys
+CREATE TABLE fk1 (id int, pid int, f date NOT NULL, t date NOT NULL, PERIOD FOR p (f, t),
+  FOREIGN KEY (pid, PERIOD p) REFERENCES pk6 (id, PERIOD p));
+INSERT INTO pk6 VALUES (1, '2020-01-01', '2020-01-10'), (1, '2020-01-10', '2020-01-20'),
+  (1, '2020-01-21', '2020-01-30');
+INSERT INTO fk1 VALUES (1, 1, '2020-01-05', '2020-01-20');
+INSERT INTO fk1 VALUES (2, 1, '2020-01-05', '2020-01-22');  -- fail
+ERROR:  insert or update on table "fk1" violates foreign key constraint "fk1_pid_p_fkey"
+DETAIL:  Key (pid, p)=(1, [2020-01-05,2020-01-22)) is not present in table "pk6".
+DELETE FROM pk6 FOR PORTION OF p FROM '2020-01-01' TO '2020-01-05' WHERE id = 1;
+DELETE FROM pk6 FOR PORTION OF p FROM '2020-01-01' TO '2020-01-06' WHERE id = 1;  -- fail
+ERROR:  update or delete on table "pk6_1" violates foreign key constraint "fk1_pid_p_fkey_1" on table "fk1"
+DETAIL:  Key (id, p)=(1, [2020-01-05,2020-01-10)) is still referenced from table "fk1".
+-- An exclusion constraint with a B-tree index doesn't help.
+CREATE TABLE pk7 (id int NOT NULL, p daterange NOT NULL,
+  EXCLUDE USING btree (id WITH =, p WITH =));
+CREATE TABLE fk2 (pid int, p daterange,
+  FOREIGN KEY (pid, PERIOD p) REFERENCES pk7 (id, PERIOD p));  -- fail
+ERROR:  could not identify an overlaps operator for foreign key
+DETAIL:  Could not translate compare type 7 for operator family "range_ops" of access method "btree".
+DROP TABLE pk7, fk1, pk6;
+DROP TABLE pk1;
+DROP FUNCTION pk1_trigger();
+RESET datestyle;

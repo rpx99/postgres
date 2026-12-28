@@ -2792,11 +2792,13 @@ finalize_plan(PlannerInfo *root, Plan *plan,
 							  &context);
 			finalize_primnode((Node *) ((IndexScan *) plan)->indexorderby,
 							  &context);
+			finalize_primnode((Node *) ((IndexScan *) plan)->overlaptarget,
+							  &context);
 
 			/*
 			 * we need not look at indexqualorig, since it will have the same
 			 * param references as indexqual.  Likewise, we can ignore
-			 * indexorderbyorig.
+			 * indexorderbyorig and overlapqualorig.
 			 */
 			context.paramids = bms_add_members(context.paramids, scan_params);
 			break;
