@@ -14819,6 +14819,14 @@ ATAddForeignKeyConstraint(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	 * tables to validate this one.  See below.
 	 */
 	old_check_ok = (fkconstraint->old_conpfeqop != NIL);
+
+	/*
+	 * If the referenced key uses a B-tree index, the operators for the period
+	 * are not those of the index.  Other exclusion constraints don't work
+	 * with a B-tree index; that's reported below.
+	 */
+	if (with_period && get_index_isunique(indexOid))
+		opclasses[numpks - 1] = GetOverlapOpClass(opclasses[numpks - 1]);
 	Assert(!old_check_ok || numfks == list_length(fkconstraint->old_conpfeqop));
 
 	for (i = 0; i < numpks; i++)

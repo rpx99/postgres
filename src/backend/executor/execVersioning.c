@@ -1601,6 +1601,8 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 	Oid		   *exclops = NULL;
 	Oid		   *exclprocs = NULL;
 	uint16	   *exclstrats = NULL;
+	int			nskeys;
+	bool		checkrange;
 	IndexScanDesc scan;
 	bool		found = false;
 	bool		isnull;
@@ -1677,7 +1679,14 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 	index = index_open(key->uniqueindex, AccessShareLock);
 	if (index->rd_index->indisexclusion)
 		RelationGetExclusionInfo(index, &exclops, &exclprocs, &exclstrats);
-	for (int i = 0; i < index->rd_index->indnkeyatts; i++)
+
+	/*
+	 * We can't search a B-tree for overlapping ranges, so look at all rows
+	 * with the same scalar key.
+	 */
+	checkrange = (exclops && index->rd_rel->relam == BTREE_AM_OID);
+	nskeys = checkrange ? key->nkeys : index->rd_index->indnkeyatts;
+	for (int i = 0; i < nskeys; i++)
 	{
 		StrategyNumber strategy = BTEqualStrategyNumber;
 		RegProcedure proc;
@@ -1700,9 +1709,8 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 							   i < key->nkeys ? values[i] : range);
 	}
 
-	scan = index_beginscan(rel, index, SnapshotSelf, NULL,
-						   index->rd_index->indnkeyatts, 0, SO_NONE);
-	index_rescan(scan, skeys, index->rd_index->indnkeyatts, NULL, 0);
+	scan = index_beginscan(rel, index, SnapshotSelf, NULL, nskeys, 0, SO_NONE);
+	index_rescan(scan, skeys, nskeys, NULL, 0);
 	while (!found &&
 		   index_getnext_slot(scan, ForwardScanDirection, versioning->oldslot))
 	{
@@ -1715,8 +1723,14 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 		*otherend = DT_NOEND;
 		if (*otherstart >= end)
 			continue;
-		for (int i = 0; scan->xs_recheck && match &&
-			 i < index->rd_index->indnkeyatts; i++)
+		if (checkrange)
+		{
+			Datum		other = slot_getattr(slot, key->rangeattno, &isnull);
+
+			match = !isnull &&
+				DatumGetBool(FunctionCall2(&key->overlaps, range, other));
+		}
+		for (int i = 0; scan->xs_recheck && match && i < nskeys; i++)
 		{
 			Datum		other = slot_getattr(slot, key->attnums[i], &isnull);
 

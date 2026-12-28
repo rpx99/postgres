@@ -139,6 +139,7 @@ test: for-portion-of
 test: for-portion-of-conflict
 test: period-conflict
 test: period-constraint
+test: period-key
 test: period-foreign-key
 test: on-overlap
 test: statement-restart

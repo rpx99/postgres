@@ -95,6 +95,38 @@
  * with the higher XID backs out.
  *
  *
+ * WITHOUT OVERLAPS with a B-tree Index
+ * ------------------------------------
+ *
+ * A key on a period is an exclusion constraint, but its index is a B-tree on
+ * the scalar columns and the range.  A B-tree can't be searched for
+ * overlapping ranges, but it sorts the ranges by their lower bound, and the
+ * rows that are already there don't overlap each other.  So to find the rows
+ * that overlap a new one, we start at the last one that begins before the new
+ * one ends, and go backwards.  The first row that ends before the new one
+ * begins is where we can stop: an even earlier one that overlaps the new row
+ * would overlap that row, too.
+ *
+ * We may only stop at rows of which we know that they don't overlap others.
+ * That's not known for a row that another transaction is just inserting, since
+ * it might not have been checked yet, nor for one that is just being deleted,
+ * since the same transaction may insert overlapping ones.  And it's not known
+ * for rows of our own transaction that are yet to be checked at the end of the
+ * statement or later.  We keep a list of these ("postponed" rows).  Like that,
+ * we never miss a conflict of two rows whose checks have been completed.  To
+ * see this, assume that A and B overlap, that B is checked last, and that this
+ * check misses A because it stops at X.  Then A, which begins before X and
+ * overlaps B, also overlaps X, and A and X have both been checked earlier than
+ * B, so the same mistake must have been made before.
+ *
+ * All this depends on each row being checked at some time.  That's not the case
+ * for deferrable constraints while the triggers that do the postponed checks
+ * are disabled, such as when changes are replicated.  If that leads to rows that
+ * violate the constraint, a later check can miss a conflict with these.  For
+ * queries, we don't accept that, so they use such an index only if the
+ * constraint isn't deferrable.
+ *
+ *
  * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
  * Portions Copyright (c) 1994, Regents of the University of California
  *
@@ -107,19 +139,25 @@
 #include "postgres.h"
 
 #include "access/genam.h"
+#include "access/parallel.h"
 #include "access/relscan.h"
 #include "access/tableam.h"
 #include "access/xact.h"
 #include "catalog/index.h"
+#include "catalog/pg_am.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "storage/lmgr.h"
+#include "storage/proc.h"
+#include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/injection_point.h"
+#include "utils/hsearch.h"
 #include "utils/lsyscache.h"
+#include "utils/memutils.h"
 #include "utils/multirangetypes.h"
 #include "utils/rangetypes.h"
 #include "utils/snapmgr.h"
@@ -131,6 +169,66 @@ typedef enum
 	CEOUC_NOWAIT,
 	CEOUC_LIVELOCK_PREVENTING_WAIT,
 } CEOUC_WAIT_MODE;
+
+/*
+ * Rows of this transaction that might violate a WITHOUT OVERLAPS constraint
+ * with a B-tree index, and whose check has been postponed.  They are identified
+ * by the TID in the index entry.  An entry that isn't needed anymore does no
+ * harm, except that it makes checks slower.
+ */
+typedef struct PostponedRowKey
+{
+	Oid			indexid;
+	ItemPointerData tid;
+} PostponedRowKey;
+
+typedef struct PostponedRow
+{
+	PostponedRowKey key;		/* hash key, must be first */
+	SubTransactionId subid;		/* subtransaction that inserted the row */
+} PostponedRow;
+
+static HTAB *postponed_rows = NULL; /* lives in TopTransactionContext */
+static LocalTransactionId postponed_rows_lxid = InvalidLocalTransactionId;
+
+/* In a parallel worker: did the leader have postponed rows? */
+static bool leader_has_postponed_rows = false;
+
+/* State of an index scan that looks for overlapping ranges */
+typedef struct OverlapSearch
+{
+	Relation	index;
+	AttrNumber	attno;			/* range column of the table */
+	TypeCacheEntry *typcache;	/* type of the range */
+	bool		is_elem;		/* target is an element, not a range? */
+	bool		all_disjoint;	/* do the ranges we see not overlap? */
+	bool		can_stop;		/* can we use that for the current target? */
+	RangeBound	lower;			/* lower bound of the target */
+} OverlapSearch;
+
+/* State of a search for overlapping rows in a B-tree index */
+typedef struct OverlapScan
+{
+	Oid			indexid;
+	TypeCacheEntry *typcache;	/* NULL if we look for null ranges */
+	RangeType  *range;			/* the range that others must not overlap */
+	RangeType  *bound;			/* argument of the scan key, if any */
+	bool		empty;			/* is that range empty? */
+	bool		exact;			/* find all conflicts, see below */
+
+	/* This is only used if there are postponed rows. */
+	bool		disjoint;		/* are all rows we have passed disjoint? */
+	bool		haslast;
+	RangeBound	last;			/* lower bound of the last one */
+	List	   *postponed;		/* the postponed ones among them */
+} OverlapScan;
+
+typedef enum
+{
+	OVERLAP_YES,				/* the row overlaps the range */
+	OVERLAP_NO,					/* it doesn't, but others might */
+	OVERLAP_NO_MORE,			/* neither this nor any further row does */
+} OverlapResult;
 
 static bool check_exclusion_or_unique_constraint(Relation heap, Relation index,
 												 IndexInfo *indexInfo,
@@ -150,6 +248,21 @@ static bool index_unchanged_by_update(ResultRelInfo *resultRelInfo,
 static bool index_expression_changed_walker(Node *node,
 											Bitmapset *allUpdatedCols);
 static bool recheck_trigger_will_fire(ResultRelInfo *resultRelInfo, Oid indexoid);
+static bool has_postponed_rows(void);
+static void add_postponed_row(Oid indexid, const ItemPointerData *tid);
+static void remove_postponed_row(Oid indexid, const ItemPointerData *tid);
+static int	overlap_scan_init(OverlapScan *oscan, Relation index,
+							  const Datum *values, const bool *isnull,
+							  bool exact, ScanKey scankeys);
+static RangeType *make_overlap_scankey(Relation index, TypeCacheEntry *typcache,
+									   const RangeBound *upper, ScanKey key);
+static void overlap_scan_restart(OverlapScan *oscan);
+static bool overlap_scan_getnext(IndexScanDesc scan, ScanDirection direction,
+								 TupleTableSlot *slot, ItemPointer entrytid);
+static OverlapResult overlap_scan_check(OverlapScan *oscan, Datum value,
+										bool isnull, bool settled,
+										const ItemPointerData *entrytid);
+static void overlap_scan_end(OverlapScan *oscan, bool conflict);
 static void ExecWithoutOverlapsNotEmpty(Relation rel, NameData attname, Datum attval,
 										char typtype, Oid atttypid);
 
@@ -430,8 +543,12 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 		 *
 		 * For a speculative insertion (used by INSERT ... ON CONFLICT), do
 		 * the same as for a deferrable unique index.
+		 *
+		 * WITHOUT OVERLAPS constraints are checked below, even if the index AM
+		 * could tell equal keys.
 		 */
-		if (!indexRelation->rd_index->indisunique)
+		if (!indexRelation->rd_index->indisunique ||
+			indexRelation->rd_index->indisexclusion)
 			checkUnique = UNIQUE_CHECK_NO;
 		else if (applyNoDupErr)
 			checkUnique = UNIQUE_CHECK_PARTIAL;
@@ -524,6 +641,9 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			 * doesn't get here with one.
 			 */
 			result = lappend_oid(result, RelationGetRelid(indexRelation));
+			if (indexInfo->ii_WithoutOverlaps &&
+				indexInfo->ii_Am == BTREE_AM_OID)
+				add_postponed_row(RelationGetRelid(indexRelation), tupleid);
 			if (((indexRelation->rd_index->indimmediate &&
 				  !indexRelation->rd_index->indstmtend) || applyNoDupErr) &&
 				specConflict)
@@ -758,8 +878,12 @@ ExecFindOverlaps(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 	Datum		values[INDEX_MAX_KEYS];
 	bool		isnull[INDEX_MAX_KEYS];
 	ScanKeyData scankeys[INDEX_MAX_KEYS];
+	int			nscankeys = indnkeyatts;
+	bool		btree = (index->rd_rel->relam == BTREE_AM_OID);
+	OverlapScan oscan;
 	SnapshotData DirtySnapshot;
 	IndexScanDesc index_scan;
+	ItemPointerData entrytid;
 	List	   *result;
 
 	Assert(indexInfo->ii_WithoutOverlaps);
@@ -786,6 +910,18 @@ ExecFindOverlaps(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 							   indexInfo->ii_ExclusionProcs[i],
 							   values[i]);
 	}
+	if (btree)
+	{
+		nscankeys = overlap_scan_init(&oscan, index, values, isnull, true,
+									  scankeys);
+		if (oscan.empty)
+		{
+			/* An empty range doesn't overlap anything */
+			overlap_scan_end(&oscan, true);
+			econtext->ecxt_scantuple = save_scantuple;
+			return NIL;
+		}
+	}
 
 	InitDirtySnapshot(DirtySnapshot);
 
@@ -795,14 +931,40 @@ ExecFindOverlaps(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 retry:
 	CHECK_FOR_INTERRUPTS();
 	result = NIL;
+	if (btree)
+		overlap_scan_restart(&oscan);
 	index_scan = index_beginscan(heap, index,
 								 snapshot ? snapshot : &DirtySnapshot,
-								 NULL, indnkeyatts, 0, SO_NONE);
-	index_rescan(index_scan, scankeys, indnkeyatts, NULL, 0);
+								 NULL, nscankeys, 0, SO_NONE);
+	index_rescan(index_scan, scankeys, nscankeys, NULL, 0);
 
-	while (index_getnext_slot(index_scan, ForwardScanDirection, existing_slot))
+	while (overlap_scan_getnext(index_scan,
+								btree ? BackwardScanDirection : ForwardScanDirection,
+								existing_slot, &entrytid))
 	{
 		ItemPointer tid;
+
+		/* A B-tree index only gives us candidates */
+		if (btree)
+		{
+			Datum		existing_values[INDEX_MAX_KEYS];
+			bool		existing_isnull[INDEX_MAX_KEYS];
+			OverlapResult overlap;
+
+			FormIndexDatum(indexInfo, existing_slot, estate,
+						   existing_values, existing_isnull);
+			overlap = overlap_scan_check(&oscan,
+										 existing_values[indnkeyatts - 1],
+										 existing_isnull[indnkeyatts - 1],
+										 snapshot != NULL ||
+										 (!TransactionIdIsValid(DirtySnapshot.xmin) &&
+										  !TransactionIdIsValid(DirtySnapshot.xmax)),
+										 &entrytid);
+			if (overlap == OVERLAP_NO)
+				continue;
+			if (overlap == OVERLAP_NO_MORE)
+				break;
+		}
 
 		/* If lossy indexscan, must recheck the condition */
 		if (index_scan->xs_recheck)
@@ -848,6 +1010,10 @@ retry:
 	}
 
 	index_endscan(index_scan);
+
+	/* This wasn't a check of any row, so leave the postponed ones alone */
+	if (btree)
+		overlap_scan_end(&oscan, true);
 
 	econtext->ecxt_scantuple = save_scantuple;
 	ExecDropSingleTupleTableSlot(existing_slot);
@@ -895,6 +1061,483 @@ ExecReportOverlap(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 					   error_new, error_existing) :
 			 errdetail("Key conflicts with existing key."),
 			 errtableconstraint(heap, RelationGetRelationName(index))));
+}
+
+/*
+ * Are there postponed rows in this transaction?
+ */
+static bool
+has_postponed_rows(void)
+{
+	return postponed_rows != NULL &&
+		postponed_rows_lxid == MyProc->vxid.lxid &&
+		hash_get_num_entries(postponed_rows) > 0;
+}
+
+/*
+ * Fill in the hash key for a postponed row
+ */
+static inline void
+make_postponed_key(PostponedRowKey *key, Oid indexid,
+				   const ItemPointerData *tid)
+{
+	memset(key, 0, sizeof(PostponedRowKey));	/* there's padding */
+	key->indexid = indexid;
+	ItemPointerCopy(tid, &key->tid);
+}
+
+/*
+ * Remember that the check of a row has been postponed
+ */
+static void
+add_postponed_row(Oid indexid, const ItemPointerData *tid)
+{
+	PostponedRowKey key;
+	PostponedRow *entry;
+
+	/* The memory of an earlier transaction's table is gone already */
+	if (postponed_rows_lxid != MyProc->vxid.lxid)
+		postponed_rows = NULL;
+	if (postponed_rows == NULL)
+	{
+		HASHCTL		ctl;
+
+		ctl.keysize = sizeof(PostponedRowKey);
+		ctl.entrysize = sizeof(PostponedRow);
+		ctl.hcxt = TopTransactionContext;
+		postponed_rows = hash_create("Postponed WITHOUT OVERLAPS checks", 64,
+									 &ctl,
+									 HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+		postponed_rows_lxid = MyProc->vxid.lxid;
+	}
+
+	make_postponed_key(&key, indexid, tid);
+	entry = hash_search(postponed_rows, &key, HASH_ENTER, NULL);
+	entry->subid = GetCurrentSubTransactionId();
+}
+
+/*
+ * Forget about a postponed row, since it has been checked
+ *
+ * If this subtransaction might be rolled back without the row, that also takes
+ * back what made the check succeed.  So keep the entry in this case.
+ */
+static void
+remove_postponed_row(Oid indexid, const ItemPointerData *tid)
+{
+	PostponedRowKey key;
+	PostponedRow *entry;
+
+	if (!has_postponed_rows())
+		return;
+
+	make_postponed_key(&key, indexid, tid);
+	entry = hash_search(postponed_rows, &key, HASH_FIND, NULL);
+	if (entry != NULL &&
+		(GetCurrentTransactionNestLevel() == 1 ||
+		 entry->subid == GetCurrentSubTransactionId()))
+		hash_search(postponed_rows, &key, HASH_REMOVE, NULL);
+}
+
+/*
+ * Prepare for finding the rows that overlap a range with a B-tree index
+ *
+ * "scankeys" must already be set up for the scalar columns of the key.  This
+ * adds the one for the range, and returns the number of keys.
+ * The scan must go backwards, and overlap_scan_check() must be called for each
+ * row to find out if it does overlap, and if the scan can stop.
+ *
+ * If a postponed row overlaps both the given range and a row of another
+ * transaction, the scan normally may stop at the latter, because the postponed
+ * check is going to fail anyway.  But INSERT with ON CONFLICT or ON OVERLAP has
+ * to deal with all rows that overlap at the moment, since the postponed one
+ * might still be changed.  Use "exact" for these.
+ */
+static int
+overlap_scan_init(OverlapScan *oscan, Relation index,
+				  const Datum *values, const bool *isnull,
+				  bool exact, ScanKey scankeys)
+{
+	int			rangeatt = IndexRelationGetNumberOfKeyAttributes(index) - 1;
+	RangeBound	lower;
+	RangeBound	upper;
+
+	memset(oscan, 0, sizeof(OverlapScan));
+	oscan->indexid = RelationGetRelid(index);
+	oscan->exact = exact;
+
+	/*
+	 * With NULLS NOT DISTINCT, null ranges are equal.  The caller has set up a
+	 * key for finding these.
+	 */
+	if (isnull[rangeatt])
+		return rangeatt + 1;
+
+	oscan->range = DatumGetRangeTypeP(values[rangeatt]);
+	oscan->typcache = lookup_type_cache(RangeTypeGetOid(oscan->range),
+										TYPECACHE_RANGE_INFO);
+	range_deserialize(oscan->typcache, oscan->range, &lower, &upper,
+					  &oscan->empty);
+
+	/* An empty range doesn't overlap anything, so the bound doesn't matter */
+	if (oscan->empty)
+		upper.infinite = true;
+
+	oscan->bound = make_overlap_scankey(index, oscan->typcache, &upper,
+										&scankeys[rangeatt]);
+
+	return rangeatt + 1;
+}
+
+/*
+ * Make a scan key for ranges that begin before the given upper bound
+ *
+ * Returns the range that is used as the argument, or NULL if there is none.
+ */
+static RangeType *
+make_overlap_scankey(Relation index, TypeCacheEntry *typcache,
+					 const RangeBound *upper, ScanKey key)
+{
+	int			rangeatt = IndexRelationGetNumberOfKeyAttributes(index) - 1;
+	Oid			opfamily = index->rd_opfamily[rangeatt];
+	Oid			opcintype = index->rd_opcintype[rangeatt];
+	Oid			opr;
+	RangeBound	probelower;
+	RangeBound	probeupper;
+	StrategyNumber strategy;
+	RangeType  *bound;
+
+	/* Every range begins before the end of time, except for nulls */
+	if (upper->infinite)
+	{
+		ScanKeyEntryInitialize(key, SK_ISNULL | SK_SEARCHNOTNULL, rangeatt + 1,
+							   InvalidStrategy, InvalidOid, InvalidOid,
+							   InvalidOid, (Datum) 0);
+		return NULL;
+	}
+
+	/*
+	 * If the bound is exclusive, we are looking for ranges that sort before
+	 * the smallest range that begins there, which contains nothing else.  If
+	 * it's inclusive, use the largest range that begins there; the few that
+	 * begin right after the bound don't matter.  These ranges aren't
+	 * necessarily in canonical form, but that's not needed for comparing them.
+	 */
+	probelower = *upper;
+	probelower.lower = true;
+	probelower.inclusive = true;
+	probeupper = *upper;
+	probeupper.inclusive = true;
+	if (upper->inclusive)
+	{
+		probeupper.val = (Datum) 0;
+		probeupper.infinite = true;
+		probeupper.inclusive = false;
+		strategy = BTLessEqualStrategyNumber;
+	}
+	else
+		strategy = BTLessStrategyNumber;
+	bound = range_serialize(typcache, &probelower, &probeupper, false, NULL);
+
+	opr = get_opfamily_member(opfamily, opcintype, opcintype, strategy);
+	if (!OidIsValid(opr))
+		elog(ERROR, "missing operator %d(%u,%u) in opfamily %u",
+			 strategy, opcintype, opcintype, opfamily);
+	ScanKeyEntryInitialize(key, 0, rangeatt + 1, strategy,
+						   InvalidOid, index->rd_indcollation[rangeatt],
+						   get_opcode(opr), RangeTypePGetDatum(bound));
+
+	return bound;
+}
+
+/*
+ * Prepare for starting the scan again from the beginning
+ */
+static void
+overlap_scan_restart(OverlapScan *oscan)
+{
+	oscan->disjoint = true;
+	if (oscan->haslast && !oscan->last.infinite &&
+		!oscan->typcache->rngelemtype->typbyval)
+		pfree(DatumGetPointer(oscan->last.val));
+	oscan->haslast = false;
+	list_free_deep(oscan->postponed);
+	oscan->postponed = NIL;
+}
+
+/*
+ * Like index_getnext_slot(), but also return the TID from the index entry
+ *
+ * The TID in the slot is a different one if the row has been changed by a HOT
+ * update.  "entrytid" must not be changed between calls.
+ */
+static bool
+overlap_scan_getnext(IndexScanDesc scan, ScanDirection direction,
+					 TupleTableSlot *slot, ItemPointer entrytid)
+{
+	for (;;)
+	{
+		if (!scan->xs_heap_continue)
+		{
+			ItemPointer tid = index_getnext_tid(scan, direction);
+
+			if (tid == NULL)
+				return false;
+			ItemPointerCopy(tid, entrytid);
+		}
+		if (index_fetch_heap(scan, slot))
+			return true;
+	}
+}
+
+/*
+ * Does a row found by the scan overlap the range?
+ *
+ * "value" and "isnull" are the row's range.  "settled" tells whether we know
+ * that no other transaction is just inserting or deleting the row.
+ */
+static OverlapResult
+overlap_scan_check(OverlapScan *oscan, Datum value, bool isnull, bool settled,
+				   const ItemPointerData *entrytid)
+{
+	TypeCacheEntry *typcache = oscan->typcache;
+	RangeType  *range;
+	OverlapResult result = OVERLAP_NO;
+
+	/* If looking for nulls, the scan finds nothing else */
+	if (typcache == NULL)
+		return OVERLAP_YES;
+	if (isnull)
+		return OVERLAP_NO;
+
+	CHECK_FOR_INTERRUPTS();
+
+	range = DatumGetRangeTypeP(value);
+
+	if (range_overlaps_internal(typcache, range, oscan->range))
+		result = OVERLAP_YES;
+	else if (range_before_internal(typcache, range, oscan->range))
+	{
+		if (has_postponed_rows())
+		{
+			PostponedRowKey key;
+			RangeBound	lower;
+			RangeBound	upper;
+			bool		empty;
+			bool		byval = typcache->rngelemtype->typbyval;
+
+			if (oscan->exact)
+				settled = false;
+			make_postponed_key(&key, oscan->indexid, entrytid);
+			if (hash_search(postponed_rows, &key, HASH_FIND, NULL) != NULL)
+			{
+				ItemPointer tid = palloc_object(ItemPointerData);
+
+				ItemPointerCopy(entrytid, tid);
+				oscan->postponed = lappend(oscan->postponed, tid);
+				settled = false;
+			}
+
+			/*
+			 * Keep track of whether the rows we pass overlap each other.  Each
+			 * one begins no later than the last one.
+			 */
+			range_deserialize(typcache, range, &lower, &upper, &empty);
+			if (oscan->haslast)
+			{
+				if (range_cmp_bounds(typcache, &upper, &oscan->last) >= 0)
+					oscan->disjoint = false;
+				if (!oscan->last.infinite && !byval)
+					pfree(DatumGetPointer(oscan->last.val));
+			}
+			oscan->last = lower;
+			if (!lower.infinite && !byval)
+				oscan->last.val = datumCopy(lower.val, false,
+											typcache->rngelemtype->typlen);
+			oscan->haslast = true;
+		}
+		if (settled)
+			result = OVERLAP_NO_MORE;
+	}
+
+	if ((Pointer) range != DatumGetPointer(value))
+		pfree(range);
+
+	return result;
+}
+
+/*
+ * Clean up after the scan
+ *
+ * If the scan has found no conflict, this checks the postponed rows that it
+ * has passed, too.  All the rows that might overlap these are among the ones
+ * we have seen, or else would also overlap the one where the scan has stopped.
+ * That way, when many rows of a key are to be checked, it doesn't matter in
+ * which order this happens.
+ */
+static void
+overlap_scan_end(OverlapScan *oscan, bool conflict)
+{
+	if (!conflict && oscan->disjoint)
+	{
+		foreach_ptr(ItemPointerData, tid, oscan->postponed)
+			remove_postponed_row(oscan->indexid, tid);
+	}
+
+	overlap_scan_restart(oscan);
+	if (oscan->bound)
+		pfree(oscan->bound);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecInitOverlapSearch
+ *
+ *		Prepare for an index scan that looks for rows whose range overlaps a
+ *		given one, or contains a given element, using the B-tree index of a
+ *		WITHOUT OVERLAPS constraint.
+ *
+ *		This works like finding conflicts of a new row, which is explained at
+ *		the beginning of this file.  It relies on the rows not overlapping each
+ *		other, and that's only certain for rows that have been checked and are
+ *		all visible to one snapshot.
+ *
+ *		'targettype' is the type of the range or element.
+ * ----------------------------------------------------------------
+ */
+OverlapSearch *
+ExecInitOverlapSearch(Relation index, Snapshot snapshot, Oid targettype)
+{
+	OverlapSearch *search = palloc0_object(OverlapSearch);
+	int			rangeatt = IndexRelationGetNumberOfKeyAttributes(index) - 1;
+	Oid			rangetype;
+	TransactionId xmin;
+
+	search->index = index;
+	search->attno = index->rd_index->indkey.values[rangeatt];
+	rangetype = getBaseType(get_atttype(index->rd_index->indrelid,
+										search->attno));
+	search->typcache = lookup_type_cache(rangetype, TYPECACHE_RANGE_INFO);
+	if (search->typcache->rngelemtype == NULL)
+		elog(ERROR, "type %u is not a range type", rangetype);
+	search->is_elem = !type_is_range(getBaseType(targettype));
+
+	/*
+	 * If the snapshot is older than the constraint, it might show rows that
+	 * violate it.  (Our own transaction can't have such a snapshot, or else
+	 * the table would have been in use when the constraint was added.)
+	 *
+	 * And if the command that is being executed further up has changed rows,
+	 * these might be yet to be checked.
+	 */
+	xmin = HeapTupleHeaderGetXmin(index->rd_indextuple->t_data);
+	search->all_disjoint = IsMVCCSnapshot(snapshot) &&
+		(TransactionIdIsCurrentTransactionId(xmin) ||
+		 !XidInMVCCSnapshot(xmin, snapshot)) &&
+		!ExecOverlapChecksPending();
+
+	return search;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecSetOverlapTarget
+ *
+ *		Set the range or element to look for.
+ *
+ *		This fills in 'key', which must be used in addition to those for the
+ *		other key columns, in a backward scan.  All that is allocated in the
+ *		current memory context, or part of 'target', must stay valid during
+ *		the scan.
+ * ----------------------------------------------------------------
+ */
+void
+ExecSetOverlapTarget(OverlapSearch *search, Datum target, ScanKey key)
+{
+	RangeBound	upper;
+	bool		empty = false;
+
+	if (search->is_elem)
+	{
+		search->lower.val = target;
+		search->lower.infinite = false;
+		search->lower.inclusive = true;
+		search->lower.lower = true;
+		upper = search->lower;
+		upper.lower = false;
+	}
+	else
+		range_deserialize(search->typcache, DatumGetRangeTypeP(target),
+						  &search->lower, &upper, &empty);
+
+	/*
+	 * The rows needn't overlap an empty range, since all ranges contain it.
+	 * That's not worth any effort, so look at all of them.
+	 */
+	if (empty)
+		upper.infinite = true;
+	search->can_stop = search->all_disjoint && !empty;
+
+	(void) make_overlap_scankey(search->index, search->typcache, &upper, key);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecOverlapSearchDone
+ *
+ *		Is this row, returned by a backward scan, entirely before the target,
+ *		so that no further ones can overlap it?
+ * ----------------------------------------------------------------
+ */
+bool
+ExecOverlapSearchDone(OverlapSearch *search, TupleTableSlot *slot)
+{
+	Datum		value;
+	bool		isnull;
+	RangeType  *range;
+	RangeBound	lower;
+	RangeBound	upper;
+	bool		empty;
+	bool		result;
+
+	if (!search->can_stop)
+		return false;
+
+	value = slot_getattr(slot, search->attno, &isnull);
+	if (isnull)
+		return false;
+
+	range = DatumGetRangeTypeP(value);
+	range_deserialize(search->typcache, range, &lower, &upper, &empty);
+	result = !empty &&
+		range_cmp_bounds(search->typcache, &upper, &search->lower) < 0;
+	if ((Pointer) range != DatumGetPointer(value))
+		pfree(range);
+
+	return result;
+}
+
+/* ----------------------------------------------------------------
+ *		ExecOverlapChecksPending
+ *
+ *		Has this transaction changed rows that might violate a WITHOUT OVERLAPS
+ *		constraint with a B-tree index until they are checked?
+ * ----------------------------------------------------------------
+ */
+bool
+ExecOverlapChecksPending(void)
+{
+	return leader_has_postponed_rows || has_postponed_rows();
+}
+
+/* ----------------------------------------------------------------
+ *		ExecSetOverlapChecksPending
+ *
+ *		Tell a parallel worker that this is the case in the leader.
+ * ----------------------------------------------------------------
+ */
+void
+ExecSetOverlapChecksPending(void)
+{
+	Assert(IsParallelWorker());
+	leader_has_postponed_rows = true;
 }
 
 /*
@@ -962,6 +1605,12 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 	ExprContext *econtext;
 	TupleTableSlot *existing_slot;
 	TupleTableSlot *save_scantuple;
+	int			nscankeys = indnkeyatts;
+	bool		btree_overlaps = (indexInfo->ii_WithoutOverlaps &&
+								  indexInfo->ii_Am == BTREE_AM_OID);
+	OverlapScan oscan;
+	ItemPointerData entrytid;
+	ItemPointerData self_entrytid;
 
 	if (indexInfo->ii_ExclusionOps)
 	{
@@ -1040,6 +1689,11 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 							   constr_procs[i],
 							   values[i]);
 	}
+	if (btree_overlaps)
+		nscankeys = overlap_scan_init(&oscan, index, values, isnull,
+									  waitMode == CEOUC_LIVELOCK_PREVENTING_WAIT ||
+									  conflictTid != NULL,
+									  scankeys);
 
 	/*
 	 * Need a TupleTableSlot to put existing tuples in.
@@ -1061,12 +1715,16 @@ check_exclusion_or_unique_constraint(Relation heap, Relation index,
 retry:
 	conflict = false;
 	found_self = false;
+	if (btree_overlaps)
+		overlap_scan_restart(&oscan);
 	index_scan = index_beginscan(heap, index,
-								 &DirtySnapshot, NULL, indnkeyatts, 0,
+								 &DirtySnapshot, NULL, nscankeys, 0,
 								 SO_NONE);
-	index_rescan(index_scan, scankeys, indnkeyatts, NULL, 0);
+	index_rescan(index_scan, scankeys, nscankeys, NULL, 0);
 
-	while (index_getnext_slot(index_scan, ForwardScanDirection, existing_slot))
+	while (overlap_scan_getnext(index_scan,
+								btree_overlaps ? BackwardScanDirection : ForwardScanDirection,
+								existing_slot, &entrytid))
 	{
 		TransactionId xwait;
 		XLTW_Oper	reason_wait;
@@ -1085,6 +1743,7 @@ retry:
 				elog(ERROR, "found self tuple multiple times in index \"%s\"",
 					 RelationGetRelationName(index));
 			found_self = true;
+			self_entrytid = entrytid;
 			continue;
 		}
 
@@ -1094,6 +1753,23 @@ retry:
 		 */
 		FormIndexDatum(indexInfo, existing_slot, estate,
 					   existing_values, existing_isnull);
+
+		/* A B-tree index only gives us candidates for overlapping rows */
+		if (btree_overlaps)
+		{
+			OverlapResult overlap;
+
+			overlap = overlap_scan_check(&oscan,
+										 existing_values[indnkeyatts - 1],
+										 existing_isnull[indnkeyatts - 1],
+										 !TransactionIdIsValid(DirtySnapshot.xmin) &&
+										 !TransactionIdIsValid(DirtySnapshot.xmax),
+										 &entrytid);
+			if (overlap == OVERLAP_NO)
+				continue;
+			if (overlap == OVERLAP_NO_MORE)
+				break;
+		}
 
 		/* If lossy indexscan, must recheck the condition */
 		if (index_scan->xs_recheck)
@@ -1211,6 +1887,13 @@ retry:
 	 * which that wouldn't be true --- for instance, if the operator is <>. So
 	 * we no longer complain if found_self is still false.
 	 */
+
+	if (btree_overlaps)
+	{
+		overlap_scan_end(&oscan, conflict);
+		if (!conflict && found_self)
+			remove_postponed_row(RelationGetRelid(index), &self_entrytid);
+	}
 
 	econtext->ecxt_scantuple = save_scantuple;
 

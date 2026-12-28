@@ -1,0 +1,193 @@
+Parsed test spec with 3 sessions
+
+starting permutation: del1 ins1 ins2 c1 c2 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step ins2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "pk_pkey"
+step c2: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |s1 |01-01-2020|12-01-2020
+pkd|old|02-01-2020|03-01-2020
+(2 rows)
+
+
+starting permutation: del1 ins1 ins2 r1 c2 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step ins2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2'); <waiting ...>
+step r1: ROLLBACK;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pk |s2 |06-01-2020|07-01-2020
+pkd|old|02-01-2020|03-01-2020
+(3 rows)
+
+
+starting permutation: del1 ins1 gone1 ins2 c1 c2 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step gone1: DELETE FROM pk WHERE x = 's1';
+step ins2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2'); <waiting ...>
+step c1: COMMIT;
+step ins2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |s2 |06-01-2020|07-01-2020
+pkd|old|02-01-2020|03-01-2020
+(2 rows)
+
+
+starting permutation: del1 ins2 ins1 c2 c1 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1'); <waiting ...>
+step c2: COMMIT;
+step ins1: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "pk_pkey"
+step c1: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pk |s2 |06-01-2020|07-01-2020
+pkd|old|02-01-2020|03-01-2020
+(3 rows)
+
+
+starting permutation: del1 ins1 rep2 c1 c2 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step rep2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2') ON OVERLAP REPLACE; <waiting ...>
+step c1: COMMIT;
+step rep2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |s1 |01-01-2020|06-01-2020
+pk |s2 |06-01-2020|07-01-2020
+pk |s1 |07-01-2020|12-01-2020
+pkd|old|02-01-2020|03-01-2020
+(4 rows)
+
+
+starting permutation: del1 ins1 rep2 r1 c2 show
+step del1: DELETE FROM pk WHERE x = 'old';
+step ins1: INSERT INTO pk VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step rep2: INSERT INTO pk VALUES (1, '2020-06-01', '2020-07-01', 's2') ON OVERLAP REPLACE; <waiting ...>
+step r1: ROLLBACK;
+step rep2: <... completed>
+step c2: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pk |s2 |06-01-2020|07-01-2020
+pkd|old|02-01-2020|03-01-2020
+(3 rows)
+
+
+starting permutation: dins1 dins2 ddel1 c2 c1 show
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step ddel1: DELETE FROM pkd WHERE x = 'old';
+step c2: COMMIT;
+step c1: COMMIT;
+ERROR:  conflicting key value violates exclusion constraint "pkd_pkey"
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|old|02-01-2020|03-01-2020
+pkd|s2 |06-01-2020|07-01-2020
+(3 rows)
+
+
+starting permutation: dins1 dins2 ddel1 c1 c2 show
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step ddel1: DELETE FROM pkd WHERE x = 'old';
+step c1: COMMIT; <waiting ...>
+step c2: COMMIT;
+step c1: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "pkd_pkey"
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|old|02-01-2020|03-01-2020
+pkd|s2 |06-01-2020|07-01-2020
+(3 rows)
+
+
+starting permutation: dins1 dins2 c2 c1 show
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step c2: COMMIT;
+step c1: COMMIT;
+ERROR:  conflicting key value violates exclusion constraint "pkd_pkey"
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|old|02-01-2020|03-01-2020
+pkd|s2 |06-01-2020|07-01-2020
+(3 rows)
+
+
+starting permutation: dins1 dins2 dgone1 c2 c1 show
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step dgone1: DELETE FROM pkd WHERE x = 's1';
+step c2: COMMIT;
+step c1: COMMIT;
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|old|02-01-2020|03-01-2020
+pkd|s2 |06-01-2020|07-01-2020
+(3 rows)
+
+
+starting permutation: ddel1 dins1 dins2 c2 c1 show
+step ddel1: DELETE FROM pkd WHERE x = 'old';
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step c2: COMMIT; <waiting ...>
+step c1: COMMIT;
+step c2: <... completed>
+ERROR:  conflicting key value violates exclusion constraint "pkd_pkey"
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|s1 |01-01-2020|12-01-2020
+(2 rows)
+
+
+starting permutation: ddel1 dins1 dins2 c1 c2 show
+step ddel1: DELETE FROM pkd WHERE x = 'old';
+step dins1: INSERT INTO pkd VALUES (1, '2020-01-01', '2020-12-01', 's1');
+step dins2: INSERT INTO pkd VALUES (1, '2020-06-01', '2020-07-01', 's2');
+step c1: COMMIT;
+step c2: COMMIT;
+ERROR:  conflicting key value violates exclusion constraint "pkd_pkey"
+step show: SELECT 'pk' AS t, x, d1, d2 FROM pk UNION ALL SELECT 'pkd', x, d1, d2 FROM pkd ORDER BY t, d1;
+t  |x  |        d1|        d2
+---+---+----------+----------
+pk |old|02-01-2020|03-01-2020
+pkd|s1 |01-01-2020|12-01-2020
+(2 rows)
+

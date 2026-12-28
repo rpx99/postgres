@@ -167,6 +167,15 @@ SELECT bt_index_check('bttest_unique_nulls_c_key', heapallindexed => true, check
 CREATE INDEX on bttest_unique_nulls (b,c);
 SELECT bt_index_check('bttest_unique_nulls_b_c_idx', heapallindexed => true, checkunique => true);
 
+-- Check the index of a WITHOUT OVERLAPS key on a period
+CREATE TABLE bttest_period (id int, f date NOT NULL, t date NOT NULL,
+  PERIOD FOR p (f, t), PRIMARY KEY (id, p WITHOUT OVERLAPS));
+INSERT INTO bttest_period SELECT i % 10, date '2000-01-01' + i, date '2000-01-02' + i
+  FROM generate_series(1, 10000) i;
+UPDATE bttest_period SET f = f + 1, t = t + 1;
+SELECT bt_index_parent_check('bttest_period_pkey', heapallindexed => true, rootdescend => true, checkunique => true);
+DROP TABLE bttest_period;
+
 -- Check support of both 1B and 4B header sizes of short varlena datum
 CREATE TABLE varlena_bug (v text);
 ALTER TABLE varlena_bug ALTER column v SET storage plain;

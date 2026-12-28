@@ -792,6 +792,15 @@ extern List *ExecInsertIndexTuples(ResultRelInfo *resultRelInfo, EState *estate,
 extern List *ExecFindOverlaps(ResultRelInfo *resultRelInfo,
 							  TupleTableSlot *slot, EState *estate,
 							  Snapshot snapshot);
+extern struct OverlapSearch *ExecInitOverlapSearch(Relation index,
+												   Snapshot snapshot,
+												   Oid targettype);
+extern void ExecSetOverlapTarget(struct OverlapSearch *search, Datum target,
+								 struct ScanKeyData *key);
+extern bool ExecOverlapSearchDone(struct OverlapSearch *search,
+								  TupleTableSlot *slot);
+extern bool ExecOverlapChecksPending(void);
+extern void ExecSetOverlapChecksPending(void);
 extern void ExecReportOverlap(ResultRelInfo *resultRelInfo,
 							  TupleTableSlot *slot, TupleTableSlot *existing,
 							  EState *estate);

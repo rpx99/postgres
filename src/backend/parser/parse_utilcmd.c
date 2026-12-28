@@ -3620,7 +3620,10 @@ transformIndexConstraint(Constraint *constraint, CreateStmtContext *cxt)
 						errcode(ERRCODE_SYNTAX_ERROR),
 						errmsg("constraint using WITHOUT OVERLAPS needs at least two columns"));
 
-			/* WITHOUT OVERLAPS requires a GiST index */
+			/*
+			 * WITHOUT OVERLAPS requires a GiST index, but DefineIndex() makes
+			 * that a B-tree index if the column belongs to a period.
+			 */
 			index->accessMethod = "gist";
 		}
 

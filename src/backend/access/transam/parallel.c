@@ -28,6 +28,7 @@
 #include "commands/async.h"
 #include "commands/vacuum.h"
 #include "executor/execParallel.h"
+#include "executor/executor.h"
 #include "libpq/libpq.h"
 #include "libpq/pqformat.h"
 #include "libpq/pqmq.h"
@@ -100,6 +101,7 @@ typedef struct FixedParallelState
 	TimestampTz xact_ts;
 	TimestampTz stmt_ts;
 	SerializableXactHandle serializable_xact_handle;
+	bool		overlap_checks_pending;
 
 	/* Mutex protects remaining fields. */
 	slock_t		mutex;
@@ -358,6 +360,7 @@ InitializeParallelDSM(ParallelContext *pcxt)
 	fps->xact_ts = GetCurrentTransactionStartTimestamp();
 	fps->stmt_ts = GetCurrentStatementStartTimestamp();
 	fps->serializable_xact_handle = ShareSerializableXact();
+	fps->overlap_checks_pending = ExecOverlapChecksPending();
 	SpinLockInit(&fps->mutex);
 	fps->last_xlog_end = InvalidXLogRecPtr;
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_FIXED, fps);
@@ -1573,6 +1576,10 @@ ParallelWorkerMain(Datum main_arg)
 
 	/* Attach to the leader's serializable transaction, if SERIALIZABLE. */
 	AttachSerializableXact(fps->serializable_xact_handle);
+
+	/* Are there rows that may violate a WITHOUT OVERLAPS constraint? */
+	if (fps->overlap_checks_pending)
+		ExecSetOverlapChecksPending();
 
 	/*
 	 * We've initialized all of our state now; nothing should change

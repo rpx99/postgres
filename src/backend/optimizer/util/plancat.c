@@ -463,7 +463,8 @@ get_relation_info(PlannerInfo *root, Oid relationObjectId, bool inhparent,
 			info->predOK = false;	/* set later, in indxpath.c */
 			info->unique = index->indisunique;
 			info->nullsnotdistinct = index->indnullsnotdistinct;
-			info->immediate = index->indimmediate;
+			/* rows can break a key while the statement changing them runs */
+			info->immediate = index->indimmediate && !index->indstmtend;
 			info->hypothetical = false;
 
 			/*

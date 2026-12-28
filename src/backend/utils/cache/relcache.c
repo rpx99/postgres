@@ -5755,6 +5755,9 @@ RelationGetIdentityKeyBitmap(Relation relation)
  * OIDs, their underlying functions' OIDs, and their strategy numbers in the
  * index's opclasses.  We cache all this information since it requires a fair
  * amount of work to get.
+ *
+ * The overlaps operator of a WITHOUT OVERLAPS constraint has no strategy number
+ * (InvalidStrategy) if the index is a B-tree.
  */
 void
 RelationGetExclusionInfo(Relation indexRelation,
@@ -5863,7 +5866,9 @@ RelationGetExclusionInfo(Relation indexRelation,
 		strats[i] = get_op_opfamily_strategy(ops[i],
 											 indexRelation->rd_opfamily[i]);
 		/* shouldn't fail, since it was checked at index creation */
-		if (strats[i] == InvalidStrategy)
+		if (strats[i] == InvalidStrategy &&
+			!(indexRelation->rd_rel->relam == BTREE_AM_OID &&
+			  i == indnkeyatts - 1))
 			elog(ERROR, "could not find strategy for operator %u in family %u",
 				 ops[i], indexRelation->rd_opfamily[i]);
 	}

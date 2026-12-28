@@ -79,6 +79,7 @@
 /* non-export function prototypes */
 static bool CompareOpclassOptions(const Datum *opts1, const Datum *opts2, int natts);
 static void CheckPredicate(Expr *predicate);
+static bool PeriodKeyCanUseBtree(Oid relid, const List *attributeList);
 static void ComputeIndexAttrs(ParseState *pstate,
 							  IndexInfo *indexInfo,
 							  Oid *typeOids,
@@ -223,6 +224,11 @@ CheckIndexCompatible(Oid oldId,
 	numberOfAttributes = list_length(attributeList);
 	Assert(numberOfAttributes > 0);
 	Assert(numberOfAttributes <= INDEX_MAX_KEYS);
+
+	/* DefineIndex() would do this, too */
+	if (isWithoutOverlaps && strcmp(accessMethodName, "gist") == 0 &&
+		PeriodKeyCanUseBtree(relationId, attributeList))
+		accessMethodName = "btree";
 
 	/* look up the access method */
 	tuple = SearchSysCache1(AMNAME, PointerGetDatum(accessMethodName));
@@ -859,6 +865,16 @@ DefineIndex(ParseState *pstate,
 	 * look up the access method, verify it can handle the requested features
 	 */
 	accessMethodName = stmt->accessMethod;
+
+	/*
+	 * A WITHOUT OVERLAPS key on a period uses a B-tree index if possible.
+	 * The index of a partition has to match that of the parent, however.
+	 */
+	if (stmt->iswithoutoverlaps && !OidIsValid(parentIndexId) &&
+		strcmp(accessMethodName, "gist") == 0 &&
+		PeriodKeyCanUseBtree(tableId, stmt->indexParams))
+		accessMethodName = "btree";
+
 	tuple = SearchSysCache1(AMNAME, PointerGetDatum(accessMethodName));
 	if (!HeapTupleIsValid(tuple))
 	{
@@ -907,7 +923,8 @@ DefineIndex(ParseState *pstate,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("access method \"%s\" does not support exclusion constraints",
 						accessMethodName)));
-	if (stmt->iswithoutoverlaps && strcmp(accessMethodName, "gist") != 0)
+	if (stmt->iswithoutoverlaps && accessMethodId != GIST_AM_OID &&
+		accessMethodId != BTREE_AM_OID)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("access method \"%s\" does not support WITHOUT OVERLAPS constraints",
@@ -1989,6 +2006,50 @@ CheckPredicate(Expr *predicate)
 }
 
 /*
+ * PeriodKeyCanUseBtree
+ *		Can a WITHOUT OVERLAPS key on these columns use a B-tree index?
+ *
+ * That's the case if the key is on the range column of a period, and the types
+ * of the other columns can be used in a B-tree index.  See execIndexing.c for
+ * how overlaps are found with such an index.
+ *
+ * Keys on ordinary range columns, for which that would work as well, always
+ * use GiST, since queries may rely on being able to search the index for
+ * overlapping ranges.
+ */
+static bool
+PeriodKeyCanUseBtree(Oid relid, const List *attributeList)
+{
+	foreach_node(IndexElem, elem, attributeList)
+	{
+		AttrNumber	attnum;
+		Oid			atttype;
+		Oid			opclass;
+
+		if (elem->name == NULL || elem->opclass != NIL)
+			return false;
+		attnum = get_attnum(relid, elem->name);
+		if (attnum <= 0)
+			return false;		/* leave it to others to complain */
+		atttype = get_atttype(relid, attnum);
+		opclass = GetDefaultOpClass(atttype, BTREE_AM_OID);
+		if (!OidIsValid(opclass))
+			return false;
+
+		if (foreach_current_index(elem) == list_length(attributeList) - 1)
+		{
+			FormData_pg_period period;
+
+			/* The search relies on the order defined by the built-in opclass */
+			return get_opclass_input_type(opclass) == ANYRANGEOID &&
+				GetPeriodUsingColumn(relid, attnum, &period) &&
+				period.perrange == attnum;
+		}
+	}
+	return false;
+}
+
+/*
  * Compute per-index-column information, including indexed column numbers
  * or index expressions, opclasses and their options. Note, all output vectors
  * should be allocated for all columns, including "including" ones.
@@ -2579,6 +2640,31 @@ GetDefaultOpClass(Oid type_id, Oid am_id)
 }
 
 /*
+ * GetOverlapOpClass
+ *		Get an operator class that knows the overlaps operator, given that of
+ *		the WITHOUT OVERLAPS column of an index.
+ *
+ * B-tree operator classes don't have such an operator, so for these it's the
+ * default GiST operator class for the same type.
+ */
+Oid
+GetOverlapOpClass(Oid opclass)
+{
+	Oid			opcintype;
+	Oid			result;
+
+	if (get_opclass_method(opclass) != BTREE_AM_OID)
+		return opclass;
+
+	opcintype = get_opclass_input_type(opclass);
+	result = GetDefaultOpClass(opcintype, GIST_AM_OID);
+	if (!OidIsValid(result))
+		elog(ERROR, "type %u has no default operator class for access method \"%s\"",
+			 opcintype, "gist");
+	return result;
+}
+
+/*
  * GetOperatorFromCompareType
  *
  * opclass - the opclass to use
@@ -2592,6 +2678,9 @@ GetDefaultOpClass(Oid type_id, Oid am_id)
  * operators.  We ask an opclass support function to translate from the
  * compare type to the internal strategy numbers.  Raises ERROR on search
  * failure.
+ *
+ * For a B-tree operator class there is no strategy for operators other than
+ * equality, so we return InvalidStrategy with them; see GetOverlapOpClass().
  */
 void
 GetOperatorFromCompareType(Oid opclass, Oid rhstype, CompareType cmptype,
@@ -2600,8 +2689,12 @@ GetOperatorFromCompareType(Oid opclass, Oid rhstype, CompareType cmptype,
 	Oid			amid;
 	Oid			opfamily;
 	Oid			opcintype;
+	Oid			origopclass = opclass;
 
 	Assert(cmptype == COMPARE_EQ || cmptype == COMPARE_OVERLAP || cmptype == COMPARE_CONTAINED_BY);
+
+	if (cmptype != COMPARE_EQ)
+		opclass = GetOverlapOpClass(opclass);
 
 	/*
 	 * Use the opclass to get the opfamily, opcintype, and access method. If
@@ -2642,6 +2735,9 @@ GetOperatorFromCompareType(Oid opclass, Oid rhstype, CompareType cmptype,
 				cmptype == COMPARE_CONTAINED_BY ? errmsg("could not identify a contained-by operator for type %s", format_type_be(opcintype)) : 0,
 				errdetail("There is no suitable operator in operator family \"%s\" for access method \"%s\".",
 						  get_opfamily_name(opfamily, false), get_am_name(amid)));
+
+	if (opclass != origopclass)
+		*strat = InvalidStrategy;
 }
 
 /*
