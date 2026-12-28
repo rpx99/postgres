@@ -166,6 +166,7 @@ Zum Neustart:
 Zu den B-Baum-Schlüsseln:
 
 - Schlüssel auf einer Bereichsspalte ohne `PERIOD FOR` und Schlüssel mit einer Spalte ohne B-Baum-Operatorklasse bleiben bei GiST.
+- Eine Prüfung kann früher enden als mit GiST und wartet dann nicht auf eine andere offene Transaktion. Dadurch kann eine andere der beiden Transaktionen scheitern, oder eine Verklemmung bleibt aus. Beide dürfen aber nie mit überlappenden Zeilen festschreiben.
 - Abfragen nach einem Zeitraum über alle Schlüssel hinweg brauchen einen eigenen Index.
 - Aufschiebbare Schlüssel nutzen beim Lesen die schnelle Suche nicht.
 - Werden Prüfungen abgeschaltet, etwa bei der Replikation in aufschiebbare Schlüssel, können überlappende Zeilen entstehen. Eine spätere Prüfung kann dann einen Konflikt übersehen.
