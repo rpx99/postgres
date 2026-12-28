@@ -10532,6 +10532,32 @@ COPY postgres_log FROM '/full/path/to/logfile.csv' WITH csv;
       </listitem>
      </varlistentry>
 
+     <varlistentry id="guc-client-userid" xreflabel="client_userid">
+      <term><varname>client_userid</varname> (<type>string</type>)
+      <indexterm>
+       <primary><varname>client_userid</varname> configuration parameter</primary>
+      </indexterm>
+      </term>
+      <listitem>
+       <para>
+        The user of the application on whose behalf the current transaction
+        makes its changes.  It is recorded in columns that are
+        <literal>GENERATED ALWAYS AS (CURRENT CLIENT_USERID)</literal>, see
+        <xref linkend="ddl-system-versioning-user"/>.  The default is an empty
+        string, with which the session user is recorded.  The database doesn't
+        check whether such a user exists.
+       </para>
+
+       <para>
+        This can only be set for the current transaction, with <command>SET
+        LOCAL</command> or <literal>set_config('client_userid', ...,
+        true)</literal>, so that it can't be passed on to the next user of a
+        pooled connection.  Only superusers and users with the appropriate
+        <literal>SET</literal> privilege can change this setting.
+       </para>
+      </listitem>
+     </varlistentry>
+
      <varlistentry id="guc-default-table-access-method" xreflabel="default_table_access_method">
       <term><varname>default_table_access_method</varname> (<type>string</type>)
       <indexterm>

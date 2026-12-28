@@ -1773,7 +1773,10 @@ Included in publications:
    The publisher then also sends the start of system time of each row, and the
    subscriber takes that instead of a time of its own.  It doesn't write any old
    versions by itself, but gets them from the publisher.  So once it has caught
-   up, queries for any system time have the same result on both sides.  The
+   up, queries for any system time have the same result on both sides.  Columns
+   that record <link linkend="ddl-system-versioning-user">who has changed a row
+   and how</link> are taken over in the same way.  The option <literal>ON DELETE
+   ADD EXTRA ROW</literal> must be the same on both sides.  The
    history table of the subscriber should be empty in the beginning.
    Until the subscriber has replayed all transactions of the publisher up to
    some time, the state as of that time can still change.

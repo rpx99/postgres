@@ -104,7 +104,8 @@ ALTER TABLE [ IF EXISTS ] <replaceable class="parameter">name</replaceable>
   HISTORY PARTITION BY SYSTEM_TIME INTERVAL '<replaceable class="parameter">interval</replaceable>' |
   HISTORY RETENTION { NONE | [ MINIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] [ MAXIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] } |
   HISTORY TIME ZONE '<replaceable class="parameter">time_zone</replaceable>' |
-  TIME CONFLICT { ERROR | ADJUST } }
+  TIME CONFLICT { ERROR | ADJUST } |
+  ON DELETE ADD EXTRA ROW }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
 
@@ -357,7 +358,7 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
      <para>
       This form is currently only supported for stored generated columns (not
-      virtual ones).
+      virtual ones), and for columns that record who changes a row and how.
      </para>
 
      <para>
@@ -622,15 +623,18 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
 
      <para>
       If the table has system versioning already, only the options
-      <literal>TIME CONFLICT</literal>, <literal>HISTORY RETENTION</literal>,
+      <literal>TIME CONFLICT</literal>, <literal>ON DELETE ADD EXTRA
+      ROW</literal>, <literal>HISTORY RETENTION</literal>,
       <literal>HISTORY PARTITION</literal>, <literal>HISTORY TIME
       ZONE</literal>, and <literal>HISTORY FROM</literal> can be given, and are
-      changed.  Changing any but the first one needs the <literal>SYSTEM
+      changed.  Changing any but the first two needs the <literal>SYSTEM
       VERSIONING</literal> privilege.  <literal>HISTORY RETENTION</literal>
       replaces both limits, so a limit that isn't given doesn't exist any more.
       <literal>HISTORY PARTITION</literal> only has an effect on partitions that
       are created later, and is only possible if the history is partitioned
-      already.
+      already.  <literal>ON DELETE ADD EXTRA ROW</literal> can be added, which
+      creates the index of the history for the primary key anew, but not taken
+      away.
      </para>
 
      <para>

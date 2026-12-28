@@ -81,6 +81,7 @@ COMPRESSION <replaceable>compression_method</replaceable>
   DEFAULT <replaceable>default_expr</replaceable> |
   GENERATED ALWAYS AS ( <replaceable>generation_expr</replaceable> ) [ STORED | VIRTUAL ] |
   GENERATED ALWAYS AS ROW { START | END } |
+  GENERATED ALWAYS AS ( { SESSION_USER | CURRENT CLIENT_USERID | DATA CHANGE OPERATION } ) |
   GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [ ( <replaceable>sequence_options</replaceable> ) ] |
   INVISIBLE |
   WITHOUT SYSTEM VERSIONING |
@@ -116,7 +117,8 @@ class="parameter">referential_action</replaceable> ] [ ON UPDATE <replaceable cl
   HISTORY PARTITION BY SYSTEM_TIME INTERVAL '<replaceable class="parameter">interval</replaceable>' |
   HISTORY RETENTION { NONE | [ MINIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] [ MAXIMUM '<replaceable class="parameter">interval</replaceable>' [ ALIGN YEAR ] ] } |
   HISTORY TIME ZONE '<replaceable class="parameter">time_zone</replaceable>' |
-  TIME CONFLICT { ERROR | ADJUST } }
+  TIME CONFLICT { ERROR | ADJUST } |
+  ON DELETE ADD EXTRA ROW }
 
 <phrase>and <replaceable class="parameter">partition_bound_spec</replaceable> is:</phrase>
 
@@ -876,8 +878,9 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
          <para>
           If the original table has system versioning, the new table will have
           it, too.  This includes the system-time period, the option
-          <literal>TIME CONFLICT</literal>, and columns <literal>WITHOUT SYSTEM
-          VERSIONING</literal>.  The new table gets a new, empty history table
+          <literal>TIME CONFLICT</literal> and <literal>ON DELETE ADD EXTRA
+          ROW</literal>, columns that record who changes a row and how, and
+          columns <literal>WITHOUT SYSTEM VERSIONING</literal>.  The new table gets a new, empty history table
           with a default name.  <literal>WITH SYSTEM VERSIONING</literal> takes
           precedence if it is specified as well.  By default, the new table has
           no system versioning.
@@ -1055,6 +1058,23 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       The start is the system time of the transaction that stored this version
       of the row.  The end is always <literal>infinity</literal> in the table
       itself.  The columns can't be written to.
+     </para>
+    </listitem>
+   </varlistentry>
+
+   <varlistentry id="sql-createtable-parms-generated-recorded">
+    <term><literal>GENERATED ALWAYS AS ( { SESSION_USER | CURRENT CLIENT_USERID | DATA CHANGE OPERATION } )</literal></term>
+    <listitem>
+     <para>
+      Creates the column as a generated column that records who has written the
+      current version of a row, or how: the session user, the user given by the
+      application in <xref linkend="guc-client-userid"/>, or
+      <literal>I</literal> for an insertion, <literal>U</literal> for an update,
+      and <literal>D</literal> for a deletion.  The parentheses can't contain
+      anything else then.  The column must have type <type>text</type>,
+      <type>character varying</type>, or <type>character</type>, and the table
+      must have a system-time period, or get one by <literal>WITH SYSTEM
+      VERSIONING</literal>.  See <xref linkend="ddl-system-versioning-user"/>.
      </para>
     </listitem>
    </varlistentry>
@@ -1786,6 +1806,18 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
           <literal>ERROR</literal>, the default, raises a serialization error.
           <literal>ADJUST</literal> gives the current transaction a later
           system time.  See <xref linkend="ddl-system-time-transactions"/>.
+         </para>
+        </listitem>
+       </varlistentry>
+
+       <varlistentry>
+        <term><literal>ON DELETE ADD EXTRA ROW</literal></term>
+        <listitem>
+         <para>
+          Adds one more row to the history for each row that is deleted, which
+          tells who has deleted it.  The table needs a column that is
+          <literal>GENERATED ALWAYS AS (DATA CHANGE OPERATION)</literal>.  See
+          <xref linkend="ddl-system-versioning-user"/>.
          </para>
         </listitem>
        </varlistentry>

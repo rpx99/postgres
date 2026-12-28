@@ -2203,7 +2203,8 @@ CREATE TABLE prices (
      belong to.  They cost time and disk space for every old version of a row.
      The one for the primary key is unique, and serves as the <link
      linkend="sql-altertable-replica-identity">replica identity</link> of the
-     history table, unless that of the table is <literal>FULL</literal>.
+     history table, unless that of the table is <literal>FULL</literal> or <link
+     linkend="ddl-system-versioning-user">deletions add rows</link>.
     </para>
 
     <para>
@@ -2229,6 +2230,142 @@ CREATE TABLE prices (
      <firstterm>bitemporal</firstterm> then.  If a command with <literal>FOR
      PORTION OF</literal> splits a row, the original row goes to the history,
      and all rows that replace it have the time of the change.
+    </para>
+   </sect3>
+
+   <sect3 id="ddl-system-versioning-user">
+    <title>Recording Who Made a Change</title>
+
+    <para>
+     The history tells what was changed and when.  With generated columns of
+     three special kinds, a table also records by whom and how:
+
+<programlisting>
+CREATE TABLE orders (
+    order_no integer PRIMARY KEY,
+    status text,
+    <emphasis>db_user text GENERATED ALWAYS AS (SESSION_USER),
+    app_user text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+    operation char(1) GENERATED ALWAYS AS (DATA CHANGE OPERATION)</emphasis>
+) WITH SYSTEM VERSIONING (<emphasis>ON DELETE ADD EXTRA ROW</emphasis>);
+</programlisting>
+
+     The system fills them whenever it writes a new version of a row, no matter
+     whether by a command of an application, by hand, in a function, or by a
+     referential action such as <literal>ON DELETE CASCADE</literal>:
+
+     <variablelist>
+      <varlistentry>
+       <term><literal>SESSION_USER</literal></term>
+       <listitem>
+        <para>
+         The role that has connected to the database, see <xref
+         linkend="functions-info-session-table"/>.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term><literal>CURRENT CLIENT_USERID</literal></term>
+       <listitem>
+        <para>
+         The user that the application has given in <xref
+         linkend="guc-client-userid"/>, or else the same as
+         <literal>SESSION_USER</literal>.
+        </para>
+       </listitem>
+      </varlistentry>
+
+      <varlistentry>
+       <term><literal>DATA CHANGE OPERATION</literal></term>
+       <listitem>
+        <para>
+         <literal>I</literal> if the version was inserted, <literal>U</literal>
+         if it was written by an update, and <literal>D</literal> for the extra
+         row about a deletion.  A row that is inserted and updated in the same
+         transaction has <literal>I</literal>, because no other transaction has
+         seen it before.
+        </para>
+       </listitem>
+      </varlistentry>
+     </variablelist>
+    </para>
+
+    <para>
+     The columns must have type <type>text</type>, <type>character
+     varying</type>, or <type>character</type>.  A name that is too long for the
+     column is an error.  An existing table gets them with <command>ALTER TABLE
+     ... ADD COLUMN</command>; they are null in the rows that exist by then.
+    </para>
+
+    <para>
+     A deletion doesn't write a new version, so by itself the history wouldn't
+     tell who has deleted a row.  With the option <literal>ON DELETE ADD EXTRA
+     ROW</literal>, it gets one more row with the last values, the user who has
+     deleted it, and the operation <literal>D</literal>.  Its system time
+     starts and ends at the time of the deletion:
+
+<programlisting>
+BEGIN;
+SET LOCAL client_userid = 'alice';
+INSERT INTO orders VALUES (1, 'new');
+COMMIT;
+
+BEGIN;
+SET LOCAL client_userid = 'bob';
+DELETE FROM orders WHERE order_no = 1;
+COMMIT;
+
+SELECT status, db_user, app_user, operation, sys_start, sys_end
+  FROM orders FOR SYSTEM_TIME ALL ORDER BY sys_end, sys_start;
+ status | db_user | app_user | operation |           sys_start           |            sys_end
+--------+---------+----------+-----------+-------------------------------+-------------------------------
+ new    | webapp  | alice    | I         | 2026-03-01 14:05:51.713306+00 | 2026-03-02 11:47:03.118254+00
+ new    | webapp  | bob      | D         | 2026-03-02 11:47:03.118254+00 | 2026-03-02 11:47:03.118254+00
+</programlisting>
+
+     Because such a row was never valid, queries with <literal>FOR SYSTEM_TIME
+     AS OF</literal> don't see it.  Those with <literal>FROM</literal>,
+     <literal>BETWEEN</literal> or <literal>ALL</literal> do; add a condition
+     for the operation if you don't want them.
+    </para>
+
+    <para>
+     There is no extra row if the row was inserted by the same transaction, or
+     if something of it remains: when an update moves it to another partition,
+     or a deletion <literal>FOR PORTION OF</literal> a period leaves a part of
+     it.  That is also so if a <literal>BEFORE INSERT</literal> trigger
+     suppresses that remainder.  <link linkend="ddl-system-versioning-erasure"><command>ERASE</command></link>
+     doesn't add one either.
+    </para>
+
+    <para>
+     The option needs an operation column.  It can be added to a table with
+     system versioning later on.  But to get rid of it, system versioning has to
+     be dropped.  Since a deletion and the last version of the row have the same
+     end of system time, the index of the history for the primary key isn't
+     unique with this option, and the <link
+     linkend="sql-altertable-replica-identity">replica identity</link> of the
+     history table is <literal>FULL</literal>.
+    </para>
+
+    <para>
+     An application that uses one role for all of its users has to give their
+     names in <varname>client_userid</varname> at the start of each
+     transaction.  The setting ends with the transaction, so a connection pool
+     can't pass it on to somebody else.  Only superusers and roles with the
+     <literal>SET</literal> privilege for it can do that:
+
+<programlisting>
+GRANT SET ON PARAMETER client_userid TO webapp;
+</programlisting>
+
+     Others are recorded by the name of their role.  Whoever can use a role
+     with that privilege can give any name.  That is what the column with
+     <literal>SESSION_USER</literal> is for: it can't be forged this way, except
+     by superusers, who can change it with <xref
+     linkend="sql-set-session-authorization"/>.  People who access the database
+     directly should have roles of their own.
     </para>
    </sect3>
 
@@ -2467,7 +2604,9 @@ INSERT INTO prices (product_no, price, sys_start, sys_end)
      A row with an end goes to the history table.  If the end is
      <literal>infinity</literal>, <literal>NULL</literal>, or missing, the row
      is a current one.  <command>COPY FROM</command> does the same if its
-     column list includes the columns for system time.  The rows are checked:
+     column list includes the columns for system time.  Then it can also include
+     the columns that record <link linkend="ddl-system-versioning-user">who made
+     the change</link>.  The rows are checked:
      each one has to end after its start, nothing may be in the future, and no
      two versions of a row may exist at the same time.
     </para>
