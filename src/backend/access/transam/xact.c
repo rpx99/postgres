@@ -41,6 +41,7 @@
 #include "commands/historycmds.h"
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
+#include "executor/executor.h"
 #include "common/pg_prng.h"
 #include "executor/spi.h"
 #include "libpq/be-fsstubs.h"
@@ -5242,6 +5243,8 @@ CommitSubTransaction(void)
 	 * its workers and exit parallel mode.  Warn about leaked resources.
 	 */
 	AtEOSubXact_Parallel(true, s->subTransactionId);
+	AtEOSubXact_OverlapChecks(true, s->subTransactionId,
+							  s->parent->subTransactionId);
 	if (s->parallelModeLevel != 0)
 	{
 		elog(WARNING, "parallelModeLevel is %d not 0 at end of subtransaction",
@@ -5432,6 +5435,8 @@ AbortSubTransaction(void)
 	 * its workers and exit parallel mode.  Don't warn about leaked resources.
 	 */
 	AtEOSubXact_Parallel(false, s->subTransactionId);
+	AtEOSubXact_OverlapChecks(false, s->subTransactionId,
+							  s->parent->subTransactionId);
 	s->parallelModeLevel = 0;
 
 	/*

@@ -143,9 +143,11 @@ test: period-key
 test: period-foreign-key
 test: on-overlap
 test: statement-restart
+test: statement-restart-partition
 test: system-versioning
 test: system-versioning-keys
 test: system-versioning-overlap
+test: system-time-use
 test: system-versioning-detach
 test: system-versioning-import
 test: system-versioning-columns

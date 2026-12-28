@@ -109,6 +109,8 @@ static List *build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 							   ScanTypeControl scantype,
 							   bool *skip_nonnative_saop);
 static bool index_path_uses_overlap(IndexPath *ipath);
+static bool overlap_clause_is_better(PlannerInfo *root, RestrictInfo *a,
+									 RestrictInfo *b);
 static bool index_clauses_fix_prefix(IndexOptInfo *index, List *index_clauses);
 static IndexClause *make_overlap_clause(RestrictInfo *rinfo, int indexcol);
 static List *build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
@@ -904,8 +906,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 			if (iclause->overlap)
 			{
 				if (overlap_clause == NULL ||
-					bms_num_members(rinfo->clause_relids) <
-					bms_num_members(overlap_clause->rinfo->clause_relids))
+					overlap_clause_is_better(root, rinfo, overlap_clause->rinfo))
 					overlap_clause = iclause;
 				continue;
 			}
@@ -1116,6 +1117,26 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	}
 
 	return result;
+}
+
+/*
+ * overlap_clause_is_better
+ *	  Is it better to search for a's range than for b's?
+ *
+ * We prefer clauses that need fewer other relations, and then more selective
+ * ones.
+ */
+static bool
+overlap_clause_is_better(PlannerInfo *root, RestrictInfo *a, RestrictInfo *b)
+{
+	int			diff = bms_num_members(a->clause_relids) -
+		bms_num_members(b->clause_relids);
+
+	if (diff != 0)
+		return diff < 0;
+
+	return clause_selectivity(root, (Node *) a, 0, JOIN_INNER, NULL) <
+		clause_selectivity(root, (Node *) b, 0, JOIN_INNER, NULL);
 }
 
 /*

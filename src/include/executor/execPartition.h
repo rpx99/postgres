@@ -29,6 +29,12 @@ extern ResultRelInfo *ExecFindPartition(ModifyTableState *mtstate,
 										PartitionTupleRouting *proute,
 										TupleTableSlot *slot,
 										EState *estate);
+extern ResultRelInfo *ExecFindPartitionExtended(ModifyTableState *mtstate,
+												ResultRelInfo *rootResultRelInfo,
+												PartitionTupleRouting *proute,
+												TupleTableSlot *slot,
+												EState *estate,
+												bool missing_ok);
 extern void ExecCleanupTupleRouting(ModifyTableState *mtstate,
 									PartitionTupleRouting *proute);
 

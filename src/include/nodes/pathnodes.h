@@ -226,6 +226,10 @@ typedef struct PlannerGlobal
 	/* OIDs of relations the plan depends on */
 	List	   *relationOids;
 
+	/* see PlannedStmt; only filled in if wanted */
+	bool		wantInheritanceSets;
+	List	   *inheritanceSets;
+
 	/* other dependencies, as PlanInvalItems */
 	List	   *invalItems;
 

@@ -438,9 +438,11 @@ DELETE FROM products
    is not started over if it has already changed a row, if it has called a
    trigger or a volatile function that ran SQL commands, if it has a
    data-modifying <literal>WITH</literal> query, or if it uses
-   <literal>WHERE CURRENT OF</literal>.  The same is true if the command is part
-   of a rule or of a function written in SQL, or belongs to a referential
-   action.
+   <literal>WHERE CURRENT OF</literal>.  The same is true if a rule has turned
+   it into several commands, if it is part of a function written in SQL, or if
+   it belongs to a referential action.  And it is not started over if a
+   partition or an inheritance child was added to or removed from one of its
+   tables in the meantime.
   </para>
 
   <para>

@@ -146,6 +146,12 @@ typedef struct PlannedStmt
 	/* OIDs of relations the plan depends on */
 	List	   *relationOids;
 
+	/*
+	 * If this isn't a SELECT: OID lists of the relations whose children the
+	 * planner has looked up, each followed by all children that it has found
+	 */
+	List	   *inheritanceSets;
+
 	/* other dependencies, as PlanInvalItems */
 	List	   *invalItems;
 

@@ -148,6 +148,7 @@
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
+#include "lib/ilist.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
 #include "storage/lmgr.h"
@@ -174,7 +175,7 @@ typedef enum
  * Rows of this transaction that might violate a WITHOUT OVERLAPS constraint
  * with a B-tree index, and whose check has been postponed.  They are identified
  * by the TID in the index entry.  An entry that isn't needed anymore does no
- * harm, except that it makes checks slower.
+ * harm, except that it makes checks and queries that use the index slower.
  */
 typedef struct PostponedRowKey
 {
@@ -186,13 +187,31 @@ typedef struct PostponedRow
 {
 	PostponedRowKey key;		/* hash key, must be first */
 	SubTransactionId subid;		/* subtransaction that inserted the row */
+	dlist_node	node;			/* in postponed_list */
 } PostponedRow;
 
-static HTAB *postponed_rows = NULL; /* lives in TopTransactionContext */
+/* How many of them belong to an index? */
+typedef struct PostponedCount
+{
+	Oid			indexid;		/* hash key, must be first */
+	int64		nrows;
+} PostponedCount;
+
+/* All of this lives in TopTransactionContext */
+static HTAB *postponed_rows = NULL;
+static HTAB *postponed_counts = NULL;
+static dlist_head postponed_list;	/* the latest one comes first */
 static LocalTransactionId postponed_rows_lxid = InvalidLocalTransactionId;
+
+/*
+ * Latest command during which there were postponed rows that have been settled
+ * since then.  A snapshot that isn't newer can still show rows that overlap.
+ */
+static CommandId postponed_last_cid = InvalidCommandId;
 
 /* In a parallel worker: did the leader have postponed rows? */
 static bool leader_has_postponed_rows = false;
+static CommandId leader_postponed_last_cid = InvalidCommandId;
 
 /* State of an index scan that looks for overlapping ranges */
 typedef struct OverlapSearch
@@ -248,7 +267,7 @@ static bool index_unchanged_by_update(ResultRelInfo *resultRelInfo,
 static bool index_expression_changed_walker(Node *node,
 											Bitmapset *allUpdatedCols);
 static bool recheck_trigger_will_fire(ResultRelInfo *resultRelInfo, Oid indexoid);
-static bool has_postponed_rows(void);
+static bool has_postponed_rows(Oid indexid);
 static void add_postponed_row(Oid indexid, const ItemPointerData *tid);
 static void remove_postponed_row(Oid indexid, const ItemPointerData *tid);
 static int	overlap_scan_init(OverlapScan *oscan, Relation index,
@@ -435,6 +454,7 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 {
 	ItemPointer tupleid = &slot->tts_tid;
 	List	   *result = NIL;
+	bool		speculation_failed = false;
 	int			i;
 	int			numIndices;
 	RelationPtr relationDescs;
@@ -647,7 +667,10 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			if (((indexRelation->rd_index->indimmediate &&
 				  !indexRelation->rd_index->indstmtend) || applyNoDupErr) &&
 				specConflict)
+			{
 				*specConflict = true;
+				speculation_failed = true;
+			}
 		}
 		else if (indexRelation->rd_index->indisunique &&
 				 RelationIsSystemVersioned(heapRelation) &&
@@ -661,6 +684,13 @@ ExecInsertIndexTuples(ResultRelInfo *resultRelInfo,
 			ExecVersioningCheckKey(resultRelInfo, estate, indexRelation, slot,
 								   (flags & EIIT_IS_UPDATE) != 0);
 		}
+	}
+
+	/* The caller is going to kill the row, so it won't be checked again */
+	if (speculation_failed)
+	{
+		foreach_oid(indexid, result)
+			remove_postponed_row(indexid, tupleid);
 	}
 
 	return result;
@@ -1064,14 +1094,23 @@ ExecReportOverlap(ResultRelInfo *resultRelInfo, TupleTableSlot *slot,
 }
 
 /*
- * Are there postponed rows in this transaction?
+ * Are there postponed rows of this transaction in the given index, or in any
+ * index if that is InvalidOid?
  */
 static bool
-has_postponed_rows(void)
+has_postponed_rows(Oid indexid)
 {
-	return postponed_rows != NULL &&
-		postponed_rows_lxid == MyProc->vxid.lxid &&
-		hash_get_num_entries(postponed_rows) > 0;
+	PostponedCount *count;
+
+	if (postponed_rows == NULL ||
+		postponed_rows_lxid != MyProc->vxid.lxid ||
+		hash_get_num_entries(postponed_rows) == 0)
+		return false;
+	if (!OidIsValid(indexid))
+		return true;
+
+	count = hash_search(postponed_counts, &indexid, HASH_FIND, NULL);
+	return count != NULL && count->nrows > 0;
 }
 
 /*
@@ -1094,8 +1133,10 @@ add_postponed_row(Oid indexid, const ItemPointerData *tid)
 {
 	PostponedRowKey key;
 	PostponedRow *entry;
+	PostponedCount *count;
+	bool		found;
 
-	/* The memory of an earlier transaction's table is gone already */
+	/* The memory of an earlier transaction's tables is gone already */
 	if (postponed_rows_lxid != MyProc->vxid.lxid)
 		postponed_rows = NULL;
 	if (postponed_rows == NULL)
@@ -1108,12 +1149,42 @@ add_postponed_row(Oid indexid, const ItemPointerData *tid)
 		postponed_rows = hash_create("Postponed WITHOUT OVERLAPS checks", 64,
 									 &ctl,
 									 HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+		ctl.keysize = sizeof(Oid);
+		ctl.entrysize = sizeof(PostponedCount);
+		postponed_counts = hash_create("Postponed WITHOUT OVERLAPS indexes", 16,
+									   &ctl,
+									   HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+		dlist_init(&postponed_list);
+		postponed_last_cid = InvalidCommandId;
 		postponed_rows_lxid = MyProc->vxid.lxid;
 	}
 
+	count = hash_search(postponed_counts, &indexid, HASH_ENTER, &found);
+	if (!found)
+		count->nrows = 0;
+
 	make_postponed_key(&key, indexid, tid);
-	entry = hash_search(postponed_rows, &key, HASH_ENTER, NULL);
+	entry = hash_search(postponed_rows, &key, HASH_ENTER, &found);
+	if (found)
+		return;
 	entry->subid = GetCurrentSubTransactionId();
+	dlist_push_head(&postponed_list, &entry->node);
+	count->nrows++;
+}
+
+/*
+ * Delete the entry of a postponed row
+ */
+static void
+delete_postponed_row(PostponedRow *entry)
+{
+	PostponedCount *count;
+
+	count = hash_search(postponed_counts, &entry->key.indexid, HASH_FIND, NULL);
+	Assert(count != NULL && count->nrows > 0);
+	count->nrows--;
+	dlist_delete(&entry->node);
+	hash_search(postponed_rows, &entry->key, HASH_REMOVE, NULL);
 }
 
 /*
@@ -1128,7 +1199,7 @@ remove_postponed_row(Oid indexid, const ItemPointerData *tid)
 	PostponedRowKey key;
 	PostponedRow *entry;
 
-	if (!has_postponed_rows())
+	if (!has_postponed_rows(indexid))
 		return;
 
 	make_postponed_key(&key, indexid, tid);
@@ -1136,7 +1207,55 @@ remove_postponed_row(Oid indexid, const ItemPointerData *tid)
 	if (entry != NULL &&
 		(GetCurrentTransactionNestLevel() == 1 ||
 		 entry->subid == GetCurrentSubTransactionId()))
-		hash_search(postponed_rows, &key, HASH_REMOVE, NULL);
+	{
+		delete_postponed_row(entry);
+		postponed_last_cid = GetCurrentCommandId(false);
+	}
+}
+
+/* ----------------------------------------------------------------
+ *		ExecForgetPostponedRow
+ *
+ *		Tell that a row whose check was postponed has gone.
+ * ----------------------------------------------------------------
+ */
+void
+ExecForgetPostponedRow(Oid indexid, const ItemPointerData *tid)
+{
+	remove_postponed_row(indexid, tid);
+}
+
+/* ----------------------------------------------------------------
+ *		AtEOSubXact_OverlapChecks
+ *
+ *		Update the postponed rows at the end of a subtransaction.
+ *
+ *		If it's rolled back, its rows are gone.  Otherwise they belong to the
+ *		parent.  Subtransaction IDs only increase, so the rows are the latest
+ *		ones.
+ * ----------------------------------------------------------------
+ */
+void
+AtEOSubXact_OverlapChecks(bool isCommit, SubTransactionId mySubid,
+						  SubTransactionId parentSubid)
+{
+	dlist_mutable_iter iter;
+
+	if (!has_postponed_rows(InvalidOid))
+		return;
+
+	dlist_foreach_modify(iter, &postponed_list)
+	{
+		PostponedRow *entry = dlist_container(PostponedRow, node, iter.cur);
+
+		Assert(entry->subid <= mySubid);
+		if (entry->subid != mySubid)
+			break;
+		if (isCommit)
+			entry->subid = parentSubid;
+		else
+			delete_postponed_row(entry);
+	}
 }
 
 /*
@@ -1318,7 +1437,7 @@ overlap_scan_check(OverlapScan *oscan, Datum value, bool isnull, bool settled,
 		result = OVERLAP_YES;
 	else if (range_before_internal(typcache, range, oscan->range))
 	{
-		if (has_postponed_rows())
+		if (has_postponed_rows(oscan->indexid))
 		{
 			PostponedRowKey key;
 			RangeBound	lower;
@@ -1410,7 +1529,9 @@ ExecInitOverlapSearch(Relation index, Snapshot snapshot, Oid targettype)
 	OverlapSearch *search = palloc0_object(OverlapSearch);
 	int			rangeatt = IndexRelationGetNumberOfKeyAttributes(index) - 1;
 	Oid			rangetype;
-	TransactionId xmin;
+	HeapTupleHeader indexhdr = index->rd_indextuple->t_data;
+	TransactionId xmin = HeapTupleHeaderGetXmin(indexhdr);
+	CommandId	last_cid;
 
 	search->index = index;
 	search->attno = index->rd_index->indkey.values[rangeatt];
@@ -1423,17 +1544,30 @@ ExecInitOverlapSearch(Relation index, Snapshot snapshot, Oid targettype)
 
 	/*
 	 * If the snapshot is older than the constraint, it might show rows that
-	 * violate it.  (Our own transaction can't have such a snapshot, or else
-	 * the table would have been in use when the constraint was added.)
+	 * violate it.  That's also possible if our own transaction has added the
+	 * constraint, because a cursor can call functions that look at the table
+	 * only when rows are fetched.
 	 *
 	 * And if the command that is being executed further up has changed rows,
-	 * these might be yet to be checked.
+	 * these might be yet to be checked.  They have been checked since then if
+	 * we use the snapshot of an earlier command, but it still shows the state
+	 * before that.
 	 */
-	xmin = HeapTupleHeaderGetXmin(index->rd_indextuple->t_data);
-	search->all_disjoint = IsMVCCSnapshot(snapshot) &&
-		(TransactionIdIsCurrentTransactionId(xmin) ||
-		 !XidInMVCCSnapshot(xmin, snapshot)) &&
-		!ExecOverlapChecksPending();
+	if (!IsMVCCSnapshot(snapshot))
+		search->all_disjoint = false;
+	else if (TransactionIdIsCurrentTransactionId(xmin))
+		search->all_disjoint =
+			HeapTupleHeaderGetCmin(indexhdr) < snapshot->curcid;
+	else
+		search->all_disjoint = !XidInMVCCSnapshot(xmin, snapshot);
+
+	if (leader_has_postponed_rows ||
+		has_postponed_rows(RelationGetRelid(index)))
+		search->all_disjoint = false;
+
+	last_cid = ExecOverlapChecksCommand();
+	if (last_cid != InvalidCommandId && snapshot->curcid <= last_cid)
+		search->all_disjoint = false;
 
 	return search;
 }
@@ -1524,20 +1658,39 @@ ExecOverlapSearchDone(OverlapSearch *search, TupleTableSlot *slot)
 bool
 ExecOverlapChecksPending(void)
 {
-	return leader_has_postponed_rows || has_postponed_rows();
+	return leader_has_postponed_rows || has_postponed_rows(InvalidOid);
+}
+
+/* ----------------------------------------------------------------
+ *		ExecOverlapChecksCommand
+ *
+ *		Return the latest command that had such rows which have been checked
+ *		since then, or InvalidCommandId.
+ * ----------------------------------------------------------------
+ */
+CommandId
+ExecOverlapChecksCommand(void)
+{
+	if (IsParallelWorker())
+		return leader_postponed_last_cid;
+	if (postponed_rows == NULL || postponed_rows_lxid != MyProc->vxid.lxid)
+		return InvalidCommandId;
+	return postponed_last_cid;
 }
 
 /* ----------------------------------------------------------------
  *		ExecSetOverlapChecksPending
  *
- *		Tell a parallel worker that this is the case in the leader.
+ *		Tell a parallel worker what the two functions above have returned in
+ *		the leader.
  * ----------------------------------------------------------------
  */
 void
-ExecSetOverlapChecksPending(void)
+ExecSetOverlapChecksPending(bool pending, CommandId cid)
 {
 	Assert(IsParallelWorker());
-	leader_has_postponed_rows = true;
+	leader_has_postponed_rows = pending;
+	leader_postponed_last_cid = cid;
 }
 
 /*

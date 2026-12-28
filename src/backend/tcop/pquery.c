@@ -181,6 +181,7 @@ restart:
 
 		PopActiveSnapshot();
 		PushCopiedSnapshot(GetTransactionSnapshot());
+		ExecCheckRestartPlan(plan);
 		goto restart;
 	}
 

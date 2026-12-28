@@ -2751,6 +2751,7 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 
 					PopActiveSnapshot();
 					PushActiveSnapshot(GetTransactionSnapshot());
+					ExecCheckRestartPlan(stmt);
 					goto restart_query;
 				}
 			}

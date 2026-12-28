@@ -1,0 +1,350 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1b s1del s2b s2none s1c s1b s1lock s2time s1upd s1c s2c show
+set_config
+----------
+          
+(1 row)
+
+step s1b: BEGIN;
+step s1del: DELETE FROM t WHERE id = 2;
+step s2b: BEGIN;
+step s2none: UPDATE t SET x = 's2' WHERE id = 2; <waiting ...>
+step s1c: COMMIT;
+step s2none: <... completed>
+step s1b: BEGIN;
+step s1lock: SELECT id FROM t WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2time: 
+  UPDATE t SET x = CASE WHEN current_setting('my.time') = ''
+      THEN set_config('my.time', pg_system_time()::text, false) ELSE 'again' END
+    WHERE id = 1;
+ <waiting ...>
+step s1upd: UPDATE t SET x = 's1' WHERE id = 1;
+step s1c: COMMIT;
+step s2time: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step s2c: COMMIT;
+step show: SELECT id, x FROM t ORDER BY id;
+id|x 
+--+--
+ 1|s1
+(1 row)
+
+
+starting permutation: s1b s1del s2b s2none s1c s1b s1lock s2upd s1upd s1c s2c show check
+set_config
+----------
+          
+(1 row)
+
+step s1b: BEGIN;
+step s1del: DELETE FROM t WHERE id = 2;
+step s2b: BEGIN;
+step s2none: UPDATE t SET x = 's2' WHERE id = 2; <waiting ...>
+step s1c: COMMIT;
+step s2none: <... completed>
+step s1b: BEGIN;
+step s1lock: SELECT id FROM t WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2upd: UPDATE t SET x = x || '+s2' WHERE id = 1; <waiting ...>
+step s1upd: UPDATE t SET x = 's1' WHERE id = 1;
+step s1c: COMMIT;
+step s2upd: <... completed>
+step s2c: COMMIT;
+step show: SELECT id, x FROM t ORDER BY id;
+id|x    
+--+-----
+ 1|s1+s2
+(1 row)
+
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1del s2b s2none s1c s1del1 s2ins s2c show check
+set_config
+----------
+          
+(1 row)
+
+step s1b: BEGIN;
+step s1del: DELETE FROM t WHERE id = 2;
+step s2b: BEGIN;
+step s2none: UPDATE t SET x = 's2' WHERE id = 2; <waiting ...>
+step s1c: COMMIT;
+step s2none: <... completed>
+step s1del1: DELETE FROM t WHERE id = 1;
+step s2ins: INSERT INTO t VALUES (1, '2020-01-01', '2030-01-01', 's2');
+step s2c: COMMIT;
+step show: SELECT id, x FROM t ORDER BY id;
+id|x 
+--+--
+ 1|s2
+(1 row)
+
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2ins3 s1b s1del s2b s2none s1c s1del1 s2key s2c show check
+set_config
+----------
+          
+(1 row)
+
+step s2ins3: INSERT INTO t VALUES (3, '2020-01-01', '2030-01-01', 's2');
+step s1b: BEGIN;
+step s1del: DELETE FROM t WHERE id = 2;
+step s2b: BEGIN;
+step s2none: UPDATE t SET x = 's2' WHERE id = 2; <waiting ...>
+step s1c: COMMIT;
+step s2none: <... completed>
+step s1del1: DELETE FROM t WHERE id = 1;
+step s2key: UPDATE t SET id = 1 WHERE id = 3;
+step s2c: COMMIT;
+step show: SELECT id, x FROM t ORDER BY id;
+id|x 
+--+--
+ 1|s2
+(1 row)
+
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2ins3 s1del1 s2ins s2r show
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2ins3: INSERT INTO t VALUES (3, '2020-01-01', '2030-01-01', 's2');
+step s1del1: DELETE FROM t WHERE id = 1;
+step s2ins: INSERT INTO t VALUES (1, '2020-01-01', '2030-01-01', 's2');
+ERROR:  could not serialize access due to a later change in system time
+step s2r: ROLLBACK;
+step show: SELECT id, x FROM t ORDER BY id;
+id|x
+--+-
+ 2| 
+(1 row)
+
+
+starting permutation: s2b s2fix s1adj s1b s1adjdel s2adj s1c s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1adj: UPDATE adj SET x = 20 WHERE id = 1;
+step s1b: BEGIN;
+step s1adjdel: DELETE FROM adj WHERE id = 1;
+step s2adj: UPDATE adj SET x = x + 1 WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2adj: <... completed>
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+f       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2fix s1adj s1b s1adjdel s2adjdel s1c s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1adj: UPDATE adj SET x = 20 WHERE id = 1;
+step s1b: BEGIN;
+step s1adjdel: DELETE FROM adj WHERE id = 1;
+step s2adjdel: DELETE FROM adj WHERE id = 1; <waiting ...>
+step s1c: COMMIT;
+step s2adjdel: <... completed>
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+f       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2fix s1adj s2adj s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1adj: UPDATE adj SET x = 20 WHERE id = 1;
+step s2adj: UPDATE adj SET x = x + 1 WHERE id = 1;
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+t       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2fix s1adj s2adjdel s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1adj: UPDATE adj SET x = 20 WHERE id = 1;
+step s2adjdel: DELETE FROM adj WHERE id = 1;
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+t       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2fix s1uniq s2nothing s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1uniq: DELETE FROM uniq WHERE id = 2;
+step s2nothing: INSERT INTO uniq VALUES (1, 'B') ON CONFLICT (id) DO NOTHING;
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+f       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2fix s1uniq s2conflict s2adjusted s2c check
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1uniq: DELETE FROM uniq WHERE id = 2;
+step s2conflict: INSERT INTO uniq VALUES (3, 'B') ON CONFLICT (id) DO NOTHING;
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+t       
+(1 row)
+
+step s2c: COMMIT;
+step check: 
+  SELECT * FROM pg_check_versioning('t') UNION ALL SELECT * FROM pg_check_versioning('adj')
+    UNION ALL SELECT * FROM pg_check_versioning('uniq');
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2move
+set_config
+----------
+          
+(1 row)
+
+step s2move: UPDATE part SET id = 99;
+ERROR:  no partition of relation "part" found for row
+
+starting permutation: s1trig s2move
+set_config
+----------
+          
+(1 row)
+
+step s1trig: CREATE TRIGGER t BEFORE DELETE ON part1 FOR EACH ROW EXECUTE FUNCTION skip();
+step s2move: UPDATE part SET id = 99;
+
+starting permutation: s1b s1part s2move s1c
+set_config
+----------
+          
+(1 row)
+
+step s1b: BEGIN;
+step s1part: DELETE FROM part WHERE id = 1;
+step s2move: UPDATE part SET id = 99; <waiting ...>
+step s1c: COMMIT;
+step s2move: <... completed>
