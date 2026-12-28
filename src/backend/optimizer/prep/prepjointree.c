@@ -486,7 +486,14 @@ preprocess_relation_rtes(PlannerInfo *root)
 		 * such cases as full-fledged inheritance.
 		 */
 		if (rte->inh)
+		{
 			rte->inh = relation->rd_rel->relhassubclass;
+			if (!rte->inh && root->glob->wantInheritanceSets &&
+				rte->relkind != RELKIND_PARTITIONED_TABLE)
+				root->glob->inheritanceSets =
+					lappend(root->glob->inheritanceSets,
+							list_make1_oid(rte->relid));
+		}
 
 		/*
 		 * Check to see if the relation has any column not-null constraints;

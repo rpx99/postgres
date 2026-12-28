@@ -1,0 +1,197 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1b s1upd s2upd s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2upd: UPDATE pt SET x = x + 1; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id|  x
+---+--+---
+pt | 1|100
+pt |15| 21
+pt2|15| 21
+pt3|25| 30
+(4 rows)
+
+
+starting permutation: s1b s1upd s2upd s3attach s1c show s2upd show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2upd: UPDATE pt SET x = x + 1; <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt |15|20
+pt |25|30
+pt2|15|20
+pt3|25|30
+(5 rows)
+
+step s2upd: UPDATE pt SET x = x + 1;
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id|  x
+---+--+---
+pt | 1|100
+pt |15| 21
+pt |25| 31
+pt2|15| 21
+pt3|25| 31
+(5 rows)
+
+
+starting permutation: s1b s1lock s2upd s3attach s1move s1c show
+step s1b: BEGIN;
+step s1lock: SELECT id FROM pt WHERE id = 1 FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2upd: UPDATE pt SET x = x + 1; <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s1move: UPDATE pt SET id = 21, x = 99 WHERE id = 1;
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt |15|20
+pt |21|99
+pt |25|30
+pt2|15|20
+pt3|21|99
+pt3|25|30
+(6 rows)
+
+
+starting permutation: s1b s1upd s2func s3attach s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2func: SELECT add_one(); <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s1c: COMMIT;
+step s2func: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt |15|20
+pt |25|30
+pt2|15|20
+pt3|25|30
+(5 rows)
+
+
+starting permutation: s2prep s1b s1upd s2exec s3attach s1c show s2exec show
+step s2prep: PREPARE p AS UPDATE pt SET x = x + 1; EXECUTE p;
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2exec: EXECUTE p; <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s1c: COMMIT;
+step s2exec: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt |15|21
+pt |25|30
+pt2|15|21
+pt3|25|30
+(5 rows)
+
+step s2exec: EXECUTE p;
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id|  x
+---+--+---
+pt | 1|100
+pt |15| 22
+pt |25| 31
+pt2|15| 22
+pt3|25| 31
+(5 rows)
+
+
+starting permutation: s1b s1upd s2one s3attach s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2one: UPDATE pt SET x = x + 1 WHERE id = 1; <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s1c: COMMIT;
+step s2one: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt |15|20
+pt |25|30
+pt2|15|20
+pt3|25|30
+(5 rows)
+
+
+starting permutation: s1b s1upd s2upd s3detach s1c show s2upd show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2upd: UPDATE pt SET x = x + 1; <waiting ...>
+step s3detach: ALTER TABLE pt DETACH PARTITION pt2 CONCURRENTLY; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step s3detach: <... completed>
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt2|15|20
+pt3|25|30
+(3 rows)
+
+step s2upd: UPDATE pt SET x = x + 1;
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id|  x
+---+--+---
+pt | 1|100
+pt2|15| 20
+pt3|25| 30
+(3 rows)
+
+
+starting permutation: s1b s1upd s2look s3inherit s1c show s2look show
+step s1b: BEGIN;
+step s1upd: UPDATE pt SET x = 99 WHERE id = 1;
+step s2look: UPDATE pt SET x = x + (SELECT sum(f) FROM lookup) WHERE id = 1; <waiting ...>
+step s3inherit: ALTER TABLE lookup1 INHERIT lookup;
+step s1c: COMMIT;
+step s2look: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the children of table "lookup"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt | 1|99
+pt |15|20
+pt2|15|20
+pt3|25|30
+(4 rows)
+
+step s2look: UPDATE pt SET x = x + (SELECT sum(f) FROM lookup) WHERE id = 1;
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id|  x
+---+--+---
+pt | 1|200
+pt |15| 20
+pt2|15| 20
+pt3|25| 30
+(4 rows)
+

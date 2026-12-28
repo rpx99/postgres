@@ -123,6 +123,8 @@ unique_key_recheck(PG_FUNCTION_ARGS)
 			 * All rows referenced by the index entry are dead, so skip the
 			 * check.
 			 */
+			ExecForgetPostponedRow(trigdata->tg_trigger->tgconstrindid,
+								   &checktid);
 			ExecDropSingleTupleTableSlot(slot);
 			table_index_fetch_end(scan);
 			return PointerGetDatum(NULL);

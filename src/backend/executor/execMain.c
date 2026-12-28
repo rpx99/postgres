@@ -37,6 +37,7 @@
  */
 #include "postgres.h"
 
+#include "access/relation.h"
 #include "access/sysattr.h"
 #include "access/systime.h"
 #include "access/table.h"
@@ -45,6 +46,7 @@
 #include "access/xact.h"
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
 #include "commands/historycmds.h"
@@ -60,6 +62,7 @@
 #include "miscadmin.h"
 #include "nodes/queryjumble.h"
 #include "parser/parse_relation.h"
+#include "partitioning/partdesc.h"
 #include "pgstat.h"
 #include "replication/logicalworker.h"
 #include "rewrite/rewriteHandler.h"
@@ -67,6 +70,7 @@
 #include "tcop/utility.h"
 #include "utils/acl.h"
 #include "utils/backend_status.h"
+#include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
 #include "utils/rls.h"
@@ -622,7 +626,8 @@ ExecutorRewind(QueryDesc *queryDesc)
  * A caller that passes this flag to ExecutorStart() has to look at es_restart
  * after ExecutorRun().  If it's set, the command has not done anything.  The
  * caller has to shut down the executor and run the command again with a new
- * snapshot, as if it had been submitted only now.
+ * snapshot, as if it had been submitted only now.  Before that, it has to call
+ * ExecCheckRestartPlan().
  *
  * This is for READ COMMITTED mode, where each command has its own snapshot
  * anyway.  The caller must make sure that nobody else uses that snapshot, that
@@ -650,6 +655,57 @@ ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
 		return 0;
 
 	return EXEC_FLAG_RESTARTABLE;
+}
+
+/*
+ * ExecCheckRestartPlan
+ *		Check that the plan of a command that is started over is still valid.
+ *
+ * The locks we hold prevent most changes of the tables since the command was
+ * planned.  But partitions can be attached or detached, or tables can get new
+ * children.  We would miss rows if we didn't notice that.  The caller might not
+ * have what it takes to plan the command again, so we give up in this case.
+ *
+ * The new snapshot must be active already.
+ */
+void
+ExecCheckRestartPlan(PlannedStmt *plannedstmt)
+{
+	AcceptInvalidationMessages();
+
+	foreach_ptr(List, planned, plannedstmt->inheritanceSets)
+	{
+		Oid			relid = linitial_oid(planned);
+		Relation	rel = relation_open(relid, NoLock);
+		List	   *current;
+
+		if (rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		{
+			PartitionDesc partdesc = RelationGetPartitionDesc(rel, true);
+
+			current = list_make1_oid(relid);
+			for (int i = 0; i < partdesc->nparts; i++)
+				current = lappend_oid(current, partdesc->oids[i]);
+		}
+		else if (rel->rd_rel->relhassubclass)
+			current = find_all_inheritors(relid, NoLock, NULL);
+		else
+			current = list_make1_oid(relid);
+
+		if (!equal(planned, current))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
+					 errmsg("could not serialize access due to a concurrent change of the partitions of table \"%s\"",
+							RelationGetRelationName(rel)) :
+					 errmsg("could not serialize access due to a concurrent change of the children of table \"%s\"",
+							RelationGetRelationName(rel)),
+					 errhint("The transaction might succeed if retried."),
+					 errtable(rel)));
+
+		list_free(current);
+		relation_close(rel, NoLock);
+	}
 }
 
 /*

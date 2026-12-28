@@ -1072,6 +1072,7 @@ ExecInsert(ModifyTableContext *context,
 	MemoryContext oldContext;
 	List	   *overlaps = NIL;
 	TimestampTz adjusttime = 0;
+	uint64		timeuse = 0;
 
 	/* Temporal leftovers don't overlap anything, they are ordinary inserts */
 	if (context->insertingLeftover)
@@ -1305,8 +1306,16 @@ ExecInsert(ModifyTableContext *context,
 		 */
 		if (resultRelationDesc->rd_att->constr &&
 			resultRelationDesc->rd_att->constr->has_generated_stored)
+		{
+			uint64		uses = GetSystemTimeUses();
+
 			ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 									   CMD_INSERT);
+
+			/* If we don't insert the row, its system time wasn't used */
+			if (GetSystemTimeUses() == uses + 1)
+				timeuse = uses + 1;
+		}
 
 		/*
 		 * If this is INSERT ... ON OVERLAP REPLACE, find the rows that we
@@ -1396,8 +1405,6 @@ ExecInsert(ModifyTableContext *context,
 			 (resultRelInfo->ri_TrigDesc &&
 			  resultRelInfo->ri_TrigDesc->trig_insert_before_row)))
 			ExecPartitionCheck(resultRelInfo, slot, estate, true);
-
-		ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 		if (onconflict != ONCONFLICT_NONE && resultRelInfo->ri_NumIndices > 0)
 		{
@@ -1507,9 +1514,14 @@ ExecInsert(ModifyTableContext *context,
 					ExecCheckTIDVisible(estate, resultRelInfo, &conflictTid,
 										ExecGetReturningSlot(estate, resultRelInfo));
 					InstrCountTuples2(&mtstate->ps, 1);
+					ReleaseSystemTimeUse(timeuse);
 					return NULL;
 				}
 			}
+
+			/* ExecReplaceOverlaps() has done that already */
+			if (onconflict != ONCONFLICT_OVERLAP_REPLACE)
+				ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 			/*
 			 * Before we start insertion proper, acquire our "speculative
@@ -1564,6 +1576,8 @@ ExecInsert(ModifyTableContext *context,
 		}
 		else
 		{
+			ExecVersioningAcceptRow(resultRelInfo, estate, slot);
+
 			/* insert the tuple normally */
 			estate->es_changed = true;
 			table_tuple_insert(resultRelationDesc, slot,
@@ -2192,7 +2206,10 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	/* A null range doesn't overlap anything */
 	newRange = slot_getattr(slot, fpoState->fp_rangeAttno, &isnull);
 	if (isnull)
+	{
+		ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 		return;
+	}
 
 	/*
 	 * As long as we can start over, look for rows that we can't see before
@@ -2222,6 +2239,9 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		}
 		list_free_deep(current);
 	}
+
+	/* The rows we are going to delete end when the new one starts */
+	ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 	foreach_ptr(ItemPointerData, tid, tids)
 	{
@@ -2757,6 +2777,37 @@ ExecDeletePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 }
 
 /*
+ * ExecLockBeforeAdjust -- subroutine for ExecDeleteAct and ExecUpdateAct
+ *
+ * With TIME CONFLICT ADJUST, a change can need a later system time ("start")
+ * than the current one.  Before we adjust it, make sure that we can really
+ * change the row, because the adjustment lasts until the end of the
+ * transaction.  Returns the same as an attempt to change the row.
+ */
+static TM_Result
+ExecLockBeforeAdjust(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
+					 ItemPointer tupleid, TimestampTz start,
+					 LockTupleMode lockmode)
+{
+	EState	   *estate = context->estate;
+	TupleTableSlot *slot;
+	TM_Result	result;
+
+	if (!ExecVersioningAdjusts(resultRelInfo, estate) ||
+		start <= PeekSystemTime())
+		return TM_Ok;
+
+	slot = table_slot_create(resultRelInfo->ri_RelationDesc, NULL);
+	result = table_tuple_lock(resultRelInfo->ri_RelationDesc, tupleid,
+							  estate->es_snapshot, slot,
+							  estate->es_output_cid, lockmode,
+							  LockWaitBlock, 0, &context->tmfd);
+	ExecDropSingleTupleTableSlot(slot);
+
+	return result;
+}
+
+/*
  * ExecDeleteAct -- subroutine for ExecDelete
  *
  * Actually delete the tuple from a plain table.
@@ -2783,8 +2834,18 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	 * yet, and ExecInsert will do this.
 	 */
 	if (versioned && !changingPart)
-		ExecVersioningAdjustTime(resultRelInfo,
-								 ExecVersioningChangeTime(resultRelInfo));
+	{
+		TimestampTz start = ExecVersioningChangeTime(resultRelInfo);
+
+		result = ExecLockBeforeAdjust(context, resultRelInfo, tupleid, start,
+									  LockTupleExclusive);
+		if (result != TM_Ok)
+		{
+			ExecVersioningAbandonChange(resultRelInfo);
+			return result;
+		}
+		ExecVersioningAdjustTime(resultRelInfo, start);
+	}
 
 	if (changingPart)
 		options |= TABLE_DELETE_CHANGING_PARTITION;
@@ -2800,7 +2861,9 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	if (result == TM_Ok)
 		estate->es_changed = true;
 
-	if (versioned && result == TM_Ok)
+	if (versioned && result != TM_Ok)
+		ExecVersioningAbandonChange(resultRelInfo);
+	else if (versioned)
 	{
 		ExecVersioningSaveOldRow(resultRelInfo, estate);
 
@@ -3476,6 +3539,9 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
  * that it moves to.  It can have a conflict with the history there because of
  * a unique index that the old partition doesn't have.  We have to know that
  * before we delete the old row, because that has to end at the same time.
+ *
+ * If there is no partition for the row, don't complain yet.  Maybe it turns out
+ * that the old row isn't deleted, and then it doesn't move either.
  */
 static TimestampTz
 ExecPrepareMove(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
@@ -3492,10 +3558,11 @@ ExecPrepareMove(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	if (map != NULL)
 		slot = execute_attr_map_slot(map->attrMap, slot,
 									 mtstate->mt_root_tuple_slot);
-	destrel = ExecFindPartition(mtstate, mtstate->rootResultRelInfo,
-								mtstate->mt_partition_tuple_routing,
-								slot, estate);
-	if (!RelationIsSystemVersioned(destrel->ri_RelationDesc))
+	destrel = ExecFindPartitionExtended(mtstate, mtstate->rootResultRelInfo,
+										mtstate->mt_partition_tuple_routing,
+										slot, estate, true);
+	if (destrel == NULL ||
+		!RelationIsSystemVersioned(destrel->ri_RelationDesc))
 		return start;
 	map = ExecGetRootToChildMap(destrel, estate);
 	if (map != NULL)
@@ -3725,7 +3792,20 @@ lreplace:
 	if (resultRelationDesc->rd_att->constr)
 		ExecConstraints(resultRelInfo, slot, estate);
 
-	ExecVersioningAcceptRow(resultRelInfo, estate, slot);
+	if (ExecVersioningAdjusts(resultRelInfo, estate))
+	{
+		updateCxt->lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+		result = ExecLockBeforeAdjust(context, resultRelInfo, tupleid,
+									  ExecVersioningGetRowStart(resultRelInfo,
+																estate, slot),
+									  updateCxt->lockmode);
+		if (result != TM_Ok)
+		{
+			ExecVersioningAbandonChange(resultRelInfo);
+			return result;
+		}
+		ExecVersioningAcceptRow(resultRelInfo, estate, slot);
+	}
 
 	/*
 	 * replace the heap tuple
@@ -3748,8 +3828,13 @@ lreplace:
 	if (result == TM_Ok)
 		estate->es_changed = true;
 
-	if (result == TM_Ok && RelationIsSystemVersioned(resultRelationDesc))
-		ExecVersioningSaveOldRow(resultRelInfo, estate);
+	if (RelationIsSystemVersioned(resultRelationDesc))
+	{
+		if (result == TM_Ok)
+			ExecVersioningSaveOldRow(resultRelInfo, estate);
+		else
+			ExecVersioningAbandonChange(resultRelInfo);
+	}
 
 	return result;
 }

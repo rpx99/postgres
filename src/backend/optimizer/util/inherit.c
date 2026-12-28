@@ -182,6 +182,10 @@ expand_inherited_rtentry(PlannerInfo *root, RelOptInfo *rel,
 		Assert(inhOIDs != NIL);
 		Assert(linitial_oid(inhOIDs) == parentOID);
 
+		if (root->glob->wantInheritanceSets)
+			root->glob->inheritanceSets =
+				lappend(root->glob->inheritanceSets, list_copy(inhOIDs));
+
 		/* Expand simple_rel_array and friends to hold child objects. */
 		expand_planner_arrays(root, list_length(inhOIDs));
 
@@ -336,6 +340,16 @@ expand_partitioned_rtentry(PlannerInfo *root, RelOptInfo *relinfo,
 
 	/* A partitioned table should always have a partition descriptor. */
 	Assert(partdesc);
+
+	if (root->glob->wantInheritanceSets)
+	{
+		List	   *set = list_make1_oid(RelationGetRelid(parentrel));
+
+		for (i = 0; i < partdesc->nparts; i++)
+			set = lappend_oid(set, partdesc->oids[i]);
+		root->glob->inheritanceSets =
+			lappend(root->glob->inheritanceSets, set);
+	}
 
 	/* Nothing further to do here if there are no partitions. */
 	if (partdesc->nparts == 0)

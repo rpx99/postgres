@@ -102,6 +102,7 @@ typedef struct FixedParallelState
 	TimestampTz stmt_ts;
 	SerializableXactHandle serializable_xact_handle;
 	bool		overlap_checks_pending;
+	CommandId	overlap_checks_cid;
 
 	/* Mutex protects remaining fields. */
 	slock_t		mutex;
@@ -361,6 +362,7 @@ InitializeParallelDSM(ParallelContext *pcxt)
 	fps->stmt_ts = GetCurrentStatementStartTimestamp();
 	fps->serializable_xact_handle = ShareSerializableXact();
 	fps->overlap_checks_pending = ExecOverlapChecksPending();
+	fps->overlap_checks_cid = ExecOverlapChecksCommand();
 	SpinLockInit(&fps->mutex);
 	fps->last_xlog_end = InvalidXLogRecPtr;
 	shm_toc_insert(pcxt->toc, PARALLEL_KEY_FIXED, fps);
@@ -1578,8 +1580,8 @@ ParallelWorkerMain(Datum main_arg)
 	AttachSerializableXact(fps->serializable_xact_handle);
 
 	/* Are there rows that may violate a WITHOUT OVERLAPS constraint? */
-	if (fps->overlap_checks_pending)
-		ExecSetOverlapChecksPending();
+	ExecSetOverlapChecksPending(fps->overlap_checks_pending,
+								fps->overlap_checks_cid);
 
 	/*
 	 * We've initialized all of our state now; nothing should change

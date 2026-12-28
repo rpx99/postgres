@@ -272,6 +272,7 @@ extern void ExecutorEnd(QueryDesc *queryDesc);
 extern void standard_ExecutorEnd(QueryDesc *queryDesc);
 extern void ExecutorRewind(QueryDesc *queryDesc);
 extern int	ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest);
+extern void ExecCheckRestartPlan(PlannedStmt *plannedstmt);
 extern bool ExecRequestRestart(EState *estate);
 extern bool ExecCheckPermissions(List *rangeTable,
 								 List *rteperminfos, bool ereport_on_violation);
@@ -800,7 +801,11 @@ extern void ExecSetOverlapTarget(struct OverlapSearch *search, Datum target,
 extern bool ExecOverlapSearchDone(struct OverlapSearch *search,
 								  TupleTableSlot *slot);
 extern bool ExecOverlapChecksPending(void);
-extern void ExecSetOverlapChecksPending(void);
+extern CommandId ExecOverlapChecksCommand(void);
+extern void ExecSetOverlapChecksPending(bool pending, CommandId cid);
+extern void ExecForgetPostponedRow(Oid indexid, const ItemPointerData *tid);
+extern void AtEOSubXact_OverlapChecks(bool isCommit, SubTransactionId mySubid,
+									  SubTransactionId parentSubid);
 extern void ExecReportOverlap(ResultRelInfo *resultRelInfo,
 							  TupleTableSlot *slot, TupleTableSlot *existing,
 							  EState *estate);

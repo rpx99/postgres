@@ -63,6 +63,12 @@ static TimestampTz XactSystemTime = 0;
 static uint64 XactSystemTimeUses = 0;
 
 /*
+ * Has pg_system_time() told it to somebody?  Other than a use, that can't be
+ * taken back.
+ */
+static bool XactSystemTimeTold = false;
+
+/*
  * AssignSystemTime
  *		Take the current time as system time, but one after "last".
  */
@@ -137,12 +143,27 @@ PeekSystemTime(void)
 bool
 RenewSystemTime(TimestampTz last)
 {
-	if (XactSystemTimeUses != 0)
+	if (XactSystemTimeUses != 0 || XactSystemTimeTold)
 		return false;
 
 	AssignSystemTime(last);
 
 	return true;
+}
+
+/*
+ * SystemTimeIsStale
+ *		Was the system time assigned by an earlier statement, but not used?
+ *
+ * If so, it's worthwhile to look for conflicts before using it, because they
+ * can be avoided with RenewSystemTime().
+ */
+bool
+SystemTimeIsStale(void)
+{
+	return XactSystemTimeUses == 0 && !XactSystemTimeTold &&
+		XactSystemTime != 0 &&
+		XactSystemTime < GetCurrentStatementStartTimestamp();
 }
 
 /*
@@ -236,6 +257,7 @@ AtEOXact_SystemTime(void)
 {
 	XactSystemTime = 0;
 	XactSystemTimeUses = 0;
+	XactSystemTimeTold = false;
 }
 
 /*
@@ -275,8 +297,9 @@ pg_system_time(PG_FUNCTION_ARGS)
 	if (XactSystemTime == 0)
 		PG_RETURN_NULL();
 
-	/* Now somebody knows it */
-	PG_RETURN_TIMESTAMPTZ(GetSystemTime());
+	/* Now somebody knows it, even if the command is started over */
+	XactSystemTimeTold = true;
+	PG_RETURN_TIMESTAMPTZ(XactSystemTime);
 }
 
 /*

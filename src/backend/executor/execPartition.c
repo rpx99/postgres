@@ -270,6 +270,21 @@ ExecFindPartition(ModifyTableState *mtstate,
 				  PartitionTupleRouting *proute,
 				  TupleTableSlot *slot, EState *estate)
 {
+	return ExecFindPartitionExtended(mtstate, rootResultRelInfo, proute, slot,
+									 estate, false);
+}
+
+/*
+ * ExecFindPartitionExtended -- as above, but if missing_ok is true, return
+ * NULL if no leaf partition is found.
+ */
+ResultRelInfo *
+ExecFindPartitionExtended(ModifyTableState *mtstate,
+						  ResultRelInfo *rootResultRelInfo,
+						  PartitionTupleRouting *proute,
+						  TupleTableSlot *slot, EState *estate,
+						  bool missing_ok)
+{
 	PartitionDispatch *pd = proute->partition_dispatch_info;
 	Datum		values[PARTITION_MAX_KEYS];
 	bool		isnull[PARTITION_MAX_KEYS];
@@ -290,8 +305,12 @@ ExecFindPartition(ModifyTableState *mtstate,
 	 * First check the root table's partition constraint, if any.  No point in
 	 * routing the tuple if it doesn't belong in the root table itself.
 	 */
-	if (rootResultRelInfo->ri_RelationDesc->rd_rel->relispartition)
-		ExecPartitionCheck(rootResultRelInfo, slot, estate, true);
+	if (rootResultRelInfo->ri_RelationDesc->rd_rel->relispartition &&
+		!ExecPartitionCheck(rootResultRelInfo, slot, estate, !missing_ok))
+	{
+		MemoryContextSwitchTo(oldcxt);
+		return NULL;
+	}
 
 	/* start with the root partitioned table */
 	dispatch = pd[0];
@@ -324,6 +343,12 @@ ExecFindPartition(ModifyTableState *mtstate,
 			(partidx = get_partition_for_tuple(dispatch, values, isnull)) < 0)
 		{
 			char	   *val_desc;
+
+			if (missing_ok)
+			{
+				rri = NULL;
+				break;
+			}
 
 			val_desc = ExecBuildSlotPartitionKeyDescription(rel,
 															values, isnull, 64);
@@ -479,7 +504,11 @@ ExecFindPartition(ModifyTableState *mtstate,
 					slot = rootslot;
 			}
 
-			ExecPartitionCheck(rri, slot, estate, true);
+			if (!ExecPartitionCheck(rri, slot, estate, !missing_ok))
+			{
+				rri = NULL;
+				break;
+			}
 		}
 	}
 

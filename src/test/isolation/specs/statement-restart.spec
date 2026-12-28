@@ -87,7 +87,7 @@ step s2cte	{ WITH w AS (UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' 
 step s2first	{ INSERT INTO prices VALUES (3, 5, '2020-01-01', '2030-01-01'); }
 step s2stable	{ UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 AND current_price(id) > 0 RETURNING current_price(id), price; }
 step s2plain	{ UPDATE plain SET x = x || '+s2'; }
-step s2view	{ UPDATE plain_view SET x = x || '+s2'; }
+step s2view	{ UPDATE plain_view SET x = x || '+s2' WHERE id = 2; }
 step s2repl	{ INSERT INTO plain VALUES (2, '2022-01-01', '2023-01-01', 's2') ON OVERLAP REPLACE; }
 step s2repl2	{ INSERT INTO plain VALUES (1, '2022-01-01', '2023-01-01', 's2'), (2, '2022-01-01', '2023-01-01', 's2') ON OVERLAP REPLACE; }
 step s2c	{ COMMIT; }
@@ -143,5 +143,5 @@ permutation s1b s1plain s2repl2 s1c plain audit
 permutation s1skipr s1b s1plain s2plain s1c plain
 permutation s1skipw s1b s1plain s2plain s1c plain audit
 
-# A rule can also replace the command by a single one
+# It's no problem if a rule replaces the command by a single one
 permutation s1b s1plain s2view s1c plain

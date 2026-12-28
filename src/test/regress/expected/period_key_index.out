@@ -553,6 +553,129 @@ CREATE TABLE fk2 (pid int, p daterange,
 ERROR:  could not identify an overlaps operator for foreign key
 DETAIL:  Could not translate compare type 7 for operator family "range_ops" of access method "btree".
 DROP TABLE pk7, fk1, pk6;
+-- Snapshots that show rows that overlap, although that isn't possible anymore.
+-- A function in the query of a cursor looks at the table only later.
+CREATE TABLE pk8 (id int NOT NULL, f date NOT NULL, t date NOT NULL, x int, PERIOD FOR p (f, t));
+CREATE FUNCTION pk8_find(day date) RETURNS SETOF int LANGUAGE plpgsql STABLE AS
+  $$ BEGIN RETURN QUERY SELECT x FROM pk8 WHERE id = 1 AND p @> day; END $$;
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+INSERT INTO pk8 VALUES (1, '2020-01-01', '2020-01-10', 1), (1, '2020-01-05', '2020-01-07', 2);
+BEGIN;
+DECLARE c CURSOR FOR SELECT * FROM pk8_find('2020-01-08');
+DELETE FROM pk8 WHERE x = 1;
+ALTER TABLE pk8 ADD PRIMARY KEY (id, p WITHOUT OVERLAPS);
+DECLARE c2 CURSOR FOR SELECT * FROM pk8_find('2020-01-06');
+FETCH ALL FROM c;
+ pk8_find 
+----------
+        1
+(1 row)
+
+FETCH ALL FROM c2;
+ pk8_find 
+----------
+        2
+(1 row)
+
+COMMIT;
+TRUNCATE pk8;
+INSERT INTO pk8 VALUES (1, '2020-01-01', '2020-01-03', 1), (1, '2020-01-10', '2020-01-12', 2);
+CREATE FUNCTION pk8_trigger() RETURNS trigger LANGUAGE plpgsql AS $$
+  DECLARE c refcursor := 'c';
+  BEGIN
+    IF NEW.x = 1 THEN
+      OPEN c FOR SELECT * FROM pk8_find('2020-01-20');
+      UPDATE pk8 SET f = '2020-02-01', t = '2020-02-03' WHERE x = 2;
+    END IF;
+    RETURN NULL;
+  END $$;
+CREATE TRIGGER "A" AFTER UPDATE ON pk8 FOR EACH ROW EXECUTE FUNCTION pk8_trigger();
+BEGIN;
+-- The trigger moves the second row out of the way, before the key is checked
+UPDATE pk8 SET t = '2020-01-30' WHERE x = 1;
+FETCH ALL FROM c;
+ pk8_find 
+----------
+        1
+(1 row)
+
+COMMIT;
+-- Rows that were rolled back or deleted before they were checked don't make
+-- queries slower
+CREATE FUNCTION pk8_filtered() RETURNS SETOF text LANGUAGE plpgsql AS $$
+  DECLARE line text;
+  BEGIN
+    FOR line IN EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF, BUFFERS OFF)
+      SELECT x FROM pk8 WHERE id = 5 AND p @> date '2021-05-15'
+    LOOP
+      IF line ~ '(Scan|Removed)' THEN RETURN NEXT line; END IF;
+    END LOOP;
+  END $$;
+INSERT INTO pk8 SELECT 5, date '2020-01-01' + i, date '2020-01-02' + i, i FROM generate_series(0, 999) i;
+ANALYZE pk8;
+DROP TRIGGER "A" ON pk8;
+BEGIN;
+SAVEPOINT s;
+UPDATE pk8 SET f = '2020-01-01', t = '2020-03-01' WHERE id = 1 AND x = 1;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk8_pkey"
+DETAIL:  Key (id, p)=(1, [2020-01-01,2020-03-01)) conflicts with existing key (id, p)=(1, [2020-02-01,2020-02-03)).
+ROLLBACK TO s;
+SELECT * FROM pk8_filtered();
+                             pk8_filtered                             
+----------------------------------------------------------------------
+ Index Scan Backward using pk8_pkey on pk8 (actual rows=1.00 loops=1)
+(1 row)
+
+INSERT INTO pk8 VALUES (1, '2020-01-10', '2020-01-12', 3) ON OVERLAP REPLACE;
+SELECT * FROM pk8_filtered();
+                             pk8_filtered                             
+----------------------------------------------------------------------
+ Index Scan Backward using pk8_pkey on pk8 (actual rows=1.00 loops=1)
+(1 row)
+
+ROLLBACK;
+CREATE TABLE pk9 (id int NOT NULL, f date NOT NULL, t date NOT NULL, x int, PERIOD FOR p (f, t),
+  CONSTRAINT pk9_key UNIQUE (id, p WITHOUT OVERLAPS) DEFERRABLE);
+INSERT INTO pk9 VALUES (1, '2020-01-01', '2020-01-10', 1);
+BEGIN;
+SET CONSTRAINTS pk9_key DEFERRED;
+INSERT INTO pk9 VALUES (1, '2020-01-05', '2020-01-15', 2);
+SAVEPOINT s;
+DELETE FROM pk9 WHERE x = 2;
+SET CONSTRAINTS pk9_key IMMEDIATE;
+ROLLBACK TO s;
+INSERT INTO pk9 VALUES (1, '2020-01-20', '2020-01-25', 3);
+SET CONSTRAINTS pk9_key IMMEDIATE;  -- fail
+ERROR:  conflicting key value violates exclusion constraint "pk9_key"
+DETAIL:  Key (id, p)=(1, [2020-01-05,2020-01-15)) conflicts with existing key (id, p)=(1, [2020-01-01,2020-01-10)).
+ROLLBACK;
+DROP TABLE pk9;
+-- Of several conditions, search for the most selective one
+EXPLAIN (COSTS OFF) SELECT x FROM pk8
+  WHERE id = 5 AND p && daterange('2020-01-01', '2022-01-01') AND p @> date '2021-05-15';
+                                      QUERY PLAN                                       
+---------------------------------------------------------------------------------------
+ Index Scan Backward using pk8_pkey on pk8
+   Index Cond: (id = 5)
+   Overlap Cond: (p @> '2021-05-15'::date)
+   Filter: ((p && '[2020-01-01,2022-01-01)'::daterange) AND (p @> '2021-05-15'::date))
+(4 rows)
+
+-- No row overlaps a null
+SELECT * FROM (VALUES (1, NULL::daterange), (2, '[2020-01-15,2020-01-16)'), (3, NULL)) AS o (n, r)
+  LEFT JOIN LATERAL (SELECT x FROM pk8 WHERE id = 1 AND p && o.r OFFSET 0) s ON true;
+ n |            r            | x 
+---+-------------------------+---
+ 1 |                         |  
+ 2 | [2020-01-15,2020-01-16) | 1
+ 3 |                         |  
+(3 rows)
+
+RESET enable_seqscan;
+RESET enable_bitmapscan;
+DROP TABLE pk8;
+DROP FUNCTION pk8_find, pk8_trigger, pk8_filtered;
 DROP TABLE pk1;
 DROP FUNCTION pk1_trigger();
 RESET datestyle;

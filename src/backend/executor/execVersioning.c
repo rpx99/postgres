@@ -1406,6 +1406,42 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 		return versioning->newstart;
 	}
 
+	/*
+	 * Conflicts between the key and the history can be avoided as long as
+	 * nobody has made use of our system time, by taking a new one.
+	 */
+	if (estate->es_versioning_start == 0 &&
+		!(cmdtype == CMD_UPDATE && versioning->own))
+	{
+		if (cmdtype == CMD_UPDATE)
+			ReleaseSystemTimeUse(versioning->timeuse);
+		if (SystemTimeIsStale())
+		{
+			TimestampTz last = 0;
+
+			foreach_ptr(HistoryKey, key, versioning->history->keys)
+			{
+				TimestampTz latest;
+
+				if (cmdtype == CMD_UPDATE &&
+					KeyIsUnchanged(key, versioning->oldslot, slot))
+					continue;
+				latest = LatestHistoryEnd(versioning->history, key, slot,
+										  PeekSystemTime());
+				last = Max(last, latest);
+			}
+			if (last != 0)
+				(void) RenewSystemTime(last);
+		}
+		if (cmdtype == CMD_UPDATE && versioning->timeuse != 0)
+		{
+			TimestampTz systemtime = GetSystemTime();
+
+			versioning->timeuse = GetSystemTimeUses();
+			versioning->newstart = Max(versioning->newstart, systemtime);
+		}
+	}
+
 	if (cmdtype == CMD_UPDATE)
 		start = versioning->newstart;
 	else if (estate->es_versioning_start != 0)
