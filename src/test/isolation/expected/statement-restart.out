@@ -428,3 +428,54 @@ msg|count
 ---+-----
 (0 rows)
 
+
+starting permutation: s1skipr s1b s1plain s2plain s1c plain
+step s1skipr: CREATE TRIGGER s BEFORE UPDATE ON plain FOR EACH ROW EXECUTE FUNCTION skip_read();
+step s1b: BEGIN;
+step s1plain: UPDATE plain SET x = 's1' WHERE id = 2;
+step s2plain: UPDATE plain SET x = x || '+s2'; <waiting ...>
+step s1c: COMMIT;
+step s2plain: <... completed>
+step plain: SELECT id, a, b, x FROM plain ORDER BY id, a;
+id|         a|         b|x    
+--+----------+----------+-----
+ 1|01-01-2020|01-01-2030|old  
+ 2|01-01-2020|01-01-2030|s1+s2
+(2 rows)
+
+
+starting permutation: s1skipw s1b s1plain s2plain s1c plain audit
+step s1skipw: CREATE TRIGGER s BEFORE UPDATE ON plain FOR EACH ROW EXECUTE FUNCTION skip_write();
+step s1b: BEGIN;
+step s1plain: UPDATE plain SET x = 's1' WHERE id = 2;
+step s2plain: UPDATE plain SET x = x || '+s2'; <waiting ...>
+step s1c: COMMIT;
+step s2plain: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step plain: SELECT id, a, b, x FROM plain ORDER BY id, a;
+id|         a|         b|x  
+--+----------+----------+---
+ 1|01-01-2020|01-01-2030|old
+ 2|01-01-2020|01-01-2030|s1 
+(2 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg|count
+---+-----
+(0 rows)
+
+
+starting permutation: s1b s1plain s2view s1c plain
+step s1b: BEGIN;
+step s1plain: UPDATE plain SET x = 's1' WHERE id = 2;
+step s2view: UPDATE plain_view SET x = x || '+s2'; <waiting ...>
+step s1c: COMMIT;
+step s2view: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step plain: SELECT id, a, b, x FROM plain ORDER BY id, a;
+id|         a|         b|x  
+--+----------+----------+---
+ 1|01-01-2020|01-01-2030|old
+ 2|01-01-2020|01-01-2030|s1 
+(2 rows)
+

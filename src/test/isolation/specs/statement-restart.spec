@@ -44,13 +44,21 @@ setup
   CREATE TABLE plain (id int, a date, b date, x text, PERIOD FOR valid_at (a, b),
     PRIMARY KEY (id, valid_at WITHOUT OVERLAPS));
   INSERT INTO plain VALUES (1, '2020-01-01', '2030-01-01', 'old'), (2, '2020-01-01', '2030-01-01', 'old');
+  CREATE FUNCTION skip_read() RETURNS trigger LANGUAGE plpgsql STABLE AS $$
+    BEGIN IF OLD.id = 1 AND (SELECT count(*) FROM plain) > 0 THEN RETURN NULL; END IF; RETURN NEW; END $$;
+  CREATE FUNCTION skip_write() RETURNS trigger LANGUAGE plpgsql STABLE AS $$
+    DECLARE v int; BEGIN IF OLD.id = 1 THEN SELECT writes(1) INTO v; RETURN NULL; END IF; RETURN NEW; END $$;
+  CREATE VIEW plain_view AS SELECT * FROM plain;
+  CREATE RULE r AS ON UPDATE TO plain_view DO INSTEAD UPDATE plain SET x = NEW.x WHERE id = OLD.id;
   CREATE TRIGGER t AFTER INSERT ON plain FOR EACH STATEMENT EXECUTE FUNCTION stmt_trig();
 }
 
 teardown
 {
+  DROP VIEW plain_view;
   DROP TABLE prices, audit, plain;
-  DROP FUNCTION writes, change, change_sql, stmt_trig, notice_trig, current_price;
+  DROP FUNCTION writes, change, change_sql, stmt_trig, notice_trig, current_price,
+    skip_read, skip_write;
 }
 
 session s1
@@ -58,6 +66,8 @@ step s1b	{ BEGIN; }
 step s1upd	{ UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1; }
 step s1upd2	{ UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2; }
 step s1plain	{ UPDATE plain SET x = 's1' WHERE id = 2; }
+step s1skipr	{ CREATE TRIGGER s BEFORE UPDATE ON plain FOR EACH ROW EXECUTE FUNCTION skip_read(); }
+step s1skipw	{ CREATE TRIGGER s BEFORE UPDATE ON plain FOR EACH ROW EXECUTE FUNCTION skip_write(); }
 step s1notice	{ CREATE TRIGGER t BEFORE UPDATE ON prices FOR EACH STATEMENT EXECUTE FUNCTION notice_trig(); }
 step s1c	{ COMMIT; }
 step s1after	{ CREATE TRIGGER t AFTER UPDATE ON prices FOR EACH STATEMENT EXECUTE FUNCTION stmt_trig(); }
@@ -76,6 +86,8 @@ step s2exec	{ EXECUTE p(1); }
 step s2cte	{ WITH w AS (UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING price) SELECT * FROM w; }
 step s2first	{ INSERT INTO prices VALUES (3, 5, '2020-01-01', '2030-01-01'); }
 step s2stable	{ UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 AND current_price(id) > 0 RETURNING current_price(id), price; }
+step s2plain	{ UPDATE plain SET x = x || '+s2'; }
+step s2view	{ UPDATE plain_view SET x = x || '+s2'; }
 step s2repl	{ INSERT INTO plain VALUES (2, '2022-01-01', '2023-01-01', 's2') ON OVERLAP REPLACE; }
 step s2repl2	{ INSERT INTO plain VALUES (1, '2022-01-01', '2023-01-01', 's2'), (2, '2022-01-01', '2023-01-01', 's2') ON OVERLAP REPLACE; }
 step s2c	{ COMMIT; }
@@ -125,3 +137,11 @@ permutation s1notice s1b s1upd s2both s1c show check
 # inserted at the end, but then it's too late to start over.
 permutation s1b s1plain s2repl s1c plain audit
 permutation s1b s1plain s2repl2 s1c plain audit
+
+# A row trigger that skips the first row: it can start over if the trigger only
+# reads, but not if it has called something that writes
+permutation s1skipr s1b s1plain s2plain s1c plain
+permutation s1skipw s1b s1plain s2plain s1c plain audit
+
+# A rule can also replace the command by a single one
+permutation s1b s1plain s2view s1c plain
