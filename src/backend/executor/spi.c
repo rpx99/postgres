@@ -2717,7 +2717,8 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 				 * If the snapshot is ours and nobody else needs it, the
 				 * command can be run again with a newer one.
 				 */
-				if (pushed_active_snap && fire_triggers &&
+				if (pushed_active_snap && snapshot == InvalidSnapshot &&
+					fire_triggers &&
 					list_length(stmt_list) == 1)
 					eflags |= ExecRestartFlag(stmt, dest);
 

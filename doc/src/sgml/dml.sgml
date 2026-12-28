@@ -431,9 +431,13 @@ DELETE FROM products
 
   <para>
    A command that is started over evaluates its expressions again, including
-   volatile functions.  It is not started over if it has already changed a row,
-   or if it has called a function or a trigger that ran SQL commands, if it has
-   a data-modifying <literal>WITH</literal> query, or if it uses
+   volatile functions, and fires triggers again that have been fired before it
+   ran into the change.  For example, a notice raised by such a trigger can
+   appear twice, and a session-level advisory lock can be taken twice if the
+   command calls <function>pg_advisory_lock</function> directly.  The command
+   is not started over if it has already changed a row, if it has called a
+   trigger or a volatile function that ran SQL commands, if it has a
+   data-modifying <literal>WITH</literal> query, or if it uses
    <literal>WHERE CURRENT OF</literal>.  The same is true if the command is part
    of a rule or of a function written in SQL, or belongs to a referential
    action.

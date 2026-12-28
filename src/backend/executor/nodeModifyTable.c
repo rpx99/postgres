@@ -1093,6 +1093,7 @@ ExecInsert(ModifyTableContext *context,
 	if (ExecSystemTimeSource(resultRelInfo) == SYSTEM_TIME_IMPORTED &&
 		ExecVersioningImportOldVersion(resultRelInfo, estate, slot))
 	{
+		estate->es_changed = true;
 		if (canSetTag)
 			(estate->es_processed)++;
 		return NULL;
@@ -1267,6 +1268,7 @@ ExecInsert(ModifyTableContext *context,
 															   resultRelInfo,
 															   slot,
 															   planSlot);
+		estate->es_changed = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -2629,6 +2631,7 @@ ExecBatchInsert(ModifyTableState *mtstate,
 																  slots,
 																  planSlots,
 																  &numInserted);
+	estate->es_changed = true;
 
 	/*
 	 * XXX An FDW may report more rows than we gave it, which would lead to
@@ -2933,6 +2936,7 @@ ExecDelete(ModifyTableContext *context,
 															   resultRelInfo,
 															   slot,
 															   context->planSlot);
+		estate->es_changed = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -3949,6 +3953,7 @@ ExecUpdate(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 															   resultRelInfo,
 															   slot,
 															   context->planSlot);
+		estate->es_changed = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -6365,6 +6370,12 @@ ExecModifyTable(PlanState *pstate)
 	 */
 	if (node->mt_onOverlap)
 		ExecInsertReplaceLeftovers(&context);
+
+	/*
+	 * It's too late to start over now.  If there are any leftovers, we have
+	 * deleted the rows that they belong to.
+	 */
+	Assert(!estate->es_restart);
 
 	/*
 	 * We're done, but fire AFTER STATEMENT triggers before exiting.

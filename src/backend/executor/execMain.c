@@ -666,6 +666,13 @@ ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
  * the next command inside of a function has got another one.  Queries that
  * don't change anything have that effect too if the function is volatile, but
  * that's just a missed opportunity.
+ *
+ * Effects that leave no trace in the command counter, such as notices or
+ * session-level advisory locks taken by a function written in C, happen again.
+ * That's the same as for volatile functions in the command itself, and is
+ * documented.
+ *
+ * WHERE CURRENT OF clears the flag in TidExprListCreate().
  */
 bool
 ExecRequestRestart(EState *estate)
