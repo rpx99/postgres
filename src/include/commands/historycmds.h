@@ -31,7 +31,8 @@ extern void AtEOXact_HistoryChanges(void);
 extern void TransferHistoryErasures(Oid fromrelid, Oid torelid, bool copy);
 
 /* in historycheck.c */
-extern void CheckSystemVersioning(Oid relid, Oid histrelid, bool keys);
+extern void CheckSystemVersioning(Oid relid, Oid histrelid, bool keys,
+								  bool extrarow);
 extern bool HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid);
 
 #endif							/* HISTORYCMDS_H */

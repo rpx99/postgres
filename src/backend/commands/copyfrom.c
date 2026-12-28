@@ -1575,7 +1575,7 @@ CopyFrom(CopyFromState cstate)
 				 relid);
 		CommandCounterIncrement();
 		CheckSystemVersioning(relid, versioning.svhistrelid,
-							  versioning.svvalid);
+							  versioning.svvalid, versioning.svextrarow);
 	}
 
 	return processed;
@@ -1591,7 +1591,7 @@ CheckSystemTimeColumns(CopyFromState cstate)
 	Relation	rel = cstate->rel;
 	FormData_pg_period period;
 	bool		has_start = false;
-	bool		has_end = false;
+	AttrNumber	other = InvalidAttrNumber;
 
 	/* Everything is an old version there, see CopyFrom() */
 	if (rel->rd_rel->relversioning == RELVERSIONING_HISTORY)
@@ -1606,13 +1606,16 @@ CheckSystemTimeColumns(CopyFromState cstate)
 	foreach_int(attnum, cstate->attnumlist)
 	{
 		has_start |= (attnum == period.perstart);
-		has_end |= (attnum == period.perend);
+		if (attnum != period.perstart &&
+			(other == InvalidAttrNumber || attnum == period.perend) &&
+			IsSystemTimeOrRecordedColumn(rel, attnum))
+			other = attnum;
 	}
-	if (has_end && !has_start)
+	if (other != InvalidAttrNumber && !has_start)
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("column \"%s\" cannot be given without column \"%s\"",
-						get_attname(period.perrelid, period.perend, false),
+						get_attname(period.perrelid, other, false),
 						get_attname(period.perrelid, period.perstart, false))));
 	cstate->system_times = has_start;
 }

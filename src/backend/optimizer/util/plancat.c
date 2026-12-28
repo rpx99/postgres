@@ -2750,10 +2750,16 @@ get_dependent_generated_columns(PlannerInfo *root, Index rti,
 
 	if (constr && constr->has_generated_stored)
 	{
-		/* the start of system time changes with every update */
+		/*
+		 * The start of system time changes with every update, and so does
+		 * what we record about the change.
+		 */
 		for (int i = 0; i < tupdesc->natts; i++)
 		{
-			if (TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			char		attgenerated = TupleDescAttr(tupdesc, i)->attgenerated;
+
+			if (attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+				ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated))
 				dependentCols = bms_add_member(dependentCols,
 											   i + 1 - FirstLowInvalidHeapAttributeNumber);
 		}

@@ -34,6 +34,7 @@
 #include "catalog/pg_system_versioning.h"
 #include "catalog/pg_type.h"
 #include "commands/publicationcmds.h"
+#include "commands/tablecmds.h"
 #include "funcapi.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -569,7 +570,8 @@ GetTopMostAncestorInPublication(Oid puboid, List *ancestors, int *ancestor_level
 
 /*
  * Adds the column for the start of system time to a set of columns to be
- * published.  It goes along with the history.
+ * published, and those that record who has changed a row and how.  They go
+ * along with the history.
  */
 Bitmapset *
 pub_add_row_start_column(Relation rel, Bitmapset *columns)
@@ -581,8 +583,9 @@ pub_add_row_start_column(Relation rel, Bitmapset *columns)
 		Form_pg_attribute att = TupleDescAttr(desc, i);
 
 		if (!att->attisdropped &&
-			att->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
-			return bms_add_member(columns, att->attnum);
+			(att->attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+			 ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated)))
+			columns = bms_add_member(columns, att->attnum);
 	}
 
 	return columns;
@@ -803,6 +806,14 @@ pub_collist_validate(Relation targetrel, List *columns)
 					errmsg("cannot use system time column \"%s\" in publication column list",
 						   colname),
 					errdetail("System time is published together with the history."));
+
+		if (ATTRIBUTE_GENERATED_IS_RECORDED(TupleDescAttr(tupdesc, attnum - 1)->attgenerated))
+			ereport(ERROR,
+					errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+					errmsg("cannot use column \"%s\" that is %s in publication column list",
+						   colname,
+						   GetGeneratedKindName(TupleDescAttr(tupdesc, attnum - 1)->attgenerated)),
+					errdetail("Such columns are published together with the history."));
 
 		if (TupleDescAttr(tupdesc, attnum - 1)->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
 			ereport(ERROR,
@@ -2108,7 +2119,8 @@ pg_get_publication_tables(FunctionCallInfo fcinfo, ArrayType *pubnames,
 				if (att->attisdropped)
 					continue;
 
-				if (att->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+				if (att->attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+					ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated))
 				{
 					if (!with_history)
 						continue;

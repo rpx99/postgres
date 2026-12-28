@@ -167,6 +167,7 @@ typedef struct ReplacedRow
 	List	   *remaining;		/* list of range Datums */
 	TimestampTz start;			/* start of system time for them, if the table
 								 * has system versioning */
+	char		operation;		/* what to record about them */
 } ReplacedRow;
 
 /*
@@ -252,9 +253,9 @@ static void ExecCheckNoOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot);
 static void ExecOverlapConflict(ModifyTableContext *context,
-											ResultRelInfo *resultRelInfo,
-											TupleTableSlot *slot,
-											TupleTableSlot *existing);
+								ResultRelInfo *resultRelInfo,
+								TupleTableSlot *slot,
+								TupleTableSlot *existing);
 static void ExecForPortionOfCheckAmbiguous(ModifyTableState *mtstate,
 										   ResultRelInfo *resultRelInfo,
 										   ItemPointer tupleid);
@@ -368,7 +369,7 @@ ExecCheckPlanOutput(Relation resultRel, List *targetList, bool systemTimes)
 		}
 		else if (attr->attgenerated &&
 				 !(systemTimes &&
-				   IsSystemTimeColumn(resultRel, attr->attnum)))
+				   IsSystemTimeOrRecordedColumn(resultRel, attr->attnum)))
 		{
 			/*
 			 * For a generated column, the planner will have inserted a null
@@ -612,9 +613,10 @@ ExecInitGenerated(ResultRelInfo *resultRelInfo,
 
 			/*
 			 * The start of system time has no expression, and it changes with
-			 * every update.
+			 * every update.  So does what we record about the change.
 			 */
-			if (attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			if (attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+				ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated))
 			{
 				ri_NumGeneratedNeeded++;
 				if (cmdtype == CMD_UPDATE)
@@ -707,6 +709,7 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	bool	   *nulls;
 	int			rowstart = -1;
 	int			rowend = -1;
+	bool		recorded = false;
 	SystemTimeSource timesource = ExecSystemTimeSource(resultRelInfo);
 	NullableDatum givenstart = {0};
 
@@ -787,6 +790,11 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 		}
 		else
 		{
+			/* This includes the values of recorded columns if they are given */
+			if (attr->attgenerated &&
+				ATTRIBUTE_GENERATED_IS_RECORDED(TupleDescAttr(tupdesc, i)->attgenerated))
+				recorded = true;
+
 			if (!nulls[i])
 				values[i] = datumCopy(slot->tts_values[i], attr->attbyval, attr->attlen);
 		}
@@ -818,6 +826,8 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 		slot->tts_values[rowstart] = TimestampTzGetDatum(start);
 		slot->tts_isnull[rowstart] = false;
 	}
+	if (recorded && timesource == SYSTEM_TIME_GENERATED)
+		ExecVersioningRecordChange(resultRelInfo, estate, slot, cmdtype);
 	ExecMaterializeSlot(slot);
 
 	MemoryContextSwitchTo(oldContext);
@@ -1317,7 +1327,8 @@ ExecInsert(ModifyTableContext *context,
 
 				/* A conflict with the history can require an even later one */
 				start = ExecVersioningGetRowStart(resultRelInfo, estate, slot);
-				ExecVersioningBeginReplace(estate, Max(start, adjusttime));
+				ExecVersioningBeginReplace(estate, Max(start, adjusttime),
+										   '\0');
 				ExecComputeStoredGenerated(resultRelInfo, estate, slot,
 										   CMD_INSERT);
 				ExecVersioningEndReplace(estate);
@@ -1784,6 +1795,8 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 	ForPortionOfTarget *target = mtstate->mt_forPortionOfTarget;
 	ForPortionOfState *fpoState = resultRelInfo->ri_forPortionOf;
 	TupleTableSlot *oldtupleSlot = fpoState->fp_Existing;
+	bool		versioned = RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc) &&
+		!resultRelInfo->ri_eraseHistory;
 	List	   *leftovers;
 
 	/* Remember the row for ExecForPortionOfCheckAmbiguous. */
@@ -1840,16 +1853,17 @@ ExecForPortionOfLeftovers(ModifyTableContext *context,
 			target->fpt_haveLeftovers = true;
 		}
 
-		if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-		{
-			ExecVersioningBeginReplace(context->estate,
-									   ExecVersioningChangeTime(resultRelInfo));
-			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
-			ExecVersioningEndReplace(context->estate);
-		}
-		else
-			ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
+		ExecVersioningBeginReplace(context->estate,
+								   versioned ?
+								   ExecVersioningChangeTime(resultRelInfo) : 0,
+								   ExecVersioningChangeOperation(resultRelInfo));
+		ExecInsertLeftover(context, resultRelInfo, oldtupleSlot, leftover);
+		ExecVersioningEndReplace(context->estate);
 	}
+
+	/* If nothing is left, the row has been deleted after all */
+	if (mtstate->operation == CMD_DELETE && leftovers == NIL && versioned)
+		ExecVersioningSaveDeletion(resultRelInfo, context->estate);
 
 	list_free_deep(leftovers);
 }
@@ -2257,6 +2271,7 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 			row->start = 0;
 			if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
 				row->start = ExecVersioningChangeTime(resultRelInfo);
+			row->operation = ExecVersioningChangeOperation(resultRelInfo);
 
 			oldRange = slot_getattr(existing, fpoState->fp_rangeAttno, &isnull);
 			Assert(!isnull);
@@ -2337,7 +2352,8 @@ ExecInsertReplaceLeftovers(ModifyTableContext *context)
 			 * The system time can have been adjusted since we deleted the
 			 * row, but what is left of it must go on without a gap.
 			 */
-			ExecVersioningBeginReplace(context->estate, row->start);
+			ExecVersioningBeginReplace(context->estate, row->start,
+									   row->operation);
 			ExecInsertLeftover(context, resultRelInfo, existing, leftover);
 			ExecVersioningEndReplace(context->estate);
 		}
@@ -2785,7 +2801,18 @@ ExecDeleteAct(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		estate->es_changed = true;
 
 	if (versioned && result == TM_Ok)
+	{
 		ExecVersioningSaveOldRow(resultRelInfo, estate);
+
+		/*
+		 * Is it a deletion from the point of view of the user?  If it is for
+		 * a portion of a range, ExecForPortionOfLeftovers() will find out.
+		 */
+		if (!changingPart &&
+			context->mtstate->mt_onOverlap == NULL &&
+			context->mtstate->mt_forPortionOfTarget == NULL)
+			ExecVersioningSaveDeletion(resultRelInfo, estate);
+	}
 
 	return result;
 }
@@ -3332,7 +3359,8 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 
 	if (ExecVersioningAdjusts(resultRelInfo, estate))
 		ExecVersioningBeginReplace(estate,
-								   ExecPrepareMove(context, resultRelInfo, slot));
+								   ExecPrepareMove(context, resultRelInfo, slot),
+								   '\0');
 
 	/*
 	 * Row movement, part 1.  Delete the tuple, but skip RETURNING processing.
@@ -3412,20 +3440,19 @@ ExecCrossPartitionUpdate(ModifyTableContext *context,
 									 mtstate->mt_root_tuple_slot);
 
 	/* Tuple routing starts from the root table. */
-	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-		ExecVersioningBeginReplace(estate,
-								   ExecVersioningChangeTime(resultRelInfo));
+	ExecVersioningBeginReplace(estate,
+							   RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc) ?
+							   ExecVersioningChangeTime(resultRelInfo) : 0,
+							   ExecVersioningChangeOperation(resultRelInfo));
 	context->cpUpdateReturningSlot =
 		ExecInsert(context, mtstate->rootResultRelInfo, slot, canSetTag,
 				   inserted_tuple, insert_destrel);
-	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
-	{
-		ExecVersioningEndReplace(estate);
+	ExecVersioningEndReplace(estate);
 
-		/* The old row has ended, even if a trigger has suppressed the new one */
+	/* The old row has ended, even if a trigger has suppressed the new one */
+	if (RelationIsSystemVersioned(resultRelInfo->ri_RelationDesc))
 		ExecVersioningAdjustTime(resultRelInfo,
 								 ExecVersioningChangeTime(resultRelInfo));
-	}
 
 	/*
 	 * Insert temporal leftovers in FOR PORTION OF.  This can reuse the slots

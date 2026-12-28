@@ -569,6 +569,10 @@ static ObjectAddress ATExecDropExpression(Relation rel, const char *colName, boo
 static PeriodDef *makePeriodDefFromCatalog(Form_pg_period perform);
 static ObjectAddress CreatePeriod(Relation rel, PeriodDef *def);
 static void CheckColumnNotInPeriod(Relation rel, const char *colName, bool bounds);
+static void CheckRecordedColumnType(const char *colname, Oid typid);
+static AttrNumber GetOperationColumn(Relation rel);
+static void CheckOperationColumnNotNeeded(Relation rel, AttrNumber attnum);
+static void AddExtraRowsForDeletions(List **wqueue, Relation rel);
 static void CheckConstraintNotInPeriod(Relation rel, Oid constraintOid);
 static void CheckInheritedPeriod(Relation child_rel, Relation parent_rel,
 								 bool ispartition);
@@ -583,6 +587,7 @@ static ObjectAddress ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *
 static void CheckVersioningPrivilege(Relation rel, AclMode mode);
 static void CheckHistoryRetentionAll(Oid histrelid);
 static void CheckRetentionForAttach(Relation rel, Relation attachrel);
+static void CheckExtraRowsForAttach(Relation rel, Relation attachrel);
 static ObjectAddress ATExecDropSystemVersioning(List **wqueue, Relation rel,
 												bool drop_history);
 static void CheckPartitionVersioning(Relation rel);
@@ -610,7 +615,8 @@ static ObjectAddress DefineHistoryIndex(Oid histrelid, IndexStmt *stmt,
 										bool adopt, bool skip_build);
 static ObjectAddress CreateHistoryKeyIndex(Relation rel, Oid histrelid,
 										   Oid indexoid, bool valid,
-										   bool adopt, bool skip_build);
+										   bool adopt, bool extrarow,
+										   bool skip_build);
 static void CreatePartitionHistoryIndexes(List **wqueue, List *partitions,
 										  Oid histrelid, bool adopt);
 static void SeparateHistoryTable(Oid relid, Relation histrel);
@@ -619,7 +625,7 @@ static void AttachPartitionHistory(List **wqueue, Relation partrel, List *partit
 static void DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 								   FormData_pg_system_versioning *versioning);
 static void CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid,
-								 bool adopt);
+								 bool adopt, bool extrarow);
 static void CreateHistoryFKIndexes(List **wqueue, Oid relid, bool adopt);
 static Oid	GetInternalHistoryIndex(const ObjectAddress *object);
 static Oid	GetInternalDependency(Oid classId, Oid objectId);
@@ -1592,6 +1598,18 @@ BuildDescForRelation(const List *columns)
 					 errmsg("column \"%s\" cannot be declared SETOF",
 							attname)));
 
+		if (ATTRIBUTE_GENERATED_IS_RECORDED(entry->generated))
+		{
+			CheckRecordedColumnType(attname, atttypid);
+			if (entry->is_unversioned)
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+						 errmsg("column \"%s\" that is %s cannot be %s",
+								attname,
+								GetGeneratedKindName(entry->generated),
+								"WITHOUT SYSTEM VERSIONING")));
+		}
+
 		TupleDescInitEntry(desc, attnum, attname,
 						   atttypid, atttypmod, attdim);
 		att = TupleDescAttr(desc, attnum - 1);
@@ -1619,6 +1637,52 @@ BuildDescForRelation(const List *columns)
 	TupleDescFinalize(desc);
 
 	return desc;
+}
+
+/*
+ * GetGeneratedKindName
+ *		Return the kind of a generated column for messages.
+ */
+const char *
+GetGeneratedKindName(char attgenerated)
+{
+	switch (attgenerated)
+	{
+		case ATTRIBUTE_GENERATED_STORED:
+			return "STORED";
+		case ATTRIBUTE_GENERATED_VIRTUAL:
+			return "VIRTUAL";
+		case ATTRIBUTE_GENERATED_ROW_START:
+			return "GENERATED ALWAYS AS ROW START";
+		case ATTRIBUTE_GENERATED_ROW_END:
+			return "GENERATED ALWAYS AS ROW END";
+		case ATTRIBUTE_GENERATED_SESSION_USER:
+			return "GENERATED ALWAYS AS (SESSION_USER)";
+		case ATTRIBUTE_GENERATED_CLIENT_USERID:
+			return "GENERATED ALWAYS AS (CURRENT CLIENT_USERID)";
+		case ATTRIBUTE_GENERATED_OPERATION:
+			return "GENERATED ALWAYS AS (DATA CHANGE OPERATION)";
+	}
+	elog(ERROR, "unrecognized kind of generated column: %d",
+		 (int) attgenerated);
+	return NULL;				/* keep compiler quiet */
+}
+
+/*
+ * CheckRecordedColumnType
+ *		Complain unless the type is good for a column that records who has
+ *		changed a row, or how.
+ *
+ * ExecVersioningRecordChange() knows how to make a value of these types.
+ */
+static void
+CheckRecordedColumnType(const char *colname, Oid typid)
+{
+	if (typid != TEXTOID && typid != VARCHAROID && typid != BPCHAROID)
+		ereport(ERROR,
+				(errcode(ERRCODE_DATATYPE_MISMATCH),
+				 errmsg("column \"%s\" must have type %s, %s or %s because it records who changes a row or how",
+						colname, "text", "character varying", "character")));
 }
 
 /*
@@ -3344,8 +3408,8 @@ MergeAttributes(List *columns, const List *supers, char relpersistence,
 								 errmsg("column \"%s\" inherits from generated column of different kind",
 										restdef->colname),
 								 errdetail("Parent column is %s, child column is %s.",
-										   coldef->generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
-										   restdef->generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+										   GetGeneratedKindName(coldef->generated),
+										   GetGeneratedKindName(restdef->generated))));
 
 					/*
 					 * Override the parent's default value for this column
@@ -3663,8 +3727,8 @@ MergeChildAttribute(List *inh_columns, int exist_attno, int newcol_attno, const 
 				 errmsg("column \"%s\" inherits from generated column of different kind",
 						inhdef->colname),
 				 errdetail("Parent column is %s, child column is %s.",
-						   inhdef->generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
-						   newdef->generated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+						   GetGeneratedKindName(inhdef->generated),
+						   GetGeneratedKindName(newdef->generated))));
 
 	/*
 	 * If new def has a default, override previous default
@@ -8377,6 +8441,16 @@ ATExecAddColumn(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		colDef = castNode(ColumnDef, (*cmd)->def);
 	}
 
+	if (ATTRIBUTE_GENERATED_IS_RECORDED(colDef->generated) &&
+		!GetSystemPeriod(myrelid, NULL))
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+				 errmsg("column \"%s\" can only be %s in a table with a system-time period",
+						colDef->colname,
+						GetGeneratedKindName(colDef->generated)),
+				 errhint("%s adds the system-time period with its columns.",
+						 "ALTER TABLE ... SET SYSTEM VERSIONING")));
+
 	/*
 	 * Regular inheritance children are independent enough not to inherit the
 	 * identity column from parent hence cannot recursively add identity
@@ -9762,6 +9836,11 @@ ATExecSetExpression(AlteredTableInfo *tab, Relation rel, const char *colName,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("column \"%s\" of relation \"%s\" is not a generated column",
 						colName, RelationGetRelationName(rel))));
+	if (ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated))
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("cannot set an expression for column \"%s\" that is %s",
+						colName, GetGeneratedKindName(attgenerated))));
 
 	if (attgenerated == ATTRIBUTE_GENERATED_VIRTUAL && attTup->attnotnull)
 		tab->verify_new_notnull = true;
@@ -9922,6 +10001,7 @@ ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMOD
 	AttrNumber	attnum;
 	Relation	attrelation;
 	Oid			attrdefoid;
+	bool		recorded;
 	ObjectAddress address;
 
 	attrelation = table_open(AttributeRelationId, RowExclusiveLock);
@@ -9972,6 +10052,9 @@ ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMOD
 		}
 	}
 
+	recorded = ATTRIBUTE_GENERATED_IS_RECORDED(attTup->attgenerated);
+	CheckOperationColumnNotNeeded(rel, attnum);
+
 	/*
 	 * Mark the column as no longer generated.  (The atthasdef flag needs to
 	 * get cleared too, but RemoveAttrDefault will handle that.)
@@ -9985,6 +10068,15 @@ ATExecDropExpression(Relation rel, const char *colName, bool missing_ok, LOCKMOD
 	heap_freetuple(tuple);
 
 	table_close(attrelation, RowExclusiveLock);
+
+	/* That's all if there is no expression */
+	if (recorded)
+	{
+		CommandCounterIncrement();
+		ObjectAddressSubSet(address, RelationRelationId,
+							RelationGetRelid(rel), attnum);
+		return address;
+	}
 
 	/*
 	 * Drop the dependency records of the GENERATED expression, in particular
@@ -10549,6 +10641,8 @@ ATExecDropColumn(List **wqueue, Relation rel, const char *colName,
 				(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
 				 errmsg("cannot drop inherited column \"%s\"",
 						colName)));
+
+	CheckOperationColumnNotNeeded(rel, attnum);
 
 	/*
 	 * Don't drop columns used in the partition key, either.  (If we let this
@@ -11144,6 +11238,22 @@ ATExecDropSystemPeriod(List **wqueue, Relation rel, DropBehavior behavior,
 	if (!GetSystemPeriod(relid, &period))
 		return false;
 
+	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (!att->attisdropped &&
+			ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated))
+			ereport(ERROR,
+					(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+					 errmsg("cannot drop the system-time period of table \"%s\" because column \"%s\" is %s",
+							RelationGetRelationName(rel),
+							NameStr(att->attname),
+							GetGeneratedKindName(att->attgenerated)),
+					 errhint("Use %s to turn it into an ordinary column first.",
+							 "ALTER TABLE ... ALTER COLUMN ... DROP EXPRESSION")));
+	}
+
 	colnames[0] = get_attname(relid, period.perstart, false);
 	colnames[1] = get_attname(relid, period.perend, false);
 	for (int i = 0; i < 2; i++)
@@ -11274,6 +11384,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	bool		adopt = false;
 	bool		partition = false;
 	bool		retention = false;
+	bool		extrarow = false;
 	char	   *timezone = NULL;
 	HistoryOptions options;
 	Oid			histrelid = InvalidOid;
@@ -11403,6 +11514,12 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						 errmsg("time zone \"%s\" not recognized", timezone)));
 			strlcpy(options.timezone, timezone, NAMEDATALEN);
 		}
+		else if (strcmp(defel->defname, "extra_row") == 0)
+		{
+			if (extrarow)
+				errorConflictingDefElem(defel, NULL);
+			extrarow = true;
+		}
 		else
 			elog(ERROR, "unrecognized system versioning option \"%s\"",
 				 defel->defname);
@@ -11413,18 +11530,33 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	if (partition || retention || timezone)
 		CheckHistoryOptions(&options);
 
+	/* Without that column, nothing would tell what this row is about */
+	if (extrarow && GetOperationColumn(rel) == InvalidAttrNumber)
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("%s requires a column that is %s",
+						"ON DELETE ADD EXTRA ROW",
+						GetGeneratedKindName(ATTRIBUTE_GENERATED_OPERATION))));
+
 	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT)
 	{
 		/* The only things that can be changed later on */
 		if ((conflict == NULL && !from && !partition && !retention &&
-			 timezone == NULL) ||
+			 timezone == NULL && !extrarow) ||
 			histrel != NULL || histspace != NULL || !valid)
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 errmsg("table \"%s\" already has system versioning",
 							RelationGetRelationName(rel)),
 					 errdetail("Only %s can be changed.",
-							   "TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, and HISTORY FROM")));
+							   "TIME CONFLICT, HISTORY RETENTION, HISTORY PARTITION, HISTORY TIME ZONE, HISTORY FROM, and ON DELETE ADD EXTRA ROW")));
+		if (extrarow && !options.extrarow)
+		{
+			options.extrarow = true;
+			AddExtraRowsForDeletions(wqueue, rel);
+			UpdateHistoryOptions(relid, &options);
+			CommandCounterIncrement();
+		}
 		if (partition || retention || timezone)
 		{
 			/* This can make old versions disappear, or keep them from it */
@@ -11448,6 +11580,7 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 		CacheInvalidateRelcache(rel);
 		return address;
 	}
+	options.extrarow = extrarow;
 
 	if (IsSystemRelation(rel))
 		ereport(ERROR,
@@ -11561,13 +11694,13 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 						 errmsg("cannot use an existing history table in a command that rewrites table \"%s\"",
 								RelationGetRelationName(rel)),
 						 errhint("Use separate ALTER TABLE commands.")));
-			CheckSystemVersioning(relid, histrelid, valid);
+			CheckSystemVersioning(relid, histrelid, valid, extrarow);
 		}
 		table_close(history, NoLock);
 	}
 	ObjectAddressSet(histaddress, RelationRelationId, histrelid);
 	recordDependencyOn(&histaddress, &address, DEPENDENCY_INTERNAL);
-	CreateHistoryIndexes(rel, histrelid, valid, adopt);
+	CreateHistoryIndexes(rel, histrelid, valid, adopt, extrarow);
 
 	StoreSystemVersioning(relid, histrelid, svconflict, valid,
 						  from ? svsince : GetSystemTime(), &options);
@@ -11590,6 +11723,106 @@ ATExecSetSystemVersioning(List **wqueue, AlteredTableInfo *tab, Relation rel,
 	InvokeObjectPostAlterHook(RelationRelationId, relid, 0);
 
 	return address;
+}
+
+/*
+ * GetOperationColumn
+ *		Return the number of a column that records what has happened to a row,
+ *		or InvalidAttrNumber if there is none.
+ */
+static AttrNumber
+GetOperationColumn(Relation rel)
+{
+	for (int i = 0; i < RelationGetNumberOfAttributes(rel); i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+
+		if (!att->attisdropped &&
+			att->attgenerated == ATTRIBUTE_GENERATED_OPERATION)
+			return att->attnum;
+	}
+	return InvalidAttrNumber;
+}
+
+/*
+ * CheckOperationColumnNotNeeded
+ *		Complain if the history needs a column to tell deletions from the rest.
+ */
+static void
+CheckOperationColumnNotNeeded(Relation rel, AttrNumber attnum)
+{
+	Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), attnum - 1);
+	HistoryOptions options;
+
+	if (att->attgenerated == ATTRIBUTE_GENERATED_OPERATION &&
+		rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		GetHistoryOptions(RelationGetRelid(rel), &options) &&
+		options.extrarow)
+		ereport(ERROR,
+				(errcode(ERRCODE_DEPENDENT_OBJECTS_STILL_EXIST),
+				 errmsg("cannot drop column \"%s\" or its expression because table \"%s\" has %s",
+						NameStr(att->attname), RelationGetRelationName(rel),
+						"ON DELETE ADD EXTRA ROW")));
+}
+
+/*
+ * AddExtraRowsForDeletions
+ *		Prepare the history of a table for extra rows that tell about deletions.
+ *
+ * Such a row has the same key and the same end of system time as the last
+ * version, so the index for the primary key can't be unique anymore.
+ */
+static void
+AddExtraRowsForDeletions(List **wqueue, Relation rel)
+{
+	Oid			relid = RelationGetRelid(rel);
+	Oid			histrelid = GetHistoryTable(relid);
+	bool		found = false;
+
+	/* Wait for those who are changing a partition directly */
+	foreach_oid(childrelid, find_all_inheritors(relid, AccessExclusiveLock, NULL))
+	{
+		/* Our caller has checked the table itself */
+		if (childrelid != relid)
+		{
+			Relation	childrel = table_open(childrelid, NoLock);
+
+			CheckAlterTableIsSafe(childrel);
+			table_close(childrel, NoLock);
+		}
+	}
+
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		ObjectAddress address;
+		ObjectAddress histaddress;
+		Relation	histindex;
+		bool		isunique;
+
+		ObjectAddressSet(address, RelationRelationId, indexoid);
+		ObjectAddressSet(histaddress, RelationRelationId,
+						 GetInternalHistoryIndex(&address));
+		if (!OidIsValid(histaddress.objectId))
+			continue;
+		histindex = index_open(histaddress.objectId, AccessExclusiveLock);
+		isunique = histindex->rd_index->indisunique;
+		index_close(histindex, NoLock);
+		if (!isunique)
+			continue;
+
+		deleteDependencyRecordsForSpecific(RelationRelationId,
+										   histaddress.objectId,
+										   DEPENDENCY_INTERNAL,
+										   RelationRelationId, indexoid);
+		CommandCounterIncrement();
+		performDeletion(&histaddress, DROP_RESTRICT, 0);
+		(void) CreateHistoryKeyIndex(rel, histrelid, indexoid, false, false,
+									 true,
+									 IsHistoryRewritten(*wqueue, histrelid));
+		found = true;
+	}
+	if (found)
+		(void) SetHistoryReplicaIdentity(relid, histrelid, false);
 }
 
 /*
@@ -12097,7 +12330,8 @@ ATDropHistoryColumns(List **wqueue, Relation rel, List *colnames,
  * ones correspond to the unique indexes of the table.
  */
 static void
-CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt)
+CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt,
+					 bool extrarow)
 {
 	Oid			relid = RelationGetRelid(rel);
 	FormData_pg_period period;
@@ -12109,7 +12343,7 @@ CreateHistoryIndexes(Relation rel, Oid histrelid, bool valid, bool adopt)
 
 	foreach_oid(indexoid, RelationGetIndexList(rel))
 		(void) CreateHistoryKeyIndex(rel, histrelid, indexoid, valid, adopt,
-									 false);
+									 extrarow, false);
 	(void) SetHistoryReplicaIdentity(relid, histrelid, false);
 
 	stmt = makeNode(IndexStmt);
@@ -12152,7 +12386,7 @@ makeHistoryIndexElem(char *colname, List *collation, List *opclass)
  */
 static ObjectAddress
 CreateHistoryKeyIndex(Relation rel, Oid histrelid, Oid indexoid, bool valid,
-					  bool adopt, bool skip_build)
+					  bool adopt, bool extrarow, bool skip_build)
 {
 	Oid			relid = RelationGetRelid(rel);
 	Relation	index = index_open(indexoid, AccessShareLock);
@@ -12223,9 +12457,9 @@ CreateHistoryKeyIndex(Relation rel, Oid histrelid, Oid indexoid, bool valid,
 	 * are for different times of an application-time period.  So the index
 	 * for the primary key can serve to identify the versions.  If the history
 	 * isn't known to be valid, that's the case only if there is such an index
-	 * already.
+	 * already.  The extra row for a deletion ends when the last version does.
 	 */
-	if ((valid || adopt) && index->rd_index->indisprimary)
+	if ((valid || adopt) && !extrarow && index->rd_index->indisprimary)
 	{
 		List	   *params = list_copy(stmt->indexParams);
 
@@ -12299,7 +12533,7 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 	 */
 	(void) CreateHistoryKeyIndex(rel, versioning.svhistrelid, indexoid,
 								 valid && !rel->rd_rel->relispartition,
-								 false, skip_build);
+								 false, versioning.svextrarow, skip_build);
 	if (valid && !rel->rd_rel->relispartition && IsPrimaryKeyIndex(indexoid))
 		(void) SetHistoryReplicaIdentity(versioning.svrelid, versioning.svhistrelid, false);
 
@@ -13034,12 +13268,17 @@ CreatePartitionHistoryIndexes(List **wqueue, List *partitions, Oid histrelid,
 	foreach_oid(partrelid, partitions)
 	{
 		Relation	partrel = table_open(partrelid, NoLock);
+		FormData_pg_system_versioning versioning;
 
+		if (!GetSystemVersioning(partrelid, &versioning))
+			elog(ERROR, "cache lookup failed for system versioning of relation %u",
+				 partrelid);
 		foreach_oid(indexoid, RelationGetIndexList(partrel))
 		{
 			if (!get_rel_relispartition(indexoid))
 				(void) CreateHistoryKeyIndex(partrel, histrelid, indexoid,
-											 false, adopt, false);
+											 false, adopt,
+											 versioning.svextrarow, false);
 		}
 		table_close(partrel, NoLock);
 
@@ -13378,6 +13617,30 @@ CheckRetentionForAttach(Relation rel, Relation attachrel)
 }
 
 /*
+ * CheckExtraRowsForAttach
+ *		Complain if deletions from a table that becomes a partition would no
+ *		longer be recorded.
+ */
+static void
+CheckExtraRowsForAttach(Relation rel, Relation attachrel)
+{
+	HistoryOptions options;
+
+	if (!GetHistoryOptions(RelationGetRelid(attachrel), &options) ||
+		!options.extrarow)
+		return;
+	if (GetHistoryOptions(RelationGetRelid(rel), &options) && options.extrarow)
+		return;
+
+	ereport(ERROR,
+			(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+			 errmsg("cannot attach table \"%s\" because it has %s, but table \"%s\" does not",
+					RelationGetRelationName(attachrel),
+					"ON DELETE ADD EXTRA ROW",
+					RelationGetRelationName(rel))));
+}
+
+/*
  * AttachPartitionHistory
  *		Merge the history of a table that has become a partition into that of
  *		the partitioned table.
@@ -13593,7 +13856,8 @@ DetachPartitionHistory(List **wqueue, Relation partrel, List *partqual,
 	table_close(histrel, NoLock);
 	table_close(roothistrel, NoLock);
 
-	CreateHistoryIndexes(partrel, histrelid, versioning->svvalid, false);
+	CreateHistoryIndexes(partrel, histrelid, versioning->svvalid, false,
+						 options.extrarow);
 	StoreSystemVersioning(partrelid, histrelid, versioning->svconflict,
 						  versioning->svvalid, versioning->svsince, &options);
 	CommandCounterIncrement();
@@ -19393,6 +19657,8 @@ ATPrepAlterColumnType(List **wqueue,
 	targetcollid = GetColumnDefCollation(pstate, def, targettype);
 
 	/* make sure datatype is legal for a column */
+	if (ATTRIBUTE_GENERATED_IS_RECORDED(attTup->attgenerated))
+		CheckRecordedColumnType(colName, targettype);
 	CheckAttributeType(colName, targettype, targetcollid,
 					   list_make1_oid(rel->rd_rel->reltype),
 					   (attTup->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL ? CHKATYPE_IS_VIRTUAL : 0));
@@ -22792,8 +23058,8 @@ MergeAttributesIntoExisting(Relation child_rel, Relation parent_rel, bool ispart
 						(errcode(ERRCODE_DATATYPE_MISMATCH),
 						 errmsg("column \"%s\" inherits from generated column of different kind", parent_attname),
 						 errdetail("Parent column is %s, child column is %s.",
-								   parent_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL",
-								   child_att->attgenerated == ATTRIBUTE_GENERATED_STORED ? "STORED" : "VIRTUAL")));
+								   GetGeneratedKindName(parent_att->attgenerated),
+								   GetGeneratedKindName(child_att->attgenerated))));
 
 			/*
 			 * A column that doesn't create versions in the parent must not do
@@ -25749,7 +26015,10 @@ ATExecAttachPartition(List **wqueue, Relation rel, PartitionCmd *cmd,
 	/* Afterwards, this would be the versioning of the partitioned table */
 	versioned = GetSystemVersioning(RelationGetRelid(attachrel), &versioning);
 	if (versioned && get_rel_versioning(RelationGetRelid(rel)) == RELVERSIONING_CURRENT)
+	{
 		CheckRetentionForAttach(rel, attachrel);
+		CheckExtraRowsForAttach(rel, attachrel);
+	}
 
 	/* OK to create inheritance.  Rest of the checks performed there */
 	CreateInheritance(attachrel, rel, true);

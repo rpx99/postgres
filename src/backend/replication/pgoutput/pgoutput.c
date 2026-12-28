@@ -1248,7 +1248,7 @@ pgoutput_column_list_init(PGOutputData *data, List *publications,
 	if (!found_pub_collist)
 		entry->columns = NULL;
 
-	/* The start of system time comes on top of all that */
+	/* The start of system time and the like come on top of all that */
 	if (with_history)
 	{
 		MemoryContext oldcxt = MemoryContextSwitchTo(entry->entry_cxt);

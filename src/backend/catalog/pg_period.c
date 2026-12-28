@@ -277,6 +277,22 @@ IsSystemTimeColumn(Relation rel, AttrNumber attnum)
 }
 
 /*
+ * IsSystemTimeOrRecordedColumn
+ *		Is this a column for system time, or one that records who has changed
+ *		the row, or how?
+ *
+ * Whoever may give the system time of a row can give these values, too.
+ */
+bool
+IsSystemTimeOrRecordedColumn(Relation rel, AttrNumber attnum)
+{
+	char		generated = TupleDescAttr(RelationGetDescr(rel), attnum - 1)->attgenerated;
+
+	return ATTRIBUTE_GENERATED_IS_RECORDED(generated) ||
+		IsSystemTimeColumn(rel, attnum);
+}
+
+/*
  * IsPeriodColumn
  *		Is this a generated column that belongs to a period?
  *

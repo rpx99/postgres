@@ -133,6 +133,7 @@ CreateExecutorState(void)
 	estate->es_opened_result_relations = NIL;
 	estate->es_versioned_result_relations = NIL;
 	estate->es_versioning_start = 0;
+	estate->es_change_operation = '\0';
 	estate->es_tuple_routing_result_relations = NIL;
 	estate->es_trig_target_relations = NIL;
 

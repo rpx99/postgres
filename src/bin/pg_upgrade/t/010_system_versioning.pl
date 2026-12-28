@@ -76,6 +76,17 @@ UPDATE part_hist SET y = id;
 CREATE FUNCTION tell() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
 CREATE TRIGGER part_hist_tell AFTER DELETE HISTORY ON part_hist EXECUTE FUNCTION tell();
 CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '6 hours');
+-- the user and the kind of each change, and rows about deletions
+CREATE TABLE audit (id int PRIMARY KEY, usr text GENERATED ALWAYS AS (SESSION_USER),
+  client varchar(20) GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+  op char(1) GENERATED ALWAYS AS (DATA CHANGE OPERATION), x text)
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+BEGIN;
+SET LOCAL client_userid = 'alice';
+INSERT INTO audit (id, x) VALUES (1, 'a'), (2, 'a'), (3, 'a');
+COMMIT;
+UPDATE audit SET x = 'b' WHERE id > 1;
+DELETE FROM audit WHERE id > 2;
 CREATE TABLE gone (id int) WITH SYSTEM VERSIONING;
 DELETE HISTORY FROM gone;
 DROP TABLE gone;
@@ -90,6 +101,9 @@ sub state
 		'postgres', q{
 SELECT *, ctid, xmin, sys_start, sys_end FROM cust FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
 SELECT *, ctid, xmin FROM cust_history ORDER BY ctid;
+SELECT *, ctid, xmin, sys_start, sys_end FROM audit FOR SYSTEM_TIME ALL ORDER BY id, sys_start;
+SELECT attrelid::regclass, attname, attgenerated FROM pg_attribute
+  WHERE attrelid >= 16384 AND attgenerated <> '' ORDER BY attrelid, attnum;
 SELECT count(*) FROM past;
 SELECT *, ctid, xmin, s, e FROM ord FOR SYSTEM_TIME ALL;
 SELECT *, ctid, xmin, sys_start, sys_end FROM late FOR SYSTEM_TIME ALL ORDER BY sys_start, x;

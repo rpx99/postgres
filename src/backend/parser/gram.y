@@ -674,7 +674,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 %type <str>		opt_existing_window_name
 %type <boolean> opt_if_not_exists
 %type <boolean> opt_unique_null_treatment
-%type <ival>	generated_when override_kind opt_virtual_or_stored row_start_or_end
+%type <ival>	generated_when override_kind opt_virtual_or_stored row_start_or_end recorded_value
 %type <partspec>	PartitionSpec OptPartitionSpec
 %type <partelem>	part_elem
 %type <list>		part_params
@@ -742,8 +742,8 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	BACKWARD BEFORE BEGIN_P BETWEEN BIGINT BINARY BIT
 	BOOLEAN_P BOTH BREADTH BY
 
-	CACHE CALL CALLED CASCADE CASCADED CASE CAST CATALOG_P CHAIN CHANGED CHAR_P
-	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLOSE
+	CACHE CALL CALLED CASCADE CASCADED CASE CAST CATALOG_P CHAIN CHANGE CHANGED CHAR_P
+	CHARACTER CHARACTERISTICS CHECK CHECKPOINT CLASS CLIENT_USERID CLOSE
 	CLUSTER COALESCE COLLATE COLLATION COLUMN COLUMNS COMMENT COMMENTS COMMIT
 	COMMITTED COMPRESSION CONCURRENTLY CONDITIONAL CONFIGURATION CONFLICT
 	CONNECTION CONSTRAINT CONSTRAINTS CONTAINED CONTENT_P CONTINUE_P CONVERSION_P COPY
@@ -758,7 +758,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 
 	EACH ELSE EMPTY_P ENABLE_P ENCODING ENCRYPTED END_P ENFORCED ENUM_P ERASE ERROR_P
 	ESCAPE EVENT EXCEPT EXCLUDE EXCLUDING EXCLUSIVE EXECUTE EXISTS EXPLAIN
-	EXPRESSION EXTENSION EXTERNAL EXTRACT
+	EXPRESSION EXTENSION EXTERNAL EXTRA EXTRACT
 
 	FALSE_P FAMILY FETCH FILL FILTER FINALIZE FIRST_P FLOAT_P FOLLOWING FOR
 	FORCE FOREIGN FORMAT FORWARD FREEZE FROM FULL FUNCTION FUNCTIONS
@@ -789,7 +789,7 @@ static Node *makeRecursiveViewSelect(char *relname, List *aliases, Node *query);
 	NOT NOTHING NOTIFY NOTNULL NOWAIT NULL_P NULLIF
 	NULLS_P NUMERIC
 
-	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLY OPERATOR OPTION OPTIONS OR
+	OBJECT_P OBJECTS_P OF OFF OFFSET OIDS OLD OMIT ON ONLY OPERATION OPERATOR OPTION OPTIONS OR
 	ORDER ORDINALITY OTHERS OUT_P OUTER_P
 	OVER OVERLAP OVERLAPPING OVERLAPS OVERLAY OVERRIDING OWNED OWNER
 
@@ -4280,6 +4280,26 @@ ColConstraintElem:
 
 					$$ = (Node *) n;
 				}
+			| GENERATED generated_when AS '(' recorded_value ')'
+				{
+					Constraint *n = makeNode(Constraint);
+
+					n->contype = CONSTR_GENERATED;
+					n->generated_when = $2;
+					n->raw_expr = NULL;
+					n->cooked_expr = NULL;
+					n->generated_kind = $5;
+					n->location = @1;
+
+					/* As for generation expressions, see below. */
+					if ($2 != ATTRIBUTE_IDENTITY_ALWAYS)
+						ereport(ERROR,
+								(errcode(ERRCODE_SYNTAX_ERROR),
+								 errmsg("for a generated column, GENERATED ALWAYS must be specified"),
+								 parser_errposition(@2)));
+
+					$$ = (Node *) n;
+				}
 			| GENERATED generated_when AS '(' a_expr ')' opt_virtual_or_stored
 				{
 					Constraint *n = makeNode(Constraint);
@@ -4290,6 +4310,18 @@ ColConstraintElem:
 					n->cooked_expr = NULL;
 					n->generated_kind = $7;
 					n->location = @1;
+
+					/*
+					 * As an expression, that wouldn't be allowed because it's
+					 * not immutable.  It means that the user who changes the
+					 * row is recorded.
+					 */
+					if (IsA($5, SQLValueFunction) &&
+						((SQLValueFunction *) $5)->op == SVFOP_SESSION_USER)
+					{
+						n->raw_expr = NULL;
+						n->generated_kind = ATTRIBUTE_GENERATED_SESSION_USER;
+					}
 
 					/*
 					 * Can't do this in the grammar because of shift/reduce
@@ -4344,6 +4376,12 @@ ColConstraintElem:
 row_start_or_end:
 			START							{ $$ = ATTRIBUTE_GENERATED_ROW_START; }
 			| END_P							{ $$ = ATTRIBUTE_GENERATED_ROW_END; }
+		;
+
+/* SESSION_USER belongs here, too, but it's an a_expr already */
+recorded_value:
+			CURRENT_P CLIENT_USERID			{ $$ = ATTRIBUTE_GENERATED_CLIENT_USERID; }
+			| DATA_P CHANGE OPERATION		{ $$ = ATTRIBUTE_GENERATED_OPERATION; }
 		;
 
 opt_unique_null_treatment:
@@ -5043,6 +5081,10 @@ system_versioning_option:
 			| TIME CONFLICT ColId
 				{
 					$$ = makeDefElem("time_conflict", (Node *) makeString($3), @1);
+				}
+			| ON DELETE_P ADD_P EXTRA ROW
+				{
+					$$ = makeDefElem("extra_row", NULL, @1);
 				}
 		;
 
@@ -18743,10 +18785,12 @@ unreserved_keyword:
 			| CASCADED
 			| CATALOG_P
 			| CHAIN
+			| CHANGE
 			| CHANGED
 			| CHARACTERISTICS
 			| CHECKPOINT
 			| CLASS
+			| CLIENT_USERID
 			| CLOSE
 			| CLUSTER
 			| COLUMNS
@@ -18811,6 +18855,7 @@ unreserved_keyword:
 			| EXPRESSION
 			| EXTENSION
 			| EXTERNAL
+			| EXTRA
 			| FAMILY
 			| FILL
 			| FILTER
@@ -18908,6 +18953,7 @@ unreserved_keyword:
 			| OIDS
 			| OLD
 			| OMIT
+			| OPERATION
 			| OPERATOR
 			| OPTION
 			| OPTIONS
@@ -19325,11 +19371,13 @@ bare_label_keyword:
 			| CAST
 			| CATALOG_P
 			| CHAIN
+			| CHANGE
 			| CHANGED
 			| CHARACTERISTICS
 			| CHECK
 			| CHECKPOINT
 			| CLASS
+			| CLIENT_USERID
 			| CLOSE
 			| CLUSTER
 			| COALESCE
@@ -19417,6 +19465,7 @@ bare_label_keyword:
 			| EXPRESSION
 			| EXTENSION
 			| EXTERNAL
+			| EXTRA
 			| EXTRACT
 			| FALSE_P
 			| FAMILY
@@ -19556,6 +19605,7 @@ bare_label_keyword:
 			| OLD
 			| OMIT
 			| ONLY
+			| OPERATION
 			| OPERATOR
 			| OPTION
 			| OPTIONS

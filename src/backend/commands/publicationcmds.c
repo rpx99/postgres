@@ -512,6 +512,10 @@ pub_contains_invalid_column(Oid pubid, Relation relation, List *ancestors,
 		if (att->attgenerated && IsPeriodColumn(relation, attnum))
 			continue;
 
+		/* These are published together with the start of system time */
+		if (ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated))
+			continue;
+
 		if (columns == NULL)
 		{
 			/*

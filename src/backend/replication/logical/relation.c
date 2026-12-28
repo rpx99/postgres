@@ -448,6 +448,7 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 		int			i;
 		Bitmapset  *missingatts;
 		Bitmapset  *generatedattrs = NULL;
+		Bitmapset  *recordedattrs = NULL;
 
 		/* Release the no-longer-useful attrmap, if any. */
 		if (entry->attrmap)
@@ -513,11 +514,14 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 				 * Remember which subscriber columns are generated.  Those for
 				 * a period need special treatment: we take the start of
 				 * system time from the publisher, because it sends that
-				 * together with the history.  But we always compute the
-				 * hidden range column from the two others.
+				 * together with the history.  The same goes for who has
+				 * changed the row and how.  But we always compute the hidden
+				 * range column from the two others.
 				 */
 				if (attr->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
 					entry->systemtimes = true;
+				else if (ATTRIBUTE_GENERATED_IS_RECORDED(attr->attgenerated))
+					recordedattrs = bms_add_member(recordedattrs, attnum);
 				else if (attr->attgenerated == ATTRIBUTE_GENERATED_STORED &&
 						 IsPeriodColumn(entry->localrel, attr->attnum))
 					entry->attrmap->attnums[i] = -1;
@@ -528,11 +532,16 @@ logicalrep_rel_open(LogicalRepRelId remoteid, LOCKMODE lockmode)
 			}
 		}
 
+		/* Without system time, we would record our own change instead */
+		if (!entry->systemtimes)
+			generatedattrs = bms_add_members(generatedattrs, recordedattrs);
+
 		logicalrep_report_missing_or_gen_attrs(remoterel, missingatts,
 											   generatedattrs);
 
 		/* be tidy */
 		bms_free(generatedattrs);
+		bms_free(recordedattrs);
 		bms_free(missingatts);
 
 		/*

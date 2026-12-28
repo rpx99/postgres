@@ -45,6 +45,15 @@ CREATE TABLE t_down (id int PRIMARY KEY,
   v int REFERENCES t_up ON UPDATE CASCADE ON DELETE CASCADE) WITH SYSTEM VERSIONING;
 CREATE TABLE t_self (id int PRIMARY KEY,
   v int REFERENCES t_self ON DELETE SET NULL) WITH SYSTEM VERSIONING;
+CREATE TABLE t_user (id int PRIMARY KEY, v text,
+  usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+  op text GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+CREATE TABLE t_users (id int, v text, usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+  op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+  PRIMARY KEY (id, v)) PARTITION BY LIST (v) WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+CREATE TABLE t_users1 PARTITION OF t_users FOR VALUES IN ('a');
+CREATE TABLE t_users2 PARTITION OF t_users FOR VALUES IN ('b');
 INSERT INTO t_years (id, v, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (1, 'x', '2001-01-01', '2002-02-02'), (1, 'y', '2002-02-02', '2003-03-03'),
          (2, 'x', '2001-01-01', '2004-04-04'), (3, 'x', '2001-01-01', '2005-05-05');
@@ -67,9 +76,18 @@ CREATE TABLE t_down (id int PRIMARY KEY,
   v int REFERENCES t_up ON UPDATE CASCADE ON DELETE CASCADE) WITH SYSTEM VERSIONING;
 CREATE TABLE t_self (id int PRIMARY KEY,
   v int REFERENCES t_self ON DELETE SET NULL) WITH SYSTEM VERSIONING;
+CREATE TABLE t_user (op text GENERATED ALWAYS AS (DATA CHANGE OPERATION), id int PRIMARY KEY,
+  usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID), v text)
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+CREATE TABLE t_users (id int, v text, usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+  op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+  PRIMARY KEY (id, v)) PARTITION BY LIST (v) WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+CREATE TABLE t_users1 PARTITION OF t_users FOR VALUES IN ('a');
+CREATE TABLE t_users2 PARTITION OF t_users FOR VALUES IN ('b');
 });
 
-my @tables = qw(t_key t_full t_period t_part t_years t_days t_up t_down t_self);
+my @tables = qw(t_key t_full t_period t_part t_years t_days t_up t_down t_self t_user
+  t_users);
 
 # All versions of all rows
 sub all_versions
@@ -80,6 +98,7 @@ sub all_versions
 		my $columns =
 			$_ eq 't_period' ? 'id, f, t, v'
 		  : $_ eq 't_key' ? 'id, v, md5(big), twice'
+		  : /^t_user/ ? 'id, v, usr, op'
 		  : 'id, v';
 		"$_:\n"
 		  . $node->safe_psql('postgres',
@@ -118,6 +137,11 @@ INSERT INTO t_up SELECT i, 'a' FROM generate_series(1, 5) i;
 INSERT INTO t_down SELECT i, (i + 1) / 2 FROM generate_series(1, 10) i;
 INSERT INTO t_self SELECT i, i / 2 FROM generate_series(1, 10) i WHERE i > 1
   UNION ALL SELECT 1, NULL;
+BEGIN;
+SET LOCAL client_userid = 'alice';
+INSERT INTO t_user SELECT i, 'a' FROM generate_series(1, 9) i;
+INSERT INTO t_users SELECT i, 'a' FROM generate_series(1, 9) i;
+COMMIT;
 });
 $publisher->safe_psql(
 	'postgres', q{
@@ -128,10 +152,21 @@ UPDATE t_period SET v = 'd' WHERE id = '[1,2)';
 UPDATE t_part SET v = 'b';
 UPDATE t_years SET v = 'b' WHERE id < 10;
 UPDATE t_days SET v = 'b' WHERE id < 3;
+BEGIN;
+SET LOCAL client_userid = 'bob';
+UPDATE t_user SET v = 'b' WHERE id < 5;
+UPDATE t_users SET v = 'b' WHERE id < 5;
+DELETE FROM t_user WHERE id IN (4, 5);
+DELETE FROM t_users WHERE id IN (4, 5);
+COMMIT;
+BEGIN;
+SET LOCAL client_userid = 'carol';
+DELETE FROM t_user WHERE id = 3;
+COMMIT;
 });
 
 $publisher->safe_psql('postgres',
-	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part, t_years, t_days, t_up, t_down, t_self");
+	"CREATE PUBLICATION pub FOR TABLE t_key, t_full, t_period, t_part, t_years, t_days, t_up, t_down, t_self, t_user, t_users");
 my $connstr = $publisher->connstr . ' dbname=postgres';
 $subscriber->safe_psql('postgres',
 	"CREATE SUBSCRIPTION sub CONNECTION '$connstr' PUBLICATION pub");
@@ -168,6 +203,32 @@ DELETE FROM t_part WHERE id = 12;
 UPDATE t_years SET v = 'c' WHERE id > 5;
 UPDATE t_days SET v = 'c' WHERE id < 4;
 });
+
+# The subscriber takes over who made a change and how.
+$publisher->safe_psql(
+	'postgres', q{
+BEGIN;
+SET LOCAL client_userid = 'dave';
+UPDATE t_user SET v = 'c' WHERE id IN (1, 6);
+UPDATE t_users SET v = CASE v WHEN 'a' THEN 'b' ELSE 'a' END WHERE id IN (1, 6);
+DELETE FROM t_user WHERE id IN (2, 7);
+DELETE FROM t_users WHERE id IN (2, 7);
+INSERT INTO t_user VALUES (4, 'again');
+INSERT INTO t_user VALUES (100, 'gone');
+DELETE FROM t_user WHERE id = 100;
+COMMIT;
+});
+$publisher->wait_for_catchup('sub');
+is( $subscriber->safe_psql(
+		'postgres',
+		"SELECT id, v, usr, op FROM t_user_history WHERE sys_start = sys_end ORDER BY id"
+	),
+	"2|b|dave|D\n3|b|carol|D\n4|b|bob|D\n5|a|bob|D\n7|a|dave|D",
+	'rows about deletions on the subscriber');
+is( $subscriber->safe_psql(
+		'postgres', "SELECT id, v, usr, op FROM t_user ORDER BY id"),
+	"1|c|dave|U\n4|again|dave|I\n6|c|dave|U\n8|a|alice|I\n9|a|alice|I",
+	'user and kind of change on the subscriber');
 
 # Referential actions run on the publisher only
 $publisher->safe_psql(

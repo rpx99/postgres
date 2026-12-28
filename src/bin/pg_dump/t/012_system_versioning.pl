@@ -106,6 +106,26 @@ CREATE FUNCTION tell() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; E
 CREATE TRIGGER part_hist_tell AFTER DELETE HISTORY ON part_hist EXECUTE FUNCTION tell();
 CREATE TABLE short_hist (id int) WITH SYSTEM VERSIONING (HISTORY RETENTION MAXIMUM '6 hours');
 
+-- the user and the kind of each change, and rows about deletions
+CREATE TABLE audit (id int PRIMARY KEY, x text, usr text GENERATED ALWAYS AS (SESSION_USER),
+  client varchar(20) GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+  op char(1) GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+BEGIN;
+SET LOCAL client_userid = 'alice';
+INSERT INTO audit VALUES (1, 'a'), (2, 'a'), (3, 'a');
+COMMIT;
+BEGIN;
+SET LOCAL client_userid = 'bob';
+UPDATE audit SET x = 'b' WHERE id > 1;
+COMMIT;
+DELETE FROM audit WHERE id > 2;
+CREATE TABLE part_audit (id int PRIMARY KEY, op text GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  PARTITION BY RANGE (id) WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+CREATE TABLE part_audit1 PARTITION OF part_audit FOR VALUES FROM (0) TO (10);
+INSERT INTO part_audit VALUES (1), (2);
+DELETE FROM part_audit WHERE id = 1;
+
 GRANT SELECT, SELECT HISTORY, SYSTEM VERSIONING ON cust TO pg_monitor;
 COMMENT ON TABLE cust_history IS 'old customers';
 
@@ -139,7 +159,9 @@ sub state
 		[ 'misfit', 'sys_start', 'sys_end' ],
 		[ 'child', 'sys_start', 'sys_end' ],
 		[ 'temporal', 'sys_start', 'sys_end' ],
-		[ 'part_hist', 'sys_start', 'sys_end' ])
+		[ 'part_hist', 'sys_start', 'sys_end' ],
+		[ 'audit', 'sys_start', 'sys_end' ],
+		[ 'part_audit', 'sys_start', 'sys_end' ])
 	{
 		my ($name, $start, $end) = @$table;
 		my $clause = $history ? 'FOR SYSTEM_TIME ALL' : '';
@@ -167,11 +189,13 @@ SELECT relname, relversioning FROM pg_class
   WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
     AND (NOT relispartition OR relversioning <> 'h')
   ORDER BY relname COLLATE "C";
-SELECT svrelid::regclass, svhistrelid::regclass, svconflict FROM pg_system_versioning
+SELECT svrelid::regclass, svhistrelid::regclass, svconflict, svextrarow FROM pg_system_versioning
   ORDER BY svrelid::regclass::text COLLATE "C";
 SELECT svrelid::regclass, svpartition, svminimum, svminalign, svmaximum, svmaxalign,
        CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL THEN svtimezone END
   FROM pg_system_versioning ORDER BY svrelid::regclass::text COLLATE "C";
+SELECT attrelid::regclass, attname, attgenerated FROM pg_attribute
+  WHERE attgenerated <> '' ORDER BY attrelid::regclass::text COLLATE "C", attnum;
 SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal;
 SELECT c.relname, a.* FROM pg_class c, aclexplode(c.relacl) a
   WHERE c.oid = 'cust'::regclass OR c.relname LIKE 'rights%'
@@ -275,6 +299,13 @@ is( $node->safe_psql(
 		$db, "SELECT count(*) FROM cust_history WHERE name = 'name 4'"),
 	10,
 	'history is continued');
+$node->safe_psql($db, "DELETE FROM audit");
+is( $node->safe_psql(
+		$db,
+		"SELECT id, x, usr = session_user, client = session_user, op FROM audit_history WHERE sys_start = sys_end ORDER BY id"
+	),
+	"1|a|t|t|D\n2|b|t|t|D\n3|b|t|t|D",
+	'deletions still add rows');
 
 # other formats and options
 $node->command_ok(

@@ -259,6 +259,25 @@ MAKE_SYSCACHE(ATTNUM, pg_attribute_relid_attnum_index, 128);
 #define		  ATTRIBUTE_GENERATED_ROW_END	'e'
 
 /*
+ * These columns record who has changed the row last, and what the change was.
+ * They are stored and have no generation expression, either.  Only tables with
+ * a system-time period can have them.
+ */
+#define		  ATTRIBUTE_GENERATED_SESSION_USER	'u'
+#define		  ATTRIBUTE_GENERATED_CLIENT_USERID 'c'
+#define		  ATTRIBUTE_GENERATED_OPERATION 'o'
+
+#define ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated) \
+	((attgenerated) == ATTRIBUTE_GENERATED_SESSION_USER || \
+	 (attgenerated) == ATTRIBUTE_GENERATED_CLIENT_USERID || \
+	 (attgenerated) == ATTRIBUTE_GENERATED_OPERATION)
+
+/* What is in a column for the operation */
+#define		  CHANGE_OPERATION_INSERT	'I'
+#define		  CHANGE_OPERATION_UPDATE	'U'
+#define		  CHANGE_OPERATION_DELETE	'D'
+
+/*
  * Reserved attoptions key used, in the back branches, to store the attribute
  * version.  See attoptions_get_version() and
  * src/backend/catalog/README.attver.md.

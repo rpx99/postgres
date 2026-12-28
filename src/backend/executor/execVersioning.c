@@ -58,6 +58,13 @@
  * suspended.  Everything else is as usual, including time conflicts, because
  * the history that exists already must not be contradicted.
  *
+ * Who and how.  A table can have columns that record who has changed a row last
+ * and what the change was, see ExecVersioningRecordChange().  They are like the
+ * start of system time: each version has its own values, and those of an old
+ * version go to the history with it.  That says nothing about a deletion, so
+ * there is an option to add an extra row to the history for that, see
+ * ExecVersioningSaveDeletion().
+ *
  * Logical replication.  If the publisher sends the start of system time, its
  * history is replicated as a table of its own.  Then we take the system time
  * of the publisher and don't write any history here.
@@ -108,6 +115,7 @@
 #include "miscadmin.h"
 #include "storage/latch.h"
 #include "storage/lmgr.h"
+#include "utils/builtins.h"
 #include "utils/datum.h"
 #include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
@@ -119,6 +127,9 @@
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
 #include "utils/wait_event.h"
+
+/* GUC variable */
+char	   *client_userid = NULL;
 
 /* Write the collected rows when there are that many, or that much data */
 #define MAX_HISTORY_TUPLES		1000
@@ -201,10 +212,12 @@ typedef struct ResultRelVersioning
 	ResultRelInfo *resultRelInfo;
 	bool		adjust;			/* TIME CONFLICT ADJUST? */
 	bool		suspended;		/* SYSTEM VERSIONING SUSPEND? */
+	bool		extrarow;		/* ON DELETE ADD EXTRA ROW? */
 	bool		import;			/* are we importing rows with system times? */
 	TimestampTz newsince;		/* start of system versioning if it was set up
 								 * by this transaction, else 0 */
 	AttrNumber	startattno;		/* start column in the table */
+	AttrNumber	operationattno; /* column for the operation, or 0 */
 
 	HistoryTargets *history;
 	bool		has_unversioned;	/* any columns WITHOUT SYSTEM VERSIONING? */
@@ -213,10 +226,12 @@ typedef struct ResultRelVersioning
 	TupleTableSlot *oldslot;
 	TimestampTz oldstart;		/* its start of system time */
 	bool		own;			/* is it a version of our own transaction? */
+	bool		inserted;		/* did our transaction insert the row, as far
+								 * as recorded? */
 	bool		unchanged;		/* no change in versioned columns? */
 	TimestampTz newstart;		/* start of the new version, end of the old */
-	uint64		timeuse;		/* our use of the system time for a change that
-								 * hasn't succeeded yet, else 0 */
+	uint64		timeuse;		/* our use of the system time for a change
+								 * that hasn't succeeded yet, else 0 */
 } ResultRelVersioning;
 
 /*
@@ -253,7 +268,9 @@ pg_noreturn static void ReportTimeConflict(Relation rel, TimestampTz rowtime,
 										   TimestampTz systemtime);
 static void WarnTimeAdjusted(Relation rel, TimestampTz systemtime);
 static void AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
-						  TupleTableSlot *rowslot, TimestampTz end);
+						  TupleTableSlot *rowslot, TimestampTz end,
+						  bool deletion);
+static Datum MakeRecordedValue(Form_pg_attribute att, char operation);
 static void CheckImportedRow(ResultRelVersioning *versioning,
 							 HistoryTarget *target, TupleTableSlot *histslot);
 static bool FindOverlappingRow(ResultRelVersioning *versioning,
@@ -299,6 +316,7 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 			 RelationGetRelid(rel));
 	versioning->adjust = (form.svconflict == TIME_CONFLICT_ADJUST);
 	versioning->suspended = form.svsuspended;
+	versioning->extrarow = form.svextrarow;
 
 	if (!GetSystemPeriod(RelationGetRelid(rel), &period))
 		elog(ERROR, "cache lookup failed for system-time period of relation %u",
@@ -332,6 +350,9 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 
 		if (!att->attisdropped && !att->attversioned)
 			versioning->has_unversioned = true;
+		if (!att->attisdropped &&
+			att->attgenerated == ATTRIBUTE_GENERATED_OPERATION)
+			versioning->operationattno = att->attnum;
 	}
 
 	versioning->oldslot = table_slot_create(rel, &estate->es_tupleTable);
@@ -803,8 +824,9 @@ KeyIsUnchanged(HistoryKey *key, TupleTableSlot *oldslot,
  * OnlyUnversionedChanged
  *		Does an update change columns WITHOUT SYSTEM VERSIONING and no others?
  *
- * The start of system time isn't known yet, so it's ignored.  An update that
- * changes nothing at all is like an ordinary change.
+ * The start of system time isn't known yet, so it's ignored, and so is what we
+ * record about the change.  An update that changes nothing at all is like an
+ * ordinary change.
  */
 static bool
 OnlyUnversionedChanged(ResultRelVersioning *versioning,
@@ -825,6 +847,7 @@ OnlyUnversionedChanged(ResultRelVersioning *versioning,
 
 			if (att->attisdropped ||
 				att->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL ||
+				ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated) ||
 				i + 1 == versioning->startattno ||
 				att->attversioned != (pass == 1))
 				continue;
@@ -914,6 +937,22 @@ FetchOldRow(ResultRelVersioning *versioning, ItemPointer tupleid)
 	versioning->own = TransactionIdIsCurrentTransactionId(xmin) &&
 		versioning->oldstart >= GetInitialSystemTime();
 	versioning->unchanged = false;
+
+	versioning->inserted = false;
+	if (versioning->own && versioning->operationattno != InvalidAttrNumber)
+	{
+		Datum		operation = slot_getattr(versioning->oldslot,
+											 versioning->operationattno,
+											 &isnull);
+
+		if (!isnull)
+		{
+			text	   *value = DatumGetTextPP(operation);
+
+			versioning->inserted = VARSIZE_ANY_EXHDR(value) > 0 &&
+				*VARDATA_ANY(value) == CHANGE_OPERATION_INSERT;
+		}
+	}
 
 	/*
 	 * If this transaction has set up system versioning, the existing rows got
@@ -1109,6 +1148,28 @@ ExecVersioningChangeTime(ResultRelInfo *resultRelInfo)
 }
 
 /*
+ * ExecVersioningChangeOperation
+ *		Return what has happened to the row given to ExecVersioningBeginChange
+ *		if it goes on, be it as a new version of itself or as rows that
+ *		replace it.
+ *
+ * Nobody has seen a version that our own transaction has inserted.  So if the
+ * new one takes its place from the beginning, that's still an insertion.
+ *
+ * This also works for tables that have no versioning.
+ */
+char
+ExecVersioningChangeOperation(ResultRelInfo *resultRelInfo)
+{
+	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
+
+	if (versioning && versioning->inserted &&
+		versioning->newstart == versioning->oldstart)
+		return CHANGE_OPERATION_INSERT;
+	return CHANGE_OPERATION_UPDATE;
+}
+
+/*
  * ExecVersioningCheckReplacement
  *		Check that a new row starts when the row that it replaces has ended.
  *
@@ -1171,7 +1232,28 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
 	Assert(versioning->oldstart < versioning->newstart);
 
 	AddHistoryRow(versioning, estate, versioning->oldslot,
-				  versioning->newstart);
+				  versioning->newstart, false);
+}
+
+/*
+ * ExecVersioningSaveDeletion
+ *		With ON DELETE ADD EXTRA ROW, add a row to the history that tells who
+ *		has deleted the row given to ExecVersioningBeginChange.
+ *
+ * Call this after ExecVersioningSaveOldRow() if nothing takes the place of the
+ * row.  The new row starts and ends at the time of the deletion.
+ */
+void
+ExecVersioningSaveDeletion(ResultRelInfo *resultRelInfo, EState *estate)
+{
+	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
+
+	/* Nobody has ever seen a row that our own transaction has inserted */
+	if (!versioning->extrarow || versioning->suspended || versioning->inserted)
+		return;
+
+	AddHistoryRow(versioning, estate, versioning->oldslot,
+				  versioning->newstart, true);
 }
 
 /*
@@ -1179,13 +1261,15 @@ ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo, EState *estate)
  *		Put a row on the list of those that are to be written to the history.
  *
  * "rowslot" has the row as it was in the table, and "end" is the end of its
- * system time.
+ * system time.  If "deletion" is true, add the extra row for a deletion at that
+ * time instead.
  */
 static void
 AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
-			  TupleTableSlot *rowslot, TimestampTz end)
+			  TupleTableSlot *rowslot, TimestampTz end, bool deletion)
 {
 	HistoryTarget *target = GetHistoryTarget(versioning->history, end);
+	TupleDesc	rowdesc = RelationGetDescr(versioning->resultRelInfo->ri_RelationDesc);
 	TupleDesc	tupdesc = RelationGetDescr(target->rel);
 	TupleTableSlot *slot;
 	MemoryContext oldcontext;
@@ -1213,6 +1297,16 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 			slot->tts_values[i] = (Datum) 0;
 			slot->tts_isnull[i] = true;
 		}
+		else if (deletion &&
+				 ATTRIBUTE_GENERATED_IS_RECORDED(TupleDescAttr(rowdesc, attnum - 1)->attgenerated))
+		{
+			oldcontext = MemoryContextSwitchTo(GetPerTupleMemoryContext(estate));
+			slot->tts_values[i] =
+				MakeRecordedValue(TupleDescAttr(rowdesc, attnum - 1),
+								  CHANGE_OPERATION_DELETE);
+			slot->tts_isnull[i] = false;
+			MemoryContextSwitchTo(oldcontext);
+		}
 		else
 		{
 			slot->tts_values[i] = rowslot->tts_values[attnum - 1];
@@ -1221,6 +1315,11 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 	}
 	slot->tts_values[target->endattno - 1] = TimestampTzGetDatum(end);
 	slot->tts_isnull[target->endattno - 1] = false;
+	if (deletion)
+	{
+		slot->tts_values[target->startattno - 1] = TimestampTzGetDatum(end);
+		slot->tts_isnull[target->startattno - 1] = false;
+	}
 	ExecStoreVirtualTuple(slot);
 	ExecMaterializeSlot(slot);
 	target->nslots++;
@@ -1247,21 +1346,27 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
  * another partition.  If the row was a version of our own transaction, it
  * keeps its start of system time, and so do the new rows.  That makes a
  * difference only if the system time of the transaction was adjusted in the
- * meantime.  "start" comes from ExecVersioningChangeTime().
+ * meantime.  "start" comes from ExecVersioningChangeTime().  It doesn't matter
+ * for tables without versioning.
+ *
+ * "operation" is what to record about the new rows.  It comes from
+ * ExecVersioningChangeOperation(), or is '\0' for a row that is really new.
  *
  * These rows can't start any later, so a conflict between their key and the
  * history is an error even with TIME CONFLICT ADJUST.
  */
 void
-ExecVersioningBeginReplace(EState *estate, TimestampTz start)
+ExecVersioningBeginReplace(EState *estate, TimestampTz start, char operation)
 {
 	estate->es_versioning_start = start;
+	estate->es_change_operation = operation;
 }
 
 void
 ExecVersioningEndReplace(EState *estate)
 {
 	estate->es_versioning_start = 0;
+	estate->es_change_operation = '\0';
 }
 
 /*
@@ -1335,6 +1440,87 @@ ExecVersioningRowStart(ResultRelInfo *resultRelInfo, EState *estate,
 	}
 
 	return start;
+}
+
+/*
+ * ExecVersioningRecordChange
+ *		Fill in the columns that record who changes a row and how.
+ *
+ * Call this after ExecVersioningRowStart(), with the same arguments.  If only
+ * columns WITHOUT SYSTEM VERSIONING have changed, it's still the same version,
+ * so it keeps the old values.
+ */
+void
+ExecVersioningRecordChange(ResultRelInfo *resultRelInfo, EState *estate,
+						   TupleTableSlot *slot, CmdType cmdtype)
+{
+	ResultRelVersioning *versioning = resultRelInfo->ri_Versioning;
+	TupleDesc	tupdesc = RelationGetDescr(resultRelInfo->ri_RelationDesc);
+	char		operation;
+
+	if (cmdtype == CMD_UPDATE)
+		operation = ExecVersioningChangeOperation(resultRelInfo);
+	else if (estate->es_change_operation != '\0')
+		operation = estate->es_change_operation;
+	else
+		operation = CHANGE_OPERATION_INSERT;
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+
+		if (att->attisdropped ||
+			!ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated))
+			continue;
+
+		if (cmdtype == CMD_UPDATE && versioning && versioning->unchanged)
+			slot->tts_values[i] = slot_getattr(versioning->oldslot, i + 1,
+											   &slot->tts_isnull[i]);
+		else
+		{
+			slot->tts_values[i] = MakeRecordedValue(att, operation);
+			slot->tts_isnull[i] = false;
+		}
+	}
+}
+
+/*
+ * MakeRecordedValue
+ *		Make the current value for a column that records who changes a row or
+ *		how, see CheckRecordedColumnType().
+ *
+ * It's an error if the value is too long for the column.
+ */
+static Datum
+MakeRecordedValue(Form_pg_attribute att, char operation)
+{
+	char		opstr[2] = {operation, '\0'};
+	const char *value;
+
+	if (att->attgenerated == ATTRIBUTE_GENERATED_OPERATION)
+		value = opstr;
+	else if (att->attgenerated == ATTRIBUTE_GENERATED_CLIENT_USERID &&
+			 client_userid[0] != '\0')
+		value = client_userid;
+	else
+		value = GetUserNameFromId(GetSessionUserId(), false);
+
+	switch (att->atttypid)
+	{
+		case TEXTOID:
+			return CStringGetTextDatum(value);
+		case VARCHAROID:
+			return DirectFunctionCall3(varcharin, CStringGetDatum(value),
+									   ObjectIdGetDatum(InvalidOid),
+									   Int32GetDatum(att->atttypmod));
+		case BPCHAROID:
+			return DirectFunctionCall3(bpcharin, CStringGetDatum(value),
+									   ObjectIdGetDatum(InvalidOid),
+									   Int32GetDatum(att->atttypmod));
+	}
+	elog(ERROR, "unexpected type %u of column \"%s\"",
+		 att->atttypid, NameStr(att->attname));
+	return (Datum) 0;			/* keep compiler quiet */
 }
 
 /*
@@ -1498,7 +1684,7 @@ ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo, EState *estate,
 	start = DatumGetTimestampTz(slot_getattr(slot, versioning->startattno,
 											 &isnull));
 	Assert(!isnull);
-	if (start >= end)
+	if (start > end || (start == end && !versioning->extrarow))
 		ereport(ERROR,
 				(errcode(ERRCODE_DATA_EXCEPTION),
 				 errmsg("start of system time must be less than its end"),
@@ -1541,7 +1727,7 @@ ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo, EState *estate,
 					 errtable(rel)));
 	}
 
-	AddHistoryRow(versioning, estate, slot, end);
+	AddHistoryRow(versioning, estate, slot, end, false);
 
 	return true;
 }
@@ -1563,6 +1749,10 @@ CheckImportedRow(ResultRelVersioning *versioning, HistoryTarget *target,
 											 &isnull));
 	end = DatumGetTimestampTz(slot_getattr(histslot, target->endattno,
 										   &isnull));
+
+	/* The extra row for a deletion isn't a version */
+	if (start == end)
+		return;
 
 	foreach_ptr(HistoryKey, key, versioning->history->keys)
 	{
@@ -1656,7 +1846,7 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 			*otherend = DatumGetTimestampTz(slot_getattr(slot,
 														 target->endattno,
 														 &isnull));
-			if (*otherstart >= end)
+			if (*otherstart >= end || *otherstart == *otherend)
 				continue;
 			if (key->rangeattno != 0)
 			{

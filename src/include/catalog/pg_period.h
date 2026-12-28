@@ -99,6 +99,7 @@ extern bool GetSystemPeriod(Oid relid, FormData_pg_period *period);
 extern bool GetPeriodUsingColumn(Oid relid, AttrNumber attnum,
 								 FormData_pg_period *period);
 extern bool IsSystemTimeColumn(Relation rel, AttrNumber attnum);
+extern bool IsSystemTimeOrRecordedColumn(Relation rel, AttrNumber attnum);
 extern bool IsPeriodColumn(Relation rel, AttrNumber attnum);
 extern Oid	GetPeriodRangeType(Oid boundtype);
 extern char *MakePeriodCheckName(const char *pername);

@@ -227,7 +227,7 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 			bms = is_from ? &perminfo->insertedCols : &perminfo->selectedCols;
 
 			*bms = bms_add_member(*bms, attno);
-			if (is_from && IsSystemTimeColumn(rel, lfirst_int(cur)))
+			if (is_from && IsSystemTimeOrRecordedColumn(rel, lfirst_int(cur)))
 				perminfo->requiredPerms |= ACL_SYSTEM_VERSIONING;
 		}
 
@@ -1138,7 +1138,7 @@ CopyGetAttnums(TupleDesc tupDesc, Relation rel, List *attnamelist)
 				if (namestrcmp(&(att->attname), name) == 0)
 				{
 					if (att->attgenerated &&
-						(rel == NULL || !IsSystemTimeColumn(rel, i + 1)))
+						(rel == NULL || !IsSystemTimeOrRecordedColumn(rel, i + 1)))
 						ereport(ERROR,
 								(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
 								 errmsg("column \"%s\" is a generated column",

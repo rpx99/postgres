@@ -989,12 +989,13 @@ rewriteTargetListIU(List *targetList,
 			/*
 			 * Can only insert DEFAULT into generated columns.  (The
 			 * OVERRIDING clause does not apply to generated columns, except
-			 * for the columns for system time.)
+			 * for the columns for system time and those that record who has
+			 * changed the row and how.)
 			 */
 			if (att_tup->attgenerated && !apply_default)
 			{
 				bool		is_system_time = system_times != NULL &&
-					IsSystemTimeColumn(target_relation, attrno);
+					IsSystemTimeOrRecordedColumn(target_relation, attrno);
 
 				/*
 				 * If this column's values come from a VALUES RTE, test
@@ -1119,7 +1120,7 @@ rewriteTargetListIU(List *targetList,
  * prepareSystemTimes - handle an INSERT that gives the system time of its rows
  *
  * system_times has the attribute numbers of the columns for system time that
- * are assigned to.
+ * are assigned to, and of those that record who has changed the row and how.
  */
 static void
 prepareSystemTimes(Query *parsetree, Relation target_relation,
@@ -1136,7 +1137,11 @@ prepareSystemTimes(Query *parsetree, Relation target_relation,
 		ereport(ERROR,
 				(errcode(ERRCODE_SYNTAX_ERROR),
 				 errmsg("column \"%s\" cannot be given without column \"%s\"",
-						get_attname(period.perrelid, period.perend, false),
+						get_attname(period.perrelid,
+									bms_is_member(period.perend, system_times) ?
+									period.perend :
+									bms_next_member(system_times, -1),
+									false),
 						get_attname(period.perrelid, period.perstart, false))));
 
 	/* Such rows can be old versions, which these clauses know nothing about */

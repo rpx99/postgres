@@ -3606,6 +3606,22 @@ set_config_with_handle(const char *name, config_handle *handle,
 		}
 	}
 
+	/*
+	 * A GUC_LOCAL_ONLY value must not outlive the transaction, since the next
+	 * one can be somebody else's if there is a connection pooler.  That rules
+	 * out everything but SET LOCAL and the like.
+	 */
+	if ((record->flags & GUC_LOCAL_ONLY) && value != NULL && !is_reload &&
+		action == GUC_ACTION_SET && source != PGC_S_DEFAULT)
+	{
+		ereport(elevel,
+				(errcode(ERRCODE_CANT_CHANGE_RUNTIME_PARAM),
+				 errmsg("parameter \"%s\" can only be set for the current transaction",
+						record->name),
+				 errhint("Use %s.", "SET LOCAL")));
+		return 0;
+	}
+
 	/* Disallow resetting and saving GUC_NO_RESET values */
 	if (record->flags & GUC_NO_RESET)
 	{

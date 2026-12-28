@@ -57,6 +57,9 @@ CATALOG(pg_system_versioning,8435,SystemVersioningRelationId)
 	bool		svminalign;
 	bool		svmaxalign;
 
+	/* does a deletion add a row to the history that tells who did it? */
+	bool		svextrarow;
+
 	/* time zone for these limits and for the bounds of partitions */
 	NameData	svtimezone;
 
@@ -107,6 +110,7 @@ typedef struct HistoryOptions
 	Interval	maximum;
 	bool		maxalign;
 	char		timezone[NAMEDATALEN];
+	bool		extrarow;		/* add a row for a deletion? */
 } HistoryOptions;
 
 extern void SetRelationVersioning(Oid relid, char versioning);

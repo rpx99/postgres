@@ -1,0 +1,318 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1 u1 b2 d2 c1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step u1: UPDATE u SET v = 'u1' WHERE id = 1;
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step d2: DELETE FROM u; <waiting ...>
+step c1: COMMIT;
+step d2: <... completed>
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |f      |t       
+c| 1|1  |two  |D |t    |f      |t       
+c| 2|2  |setup|I |f    |f      |t       
+c| 2|2  |two  |D |t    |f      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|u1 |one  |U |f    |f      |t       
+u| 1|u1 |two  |D |t    |f      |t       
+u| 2|old|setup|I |f    |f      |t       
+u| 2|old|two  |D |t    |f      |t       
+(9 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 u1 b2 d2 r1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step u1: UPDATE u SET v = 'u1' WHERE id = 1;
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step d2: DELETE FROM u; <waiting ...>
+step r1: ROLLBACK;
+step d2: <... completed>
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |f      |t       
+c| 1|1  |two  |D |t    |f      |t       
+c| 2|2  |setup|I |f    |f      |t       
+c| 2|2  |two  |D |t    |f      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|old|two  |D |t    |f      |t       
+u| 2|old|setup|I |f    |f      |t       
+u| 2|old|two  |D |t    |f      |t       
+(8 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 d1 b2 d2 c1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step d1: DELETE FROM u WHERE id = 1;
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step d2: DELETE FROM u; <waiting ...>
+step c1: COMMIT;
+step d2: <... completed>
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |f      |t       
+c| 1|1  |one  |D |t    |f      |t       
+c| 2|2  |setup|I |f    |f      |t       
+c| 2|2  |two  |D |t    |f      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|old|one  |D |t    |f      |t       
+u| 2|old|setup|I |f    |f      |t       
+u| 2|old|two  |D |t    |f      |t       
+(8 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 d1 b2 d2 r1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step d1: DELETE FROM u WHERE id = 1;
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step d2: DELETE FROM u; <waiting ...>
+step r1: ROLLBACK;
+step d2: <... completed>
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |f      |t       
+c| 1|1  |two  |D |t    |f      |t       
+c| 2|2  |setup|I |f    |f      |t       
+c| 2|2  |two  |D |t    |f      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|old|two  |D |t    |f      |t       
+u| 2|old|setup|I |f    |f      |t       
+u| 2|old|two  |D |t    |f      |t       
+(8 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 d1 b2 u2 c1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step d1: DELETE FROM u WHERE id = 1;
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step u2: UPDATE u SET v = v || ' u2'; <waiting ...>
+step c1: COMMIT;
+step u2: <... completed>
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v     |usr  |op|extra|current|seamless
+-+--+------+-----+--+-----+-------+--------
+c| 1|1     |setup|I |f    |f      |t       
+c| 1|1     |one  |D |t    |f      |t       
+c| 2|2     |setup|I |f    |t      |t       
+u| 1|old   |setup|I |f    |f      |t       
+u| 1|old   |one  |D |t    |f      |t       
+u| 2|old   |setup|I |f    |f      |t       
+u| 2|old u2|two  |U |f    |t      |t       
+(7 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 t1 b2 u2 c2 d1 c1 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step t1: INSERT INTO tick VALUES (1);
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step u2: UPDATE u SET v = v || ' u2';
+step c2: COMMIT;
+step d1: DELETE FROM u WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v     |usr  |op|extra|current|seamless
+-+--+------+-----+--+-----+-------+--------
+c| 1|1     |setup|I |f    |t      |t       
+c| 2|2     |setup|I |f    |t      |t       
+u| 1|old   |setup|I |f    |f      |t       
+u| 1|old u2|two  |U |f    |t      |t       
+u| 2|old   |setup|I |f    |f      |t       
+u| 2|old u2|two  |U |f    |t      |t       
+(6 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 t1 b2 ic2 c2 d1 c1 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step t1: INSERT INTO tick VALUES (1);
+step b2: BEGIN; SET LOCAL client_userid = 'two';
+step ic2: INSERT INTO c VALUES (3, 1);
+step c2: COMMIT;
+step d1: DELETE FROM u WHERE id = 1;
+ERROR:  could not serialize access due to a later change in system time
+step c1: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |t      |t       
+c| 2|2  |setup|I |f    |t      |t       
+c| 3|1  |two  |I |f    |t      |t       
+u| 1|old|setup|I |f    |t      |t       
+u| 2|old|setup|I |f    |t      |t       
+(5 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: rr2 ic2 b1 u1 c1 d2 c2 show
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL client_userid = 'two';
+step ic2: INSERT INTO c VALUES (3, 1);
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step u1: UPDATE u SET v = 'u1' WHERE id = 1;
+step c1: COMMIT;
+step d2: DELETE FROM u;
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |t      |t       
+c| 2|2  |setup|I |f    |t      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|u1 |one  |U |f    |t      |t       
+u| 2|old|setup|I |f    |t      |t       
+(5 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: b1 u1 rr2 d2 c1 c2 show
+step b1: BEGIN; SET LOCAL client_userid = 'one';
+step u1: UPDATE u SET v = 'u1' WHERE id = 1;
+step rr2: BEGIN ISOLATION LEVEL REPEATABLE READ; SET LOCAL client_userid = 'two';
+step d2: DELETE FROM u; <waiting ...>
+step c1: COMMIT;
+step d2: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step c2: COMMIT;
+step show: 
+    SELECT 'u' AS t, id, v, usr, op, sys_start = sys_end AS extra, sys_end = 'infinity' AS current,
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start) AS seamless
+      FROM u FOR SYSTEM_TIME ALL
+    UNION ALL
+    SELECT 'c', id, pid::text, usr, op, sys_start = sys_end, sys_end = 'infinity',
+        sys_end = lead(sys_start, 1, sys_end) OVER (PARTITION BY id ORDER BY sys_end, sys_start)
+      FROM c FOR SYSTEM_TIME ALL
+    ORDER BY t, id, current, extra, op;
+    SELECT * FROM pg_check_versioning('u') UNION ALL SELECT * FROM pg_check_versioning('c');
+
+t|id|v  |usr  |op|extra|current|seamless
+-+--+---+-----+--+-----+-------+--------
+c| 1|1  |setup|I |f    |t      |t       
+c| 2|2  |setup|I |f    |t      |t       
+u| 1|old|setup|I |f    |f      |t       
+u| 1|u1 |one  |U |f    |t      |t       
+u| 2|old|setup|I |f    |t      |t       
+(5 rows)
+
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+

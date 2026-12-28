@@ -1,0 +1,1033 @@
+--
+-- Who has changed a row and how: GENERATED ALWAYS AS (SESSION_USER),
+-- (CURRENT CLIENT_USERID) and (DATA CHANGE OPERATION), and
+-- ON DELETE ADD EXTRA ROW
+--
+CREATE ROLE regress_hu_app LOGIN;
+CREATE ROLE regress_hu_tech LOGIN;
+CREATE SCHEMA hu;
+GRANT USAGE, CREATE ON SCHEMA hu TO regress_hu_app, regress_hu_tech;
+GRANT SET ON PARAMETER client_userid TO regress_hu_app;
+SET search_path = hu;
+CREATE TABLE ord (
+    id int PRIMARY KEY,
+    status text,
+    acct text GENERATED ALWAYS AS (SESSION_USER),
+    usr varchar(20) GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+    op char(1) GENERATED ALWAYS AS (DATA CHANGE OPERATION)
+) WITH SYSTEM VERSIONING (HISTORY TABLE ord_history, ON DELETE ADD EXTRA ROW);
+CREATE TABLE pos (
+    ord_id int REFERENCES ord ON DELETE CASCADE ON UPDATE CASCADE,
+    no int,
+    item text,
+    usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+    op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+    PRIMARY KEY (ord_id, no)
+) WITH SYSTEM VERSIONING (HISTORY TABLE pos_history, ON DELETE ADD EXTRA ROW);
+GRANT ALL ON ord, pos TO regress_hu_app, regress_hu_tech;
+GRANT SELECT HISTORY ON ord, pos TO regress_hu_app, regress_hu_tech;
+\d ord
+                                              Table "hu.ord"
+  Column   |           Type           | Collation | Nullable |                   Default                   
+-----------+--------------------------+-----------+----------+---------------------------------------------
+ id        | integer                  |           | not null | 
+ status    | text                     |           |          | 
+ acct      | text                     |           |          | generated always as (session_user)
+ usr       | character varying(20)    |           |          | generated always as (current client_userid)
+ op        | character(1)             |           |          | generated always as (data change operation)
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "ord_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+System versioning with history table: ord_history
+Deletions add an extra row to the history
+Referenced by:
+    TABLE "pos" CONSTRAINT "pos_ord_id_fkey" FOREIGN KEY (ord_id) REFERENCES ord(id) ON UPDATE CASCADE ON DELETE CASCADE
+
+\d ord_history
+                        Table "hu.ord_history"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ id        | integer                  |           |          | 
+ status    | text                     |           |          | 
+ acct      | text                     |           |          | 
+ usr       | character varying(20)    |           |          | 
+ op        | character(1)             |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           | not null | 
+Indexes:
+    "ord_history_id_sys_end_idx" btree (id, sys_end)
+    "ord_history_sys_end_idx" brin (sys_end)
+History of system-versioned table: ord
+
+SELECT attname, attgenerated FROM pg_attribute
+  WHERE attrelid = 'ord'::regclass AND attnum > 0 ORDER BY attnum;
+  attname  | attgenerated 
+-----------+--------------
+ id        | 
+ status    | 
+ acct      | u
+ usr       | c
+ op        | o
+ sys_start | r
+ sys_end   | v
+(7 rows)
+
+SELECT column_name, is_generated, generation_expression
+  FROM information_schema.columns
+  WHERE table_schema = 'hu' AND table_name = 'ord' ORDER BY ordinal_position;
+ column_name | is_generated |        generation_expression         
+-------------+--------------+--------------------------------------
+ id          | NEVER        | 
+ status      | NEVER        | 
+ acct        | ALWAYS       | 
+ usr         | ALWAYS       | 
+ op          | ALWAYS       | 
+ sys_start   | ALWAYS       | 
+ sys_end     | ALWAYS       | 'infinity'::timestamp with time zone
+(7 rows)
+
+-- all versions, without the times
+CREATE VIEW ord_all AS
+  SELECT id, status, acct, usr, op,
+         CASE WHEN sys_end = 'infinity' THEN 'current'
+              WHEN sys_start = sys_end THEN 'deleted' ELSE 'old' END AS version,
+         sys_start, sys_end
+  FROM ord FOR SYSTEM_TIME ALL;
+CREATE VIEW pos_all AS
+  SELECT ord_id, no, item, usr, op,
+         CASE WHEN sys_end = 'infinity' THEN 'current'
+              WHEN sys_start = sys_end THEN 'deleted' ELSE 'old' END AS version,
+         sys_start, sys_end
+  FROM pos FOR SYSTEM_TIME ALL;
+GRANT SELECT ON ord_all, pos_all TO regress_hu_app, regress_hu_tech;
+--
+-- The application passes its user in each transaction
+--
+SET SESSION AUTHORIZATION regress_hu_app;
+BEGIN;
+SET LOCAL client_userid = 'anna';
+INSERT INTO ord VALUES (1, 'new'), (2, 'new');
+INSERT INTO pos VALUES (1, 1, 'nut'), (1, 2, 'bolt'), (2, 1, 'screw');
+COMMIT;
+BEGIN;
+SELECT set_config('client_userid', 'bert', true);
+ set_config 
+------------
+ bert
+(1 row)
+
+UPDATE ord SET status = 'paid' WHERE id = 1 RETURNING id, status, acct, usr, op;
+ id | status |      acct      | usr  | op 
+----+--------+----------------+------+----
+  1 | paid   | regress_hu_app | bert | U
+(1 row)
+
+COMMIT;
+-- nothing is left of it for the next one
+SELECT current_setting('client_userid') = '' AS is_empty;
+ is_empty 
+----------
+ t
+(1 row)
+
+UPDATE ord SET status = 'sent' WHERE id = 1;
+BEGIN;
+SET LOCAL client_userid = 'carl';
+DELETE FROM ord WHERE id = 1;
+COMMIT;
+-- others change the database directly
+SET SESSION AUTHORIZATION regress_hu_tech;
+UPDATE pos SET item = 'nail' WHERE ord_id = 2;
+DELETE FROM pos WHERE ord_id = 2;
+RESET SESSION AUTHORIZATION;
+SELECT id, status, acct, usr, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status |      acct      |      usr       | op | version 
+----+--------+----------------+----------------+----+---------
+  1 | new    | regress_hu_app | anna           | I  | old
+  1 | paid   | regress_hu_app | bert           | U  | old
+  1 | sent   | regress_hu_app | regress_hu_app | U  | old
+  1 | sent   | regress_hu_app | carl           | D  | deleted
+  2 | new    | regress_hu_app | anna           | I  | current
+(5 rows)
+
+SELECT ord_id, no, item, usr, op, version FROM pos_all ORDER BY ord_id, no, sys_end, sys_start;
+ ord_id | no | item  |       usr       | op | version 
+--------+----+-------+-----------------+----+---------
+      1 |  1 | nut   | anna            | I  | old
+      1 |  1 | nut   | carl            | D  | deleted
+      1 |  2 | bolt  | anna            | I  | old
+      1 |  2 | bolt  | carl            | D  | deleted
+      2 |  1 | screw | anna            | I  | old
+      2 |  1 | nail  | regress_hu_tech | U  | old
+      2 |  1 | nail  | regress_hu_tech | D  | deleted
+(7 rows)
+
+-- the cascade has the same time
+SELECT DISTINCT p.sys_end = o.sys_end AS same
+  FROM pos_history p JOIN ord_history o ON o.id = p.ord_id
+  WHERE p.op = 'D' AND o.op = 'D';
+ same 
+------
+ t
+(1 row)
+
+SELECT * FROM pg_check_versioning('ord');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+SELECT * FROM pg_check_versioning('pos');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- the extra row is never current
+SELECT count(*) FROM ord_history h, LATERAL (SELECT h.sys_end AS t) x
+  WHERE h.op = 'D' AND EXISTS
+    (SELECT FROM ord FOR SYSTEM_TIME ALL v
+     WHERE v.id = h.id AND v.sys_start <= t AND t < v.sys_end);
+ count 
+-------
+     0
+(1 row)
+
+--
+-- Nobody else can pass a name, nor can one last longer than the transaction
+--
+SET SESSION AUTHORIZATION regress_hu_tech;
+BEGIN;
+SET LOCAL client_userid = 'anna';	-- error
+ERROR:  permission denied to set parameter "client_userid"
+ROLLBACK;
+SELECT set_config('client_userid', 'anna', true);	-- error
+ERROR:  permission denied to set parameter "client_userid"
+INSERT INTO ord (id, usr) VALUES (3, 'anna');	-- error
+ERROR:  cannot insert a non-DEFAULT value into column "usr"
+DETAIL:  Column "usr" is a generated column.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+INSERT INTO ord (id, usr) OVERRIDING SYSTEM VALUE VALUES (3, 'anna');	-- error
+ERROR:  column "usr" cannot be given without column "sys_start"
+INSERT INTO ord (id, usr, sys_start) OVERRIDING SYSTEM VALUE VALUES (3, 'anna', '2020-01-01');	-- error
+ERROR:  permission denied for table ord
+UPDATE ord SET usr = 'anna';	-- error
+ERROR:  column "usr" can only be updated to DEFAULT
+DETAIL:  Column "usr" is a generated column.
+RESET SESSION AUTHORIZATION;
+SET SESSION AUTHORIZATION regress_hu_app;
+SET client_userid = 'anna';	-- error
+ERROR:  parameter "client_userid" can only be set for the current transaction
+HINT:  Use SET LOCAL.
+SELECT set_config('client_userid', 'anna', false);	-- error
+ERROR:  parameter "client_userid" can only be set for the current transaction
+HINT:  Use SET LOCAL.
+RESET client_userid;
+SET client_userid TO DEFAULT;
+RESET SESSION AUTHORIZATION;
+ALTER ROLE regress_hu_app SET client_userid = 'anna';	-- error
+ERROR:  parameter "client_userid" can only be set for the current transaction
+HINT:  Use SET LOCAL.
+ALTER SYSTEM SET client_userid = 'anna';	-- error
+ERROR:  parameter "client_userid" cannot be changed
+CREATE FUNCTION f() RETURNS void LANGUAGE sql SET client_userid = 'anna' AS '';	-- error
+ERROR:  parameter "client_userid" can only be set for the current transaction
+HINT:  Use SET LOCAL.
+-- savepoints
+BEGIN;
+SET LOCAL client_userid = 'anna';
+SAVEPOINT s;
+SET LOCAL client_userid = 'bert';
+ROLLBACK TO s;
+SHOW client_userid;
+ client_userid 
+---------------
+ anna
+(1 row)
+
+-- the name must fit
+SET LOCAL client_userid = 'a name with more than twenty characters';
+INSERT INTO ord VALUES (3);	-- error
+ERROR:  value too long for type character varying(20)
+ROLLBACK;
+-- a function with the rights of its owner doesn't hide who called it
+CREATE FUNCTION add_ord(int) RETURNS void LANGUAGE sql SECURITY DEFINER
+  AS 'INSERT INTO hu.ord VALUES ($1, ''func'')';
+SET SESSION AUTHORIZATION regress_hu_tech;
+SELECT add_ord(3);
+ add_ord 
+---------
+ 
+(1 row)
+
+RESET SESSION AUTHORIZATION;
+SELECT id, acct, usr, op FROM ord WHERE id = 3;
+ id |      acct       |       usr       | op 
+----+-----------------+-----------------+----
+  3 | regress_hu_tech | regress_hu_tech | I
+(1 row)
+
+--
+-- Several changes in one transaction
+--
+TRUNCATE ord, pos;	-- error
+ERROR:  cannot truncate system-versioned table "ord"
+HINT:  Use DELETE instead.
+DELETE FROM ord;
+CREATE FUNCTION clear_history() RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM ord;
+  EXECUTE 'DELETE HISTORY FROM ord';
+  EXECUTE 'DELETE HISTORY FROM pos';
+END $$;
+GRANT DELETE HISTORY ON ord, pos TO CURRENT_USER;
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+-- a row that nobody else has seen
+BEGIN;
+INSERT INTO ord VALUES (1, 'a'), (2, 'a');
+UPDATE ord SET status = 'b';
+DELETE FROM ord WHERE id = 2;
+COMMIT;
+SELECT id, status, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status | op | version 
+----+--------+----+---------
+  1 | b      | I  | current
+(1 row)
+
+-- update and delete
+BEGIN;
+UPDATE ord SET status = 'c';
+UPDATE ord SET status = 'd';
+DELETE FROM ord;
+COMMIT;
+SELECT id, status, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status | op | version 
+----+--------+----+---------
+  1 | b      | I  | old
+  1 | d      | D  | deleted
+(2 rows)
+
+-- the key returns and goes again
+BEGIN;
+INSERT INTO ord VALUES (1, 'e'), (2, 'e');
+COMMIT;
+BEGIN;
+DELETE FROM ord WHERE id = 1;
+UPDATE ord SET id = 1 WHERE id = 2;
+DELETE FROM ord WHERE id = 1;
+INSERT INTO ord VALUES (1, 'f');
+COMMIT;
+SELECT id, status, op, version FROM ord_all ORDER BY id, sys_end, sys_start, status, op;
+ id | status | op | version 
+----+--------+----+---------
+  1 | b      | I  | old
+  1 | d      | D  | deleted
+  1 | e      | I  | old
+  1 | e      | D  | deleted
+  1 | e      | D  | deleted
+  1 | f      | I  | current
+  2 | e      | I  | old
+(7 rows)
+
+SELECT * FROM pg_check_versioning('ord');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- rolled back
+BEGIN;
+DELETE FROM ord;
+ROLLBACK;
+SELECT count(*) FROM ord_history WHERE status = 'f';
+ count 
+-------
+     0
+(1 row)
+
+-- other commands
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+INSERT INTO ord VALUES (1, 'a');
+INSERT INTO ord VALUES (1, 'b'), (2, 'b')
+  ON CONFLICT (id) DO UPDATE SET status = excluded.status RETURNING id, status, op;
+ id | status | op 
+----+--------+----
+  1 | b      | U
+  2 | b      | I
+(2 rows)
+
+MERGE INTO ord USING (VALUES (1), (2), (3)) v (id) ON ord.id = v.id
+  WHEN MATCHED AND ord.id = 1 THEN DELETE
+  WHEN MATCHED THEN UPDATE SET status = 'm'
+  WHEN NOT MATCHED THEN INSERT VALUES (v.id, 'm')
+  RETURNING merge_action(), ord.id, status, op;
+ merge_action | id | status | op 
+--------------+----+--------+----
+ DELETE       |  1 | b      | U
+ UPDATE       |  2 | m      | U
+ INSERT       |  3 | m      | I
+(3 rows)
+
+SELECT id, status, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status | op | version 
+----+--------+----+---------
+  1 | a      | I  | old
+  1 | b      | U  | old
+  1 | b      | D  | deleted
+  2 | b      | I  | old
+  2 | m      | U  | current
+  3 | m      | I  | current
+(6 rows)
+
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+-- triggers see the values of the old row, and NULL for the new one until the
+-- row is complete
+CREATE FUNCTION show_ord() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE NOTICE '% %: old %, new %', TG_WHEN, TG_OP, OLD.op, NEW.op;
+  RETURN COALESCE(NEW, OLD);
+END $$;
+CREATE TRIGGER t1 BEFORE INSERT OR UPDATE OR DELETE ON ord FOR EACH ROW EXECUTE FUNCTION show_ord();
+CREATE TRIGGER t2 AFTER INSERT OR UPDATE OR DELETE ON ord FOR EACH ROW EXECUTE FUNCTION show_ord();
+INSERT INTO ord VALUES (1, 'a');
+NOTICE:  BEFORE INSERT: old <NULL>, new <NULL>
+NOTICE:  AFTER INSERT: old <NULL>, new I
+UPDATE ord SET status = 'b';
+NOTICE:  BEFORE UPDATE: old I, new <NULL>
+NOTICE:  AFTER UPDATE: old I, new U
+DELETE FROM ord;
+NOTICE:  BEFORE DELETE: old U, new <NULL>
+NOTICE:  AFTER DELETE: old U, new <NULL>
+DROP TRIGGER t1 ON ord;
+DROP TRIGGER t2 ON ord;
+-- constraints and indexes can use the columns
+CREATE INDEX ord_op ON ord (op);
+ALTER TABLE ord ADD CONSTRAINT c CHECK (status IS DISTINCT FROM 'x' OR op = 'I');
+INSERT INTO ord VALUES (1, 'x');
+\set VERBOSITY terse
+UPDATE ord SET status = 'x';	-- error
+ERROR:  new row for relation "ord" violates check constraint "c"
+\set VERBOSITY default
+UPDATE ord SET status = 'y';
+SET enable_seqscan = off;
+SELECT id, op FROM ord WHERE op = 'U';
+ id | op 
+----+----
+  1 | U
+(1 row)
+
+RESET enable_seqscan;
+DROP INDEX ord_op;
+ALTER TABLE ord DROP CONSTRAINT c;
+--
+-- Erasure
+--
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+INSERT INTO ord VALUES (1, 'a'), (2, 'a');
+DELETE FROM ord WHERE id = 1;
+ERASE FROM ord WHERE id = 2;
+REDACT HISTORY ord (status, usr, op) WHERE id = 1;
+SELECT id, status, usr, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status | usr | op | version 
+----+--------+-----+----+---------
+  1 |        |     |    | old
+  1 |        |     |    | deleted
+(2 rows)
+
+SELECT * FROM pg_check_versioning('ord');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+--
+-- Import
+--
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+\copy ord (id, status, acct, usr, op, sys_start, sys_end) from stdin
+SELECT id, status, acct, usr, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
+ id | status | acct | usr  | op | version 
+----+--------+------+------+----+---------
+  1 | a      | x    | anna | I  | old
+  1 | b      | x    | bert | U  | old
+  1 | b      | x    | carl | D  | deleted
+  1 | c      | x    | anna | I  | current
+  2 | c      | x    |      |    | current
+(5 rows)
+
+SELECT * FROM pg_check_versioning('ord');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+INSERT INTO ord (id, status, usr, op, sys_start) OVERRIDING SYSTEM VALUE
+  VALUES (3, 'd', 'dora', 'I', '2020-05-01 00:00:00+00');
+INSERT INTO ord (id, status, sys_start) OVERRIDING SYSTEM VALUE
+  VALUES (4, 'd', '2020-05-01 00:00:00+00');
+SELECT id, status, acct, usr, op FROM ord WHERE id > 2 ORDER BY id;
+ id | status | acct | usr  | op 
+----+--------+------+------+----
+  3 | d      |      | dora | I
+  4 | d      |      |      | 
+(2 rows)
+
+\copy ord (id, usr) from stdin
+ERROR:  column "usr" cannot be given without column "sys_start"
+INSERT INTO ord (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, '2020-02-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
+ERROR:  start of system time must be less than its end
+DETAIL:  The row has a system time from 2020-01-31 16:00:00-08 to 2019-12-31 16:00:00-08.
+INSERT INTO ord (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, '2020-02-10 00:00:00+00', '2020-02-11 00:00:00+00');	-- error
+ERROR:  system time of a row for table "ord" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-02-09 16:00:00-08 to 2020-02-10 16:00:00-08, and the other version one from 2020-01-31 16:00:00-08 to 2020-02-29 16:00:00-08.
+--
+-- Definition
+--
+CREATE TABLE bad (a text GENERATED ALWAYS AS (SESSION_USER));	-- error
+ERROR:  column "a" can only be GENERATED ALWAYS AS (SESSION_USER) in a table with a system-time period
+LINE 1: CREATE TABLE bad (a text GENERATED ALWAYS AS (SESSION_USER))...
+                          ^
+CREATE TABLE bad (a text GENERATED ALWAYS AS (CURRENT CLIENT_USERID));	-- error
+ERROR:  column "a" can only be GENERATED ALWAYS AS (CURRENT CLIENT_USERID) in a table with a system-time period
+LINE 1: CREATE TABLE bad (a text GENERATED ALWAYS AS (CURRENT CLIENT...
+                          ^
+CREATE TABLE bad (a text GENERATED ALWAYS AS (DATA CHANGE OPERATION));	-- error
+ERROR:  column "a" can only be GENERATED ALWAYS AS (DATA CHANGE OPERATION) in a table with a system-time period
+LINE 1: CREATE TABLE bad (a text GENERATED ALWAYS AS (DATA CHANGE OP...
+                          ^
+CREATE TABLE bad (a text GENERATED BY DEFAULT AS (DATA CHANGE OPERATION)) WITH SYSTEM VERSIONING;	-- error
+ERROR:  for a generated column, GENERATED ALWAYS must be specified
+LINE 1: CREATE TABLE bad (a text GENERATED BY DEFAULT AS (DATA CHANG...
+                                           ^
+CREATE TABLE bad (a int GENERATED ALWAYS AS (DATA CHANGE OPERATION)) WITH SYSTEM VERSIONING;	-- error
+ERROR:  column "a" must have type text, character varying or character because it records who changes a row or how
+CREATE DOMAIN dom AS text;
+CREATE TABLE bad (a dom GENERATED ALWAYS AS (SESSION_USER)) WITH SYSTEM VERSIONING;	-- error
+ERROR:  column "a" must have type text, character varying or character because it records who changes a row or how
+CREATE TABLE bad (a text GENERATED ALWAYS AS (SESSION_USER) WITHOUT SYSTEM VERSIONING) WITH SYSTEM VERSIONING;	-- error
+ERROR:  column "a" that is GENERATED ALWAYS AS (SESSION_USER) cannot be WITHOUT SYSTEM VERSIONING
+CREATE TABLE bad (a text GENERATED ALWAYS AS (CURRENT_USER)) WITH SYSTEM VERSIONING;	-- error
+ERROR:  generation expression is not immutable
+CREATE TABLE bad (a text) WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  ON DELETE ADD EXTRA ROW requires a column that is GENERATED ALWAYS AS (DATA CHANGE OPERATION)
+CREATE TABLE bad (a text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+  b text GENERATED ALWAYS AS (a || 'x') STORED) WITH SYSTEM VERSIONING;	-- error
+ERROR:  cannot use generated column "a" in column generation expression
+LINE 2:   b text GENERATED ALWAYS AS (a || 'x') STORED) WITH SYSTEM ...
+                                      ^
+DETAIL:  A generated column cannot reference another generated column.
+-- the new keywords are still good for names
+CREATE TABLE names (change int, operation int, extra int, client_userid int, data int, current int);
+SELECT change, operation, extra, client_userid, data, current FROM names;
+ change | operation | extra | client_userid | data | current 
+--------+-----------+-------+---------------+------+---------
+(0 rows)
+
+DROP TABLE names;
+-- a table that has existed before
+CREATE TABLE later (id int PRIMARY KEY, x text);
+INSERT INTO later VALUES (1, 'a'), (2, 'a');
+ALTER TABLE later ADD COLUMN op text GENERATED ALWAYS AS (DATA CHANGE OPERATION);	-- error
+ERROR:  column "op" can only be GENERATED ALWAYS AS (DATA CHANGE OPERATION) in a table with a system-time period
+HINT:  ALTER TABLE ... SET SYSTEM VERSIONING adds the system-time period with its columns.
+ALTER TABLE later SET SYSTEM VERSIONING (HISTORY TABLE later_history);
+DELETE FROM later WHERE id = 2;
+ALTER TABLE later SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  ON DELETE ADD EXTRA ROW requires a column that is GENERATED ALWAYS AS (DATA CHANGE OPERATION)
+ALTER TABLE later ADD COLUMN usr text GENERATED ALWAYS AS (SESSION_USER),
+  ADD COLUMN op text GENERATED ALWAYS AS (DATA CHANGE OPERATION);
+SELECT indexrelid::regclass, indisunique, indisreplident FROM pg_index
+  WHERE indrelid = 'later_history'::regclass ORDER BY indexrelid::regclass::text COLLATE "C";
+          indexrelid          | indisunique | indisreplident 
+------------------------------+-------------+----------------
+ later_history_id_sys_end_idx | t           | t
+ later_history_sys_end_idx    | f           | f
+(2 rows)
+
+ALTER TABLE later SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+ALTER TABLE later SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+ALTER TABLE later SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW, ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  conflicting or redundant options
+SELECT indexrelid::regclass, indisunique, indisreplident FROM pg_index
+  WHERE indrelid = 'later_history'::regclass ORDER BY indexrelid::regclass::text COLLATE "C";
+          indexrelid          | indisunique | indisreplident 
+------------------------------+-------------+----------------
+ later_history_id_sys_end_idx | f           | f
+ later_history_sys_end_idx    | f           | f
+(2 rows)
+
+SELECT relreplident FROM pg_class WHERE oid = 'later_history'::regclass;
+ relreplident 
+--------------
+ f
+(1 row)
+
+SELECT id, x, usr IS NULL AS usr, op FROM later;
+ id | x | usr | op 
+----+---+-----+----
+  1 | a | t   | 
+(1 row)
+
+DELETE FROM later;
+SELECT id, x, op, sys_start = sys_end AS extra FROM later_history ORDER BY id, sys_end, sys_start;
+ id | x | op | extra 
+----+---+----+-------
+  1 | a |    | f
+  1 | a | D  | t
+  2 | a |    | f
+(3 rows)
+
+SELECT * FROM pg_check_versioning('later');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- a new primary key
+ALTER TABLE later DROP CONSTRAINT later_pkey;
+ALTER TABLE later ADD PRIMARY KEY (id);
+SELECT indexrelid::regclass, indisunique FROM pg_index
+  WHERE indrelid = 'later_history'::regclass ORDER BY indexrelid::regclass::text COLLATE "C";
+          indexrelid          | indisunique 
+------------------------------+-------------
+ later_history_id_sys_end_idx | f
+ later_history_sys_end_idx    | f
+(2 rows)
+
+INSERT INTO later VALUES (1, 'b');
+DELETE FROM later;
+-- without the expression, it is an ordinary column
+ALTER TABLE later ALTER COLUMN op DROP EXPRESSION;	-- error
+ERROR:  cannot drop column "op" or its expression because table "later" has ON DELETE ADD EXTRA ROW
+ALTER TABLE later DROP COLUMN op KEEP HISTORY;	-- error
+ERROR:  cannot drop column "op" or its expression because table "later" has ON DELETE ADD EXTRA ROW
+ALTER TABLE later DROP PERIOD FOR SYSTEM_TIME;	-- error
+ERROR:  ALTER action DROP PERIOD cannot be performed on system-versioned table "later"
+ALTER TABLE later ALTER COLUMN usr SET EXPRESSION AS (x);	-- error
+ERROR:  ALTER action ALTER COLUMN ... SET EXPRESSION cannot be performed on system-versioned table "later"
+ALTER TABLE later ALTER COLUMN usr SET DEFAULT 'x';	-- error
+ERROR:  column "usr" of relation "later" is a generated column
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead.
+ALTER TABLE later ALTER COLUMN usr TYPE int USING 1;	-- error
+ERROR:  cannot specify USING when altering type of generated column
+LINE 1: ALTER TABLE later ALTER COLUMN usr TYPE int USING 1;
+                                       ^
+DETAIL:  Column "usr" is a generated column.
+ALTER TABLE later ALTER COLUMN usr TYPE int;	-- error
+ERROR:  column "usr" must have type text, character varying or character because it records who changes a row or how
+ALTER TABLE later ALTER COLUMN usr TYPE varchar(100);
+ALTER TABLE later ALTER COLUMN usr DROP EXPRESSION;
+INSERT INTO later (id, x, usr) VALUES (5, 'c', 'me');
+SELECT id, x, usr, op FROM later;
+ id | x | usr | op 
+----+---+-----+----
+  5 | c | me  | I
+(1 row)
+
+-- with the history that it had
+ALTER TABLE later DROP SYSTEM VERSIONING KEEP HISTORY;
+ALTER TABLE later SET SYSTEM VERSIONING (HISTORY TABLE later_history);	-- error
+ERROR:  history table "later_history" cannot be the history of table "later"
+DETAIL:  Row (0,3) of table "later_history": start of system time is not less than its end.
+ALTER TABLE later SET SYSTEM VERSIONING (HISTORY TABLE later_history, ON DELETE ADD EXTRA ROW);
+ALTER TABLE later DROP SYSTEM VERSIONING DROP HISTORY;
+ALTER TABLE later DROP PERIOD FOR SYSTEM_TIME;	-- error
+ERROR:  cannot drop the system-time period of table "later" because column "op" is GENERATED ALWAYS AS (DATA CHANGE OPERATION)
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... DROP EXPRESSION to turn it into an ordinary column first.
+UPDATE later SET x = 'd' RETURNING id, x, op;
+ id | x | op 
+----+---+----
+  5 | d | U
+(1 row)
+
+ALTER TABLE later ALTER COLUMN op DROP EXPRESSION;
+ALTER TABLE later DROP PERIOD FOR SYSTEM_TIME;
+\d later
+                         Table "hu.later"
+ Column |          Type          | Collation | Nullable | Default 
+--------+------------------------+-----------+----------+---------
+ id     | integer                |           | not null | 
+ x      | text                   |           |          | 
+ usr    | character varying(100) |           |          | 
+ op     | text                   |           |          | 
+Indexes:
+    "later_pkey" PRIMARY KEY, btree (id)
+
+-- LIKE
+CREATE TABLE like1 (LIKE ord INCLUDING ALL);
+\d like1
+                                             Table "hu.like1"
+  Column   |           Type           | Collation | Nullable |                   Default                   
+-----------+--------------------------+-----------+----------+---------------------------------------------
+ id        | integer                  |           | not null | 
+ status    | text                     |           |          | 
+ acct      | text                     |           |          | generated always as (session_user)
+ usr       | character varying(20)    |           |          | generated always as (current client_userid)
+ op        | character(1)             |           |          | generated always as (data change operation)
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Indexes:
+    "like1_pkey" PRIMARY KEY, btree (id)
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+System versioning with history table: like1_history
+Deletions add an extra row to the history
+
+CREATE TABLE like2 (LIKE ord INCLUDING GENERATED);
+\d like2
+                                             Table "hu.like2"
+  Column   |           Type           | Collation | Nullable |                   Default                   
+-----------+--------------------------+-----------+----------+---------------------------------------------
+ id        | integer                  |           | not null | 
+ status    | text                     |           |          | 
+ acct      | text                     |           |          | generated always as (session_user)
+ usr       | character varying(20)    |           |          | generated always as (current client_userid)
+ op        | character(1)             |           |          | generated always as (data change operation)
+ sys_start | timestamp with time zone |           | not null | generated always as row start
+ sys_end   | timestamp with time zone |           |          | generated always as row end
+Periods:
+    PERIOD FOR system_time (sys_start, sys_end)
+Invisible columns: sys_start, sys_end
+
+CREATE TABLE like3 (LIKE ord);
+\d like3
+                           Table "hu.like3"
+  Column   |           Type           | Collation | Nullable | Default 
+-----------+--------------------------+-----------+----------+---------
+ id        | integer                  |           | not null | 
+ status    | text                     |           |          | 
+ acct      | text                     |           |          | 
+ usr       | character varying(20)    |           |          | 
+ op        | character(1)             |           |          | 
+ sys_start | timestamp with time zone |           | not null | 
+ sys_end   | timestamp with time zone |           |          | 
+Invisible columns: sys_start, sys_end
+
+--
+-- Columns WITHOUT SYSTEM VERSIONING don't make a new version, so the version
+-- keeps what was recorded
+--
+CREATE TABLE unv (id int PRIMARY KEY, x text, hits int WITHOUT SYSTEM VERSIONING,
+  op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+  usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID))
+  WITH SYSTEM VERSIONING (HISTORY TABLE unv_history);
+INSERT INTO unv VALUES (1, 'a', 0);
+BEGIN;
+SET LOCAL client_userid = 'anna';
+UPDATE unv SET hits = 1;
+COMMIT;
+SELECT id, x, hits, op, usr <> 'anna' AS unchanged FROM unv;
+ id | x | hits | op | unchanged 
+----+---+------+----+-----------
+  1 | a |    1 | I  | t
+(1 row)
+
+SELECT count(*) FROM unv_history;
+ count 
+-------
+     0
+(1 row)
+
+BEGIN;
+SET LOCAL client_userid = 'anna';
+UPDATE unv SET x = 'b';
+COMMIT;
+SELECT id, x, hits, op, usr FROM unv;
+ id | x | hits | op | usr  
+----+---+------+----+------
+  1 | b |    1 | U  | anna
+(1 row)
+
+-- no extra row without the option
+DELETE FROM unv;
+SELECT id, x, op FROM unv_history ORDER BY sys_end;
+ id | x | op 
+----+---+----
+  1 | a | I
+  1 | b | U
+(2 rows)
+
+--
+-- Suspended
+--
+SELECT clear_history();
+ clear_history 
+---------------
+ 
+(1 row)
+
+INSERT INTO ord VALUES (1, 'a');
+ALTER TABLE ord SET SYSTEM VERSIONING SUSPEND;
+DELETE FROM ord;
+ALTER TABLE ord SET SYSTEM VERSIONING RESUME;
+SELECT count(*) FROM ord_history;
+ count 
+-------
+     0
+(1 row)
+
+--
+-- Application time
+--
+CREATE TABLE price (
+    id int, vfrom date, vto date, amount int,
+    op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+    usr text GENERATED ALWAYS AS (CURRENT CLIENT_USERID),
+    PERIOD FOR valid (vfrom, vto),
+    PRIMARY KEY (id, valid WITHOUT OVERLAPS)
+) WITH SYSTEM VERSIONING (HISTORY TABLE price_history, ON DELETE ADD EXTRA ROW);
+CREATE FUNCTION show_price() RETURNS TABLE (id int, vfrom date, vto date, amount int, op text, usr text, version text)
+LANGUAGE sql AS $$
+  SELECT id, vfrom, vto, amount, op, usr,
+         CASE WHEN sys_end = 'infinity' THEN 'current'
+              WHEN sys_start = sys_end THEN 'deleted' ELSE 'old' END
+  FROM price FOR SYSTEM_TIME ALL
+  ORDER BY sys_end, sys_start, id, vfrom, vto $$;
+SET datestyle = ISO;
+BEGIN;
+SET LOCAL client_userid = 'anna';
+INSERT INTO price VALUES (1, '2024-01-01', '2025-01-01', 10);
+COMMIT;
+BEGIN;
+SET LOCAL client_userid = 'bert';
+UPDATE price FOR PORTION OF valid FROM '2024-04-01' TO '2024-07-01' SET amount = 20;
+COMMIT;
+SELECT * FROM show_price();
+ id |   vfrom    |    vto     | amount | op | usr  | version 
+----+------------+------------+--------+----+------+---------
+  1 | 2024-01-01 | 2025-01-01 |     10 | I  | anna | old
+  1 | 2024-01-01 | 2024-04-01 |     10 | U  | bert | current
+  1 | 2024-04-01 | 2024-07-01 |     20 | U  | bert | current
+  1 | 2024-07-01 | 2025-01-01 |     10 | U  | bert | current
+(4 rows)
+
+BEGIN;
+SET LOCAL client_userid = 'carl';
+-- one part is shortened, one disappears
+DELETE FROM price FOR PORTION OF valid FROM '2024-02-01' TO '2024-07-01';
+COMMIT;
+SELECT * FROM show_price();
+ id |   vfrom    |    vto     | amount | op | usr  | version 
+----+------------+------------+--------+----+------+---------
+  1 | 2024-01-01 | 2025-01-01 |     10 | I  | anna | old
+  1 | 2024-01-01 | 2024-04-01 |     10 | U  | bert | old
+  1 | 2024-04-01 | 2024-07-01 |     20 | U  | bert | old
+  1 | 2024-04-01 | 2024-07-01 |     20 | D  | carl | deleted
+  1 | 2024-07-01 | 2025-01-01 |     10 | U  | bert | current
+  1 | 2024-01-01 | 2024-02-01 |     10 | U  | carl | current
+(6 rows)
+
+BEGIN;
+SET LOCAL client_userid = 'dora';
+INSERT INTO price VALUES (1, '2024-08-01', '2024-09-01', 30) ON OVERLAP REPLACE;
+COMMIT;
+SELECT * FROM show_price();
+ id |   vfrom    |    vto     | amount | op | usr  | version 
+----+------------+------------+--------+----+------+---------
+  1 | 2024-01-01 | 2025-01-01 |     10 | I  | anna | old
+  1 | 2024-01-01 | 2024-04-01 |     10 | U  | bert | old
+  1 | 2024-04-01 | 2024-07-01 |     20 | U  | bert | old
+  1 | 2024-04-01 | 2024-07-01 |     20 | D  | carl | deleted
+  1 | 2024-07-01 | 2025-01-01 |     10 | U  | bert | old
+  1 | 2024-01-01 | 2024-02-01 |     10 | U  | carl | current
+  1 | 2024-07-01 | 2024-08-01 |     10 | U  | dora | current
+  1 | 2024-08-01 | 2024-09-01 |     30 | I  | dora | current
+  1 | 2024-09-01 | 2025-01-01 |     10 | U  | dora | current
+(9 rows)
+
+SELECT * FROM pg_check_versioning('price');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- all in one transaction
+DELETE FROM price;
+BEGIN;
+INSERT INTO price VALUES (2, '2024-01-01', '2025-01-01', 10);
+UPDATE price FOR PORTION OF valid FROM '2024-04-01' TO '2024-07-01' SET amount = 20;
+COMMIT;
+SELECT id, vfrom, vto, amount, op FROM price ORDER BY vfrom;
+ id |   vfrom    |    vto     | amount | op 
+----+------------+------------+--------+----
+  2 | 2024-01-01 | 2024-04-01 |     10 | I
+  2 | 2024-04-01 | 2024-07-01 |     20 | I
+  2 | 2024-07-01 | 2025-01-01 |     10 | I
+(3 rows)
+
+-- without versioning
+CREATE TABLE plain (
+    id int, vfrom date, vto date, amount int,
+    op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+    s timestamptz GENERATED ALWAYS AS ROW START,
+    e timestamptz GENERATED ALWAYS AS ROW END,
+    PERIOD FOR SYSTEM_TIME (s, e),
+    PERIOD FOR valid (vfrom, vto),
+    PRIMARY KEY (id, valid WITHOUT OVERLAPS));
+INSERT INTO plain VALUES (1, '2024-01-01', '2025-01-01', 10);
+UPDATE plain FOR PORTION OF valid FROM '2024-04-01' TO '2024-07-01' SET amount = 20;
+INSERT INTO plain VALUES (1, '2024-11-01', '2024-12-01', 30) ON OVERLAP REPLACE;
+SELECT id, vfrom, vto, amount, op FROM plain ORDER BY vfrom;
+ id |   vfrom    |    vto     | amount | op 
+----+------------+------------+--------+----
+  1 | 2024-01-01 | 2024-04-01 |     10 | U
+  1 | 2024-04-01 | 2024-07-01 |     20 | U
+  1 | 2024-07-01 | 2024-11-01 |     10 | U
+  1 | 2024-11-01 | 2024-12-01 |     30 | I
+  1 | 2024-12-01 | 2025-01-01 |     10 | U
+(5 rows)
+
+DROP TABLE plain;
+--
+-- Partitions
+--
+CREATE TABLE part (id int, k int, x text,
+    op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+    PRIMARY KEY (id, k)) PARTITION BY LIST (k)
+  WITH SYSTEM VERSIONING (HISTORY TABLE part_history, ON DELETE ADD EXTRA ROW);
+CREATE TABLE part1 PARTITION OF part FOR VALUES IN (1);
+CREATE TABLE part2 PARTITION OF part FOR VALUES IN (2);
+INSERT INTO part1 VALUES (9, 1, 'a');	-- without routing
+DELETE FROM part WHERE id = 9;
+CREATE TABLE part3 PARTITION OF part
+  (op GENERATED ALWAYS AS (SESSION_USER)) FOR VALUES IN (3);	-- error
+ERROR:  column "op" inherits from generated column of different kind
+DETAIL:  Parent column is GENERATED ALWAYS AS (DATA CHANGE OPERATION), child column is GENERATED ALWAYS AS (SESSION_USER).
+INSERT INTO part VALUES (1, 1, 'a'), (2, 1, 'a'), (3, 2, 'a');
+UPDATE part SET k = 2 WHERE id = 1;	-- moves
+SELECT tableoid::regclass, id, k, x, op FROM part ORDER BY id;
+ tableoid | id | k | x | op 
+----------+----+---+---+----
+ part2    |  1 | 2 | a | U
+ part1    |  2 | 1 | a | I
+ part2    |  3 | 2 | a | I
+(3 rows)
+
+DELETE FROM part1;
+DELETE FROM part WHERE id = 1;
+SELECT id, k, x, op, sys_start = sys_end AS extra FROM part_history ORDER BY id, sys_end, sys_start;
+ id | k | x | op | extra 
+----+---+---+----+-------
+  1 | 1 | a | I  | f
+  1 | 2 | a | U  | f
+  1 | 2 | a | D  | t
+  2 | 1 | a | I  | f
+  2 | 1 | a | D  | t
+  9 | 1 | a | I  | f
+  9 | 1 | a | D  | t
+(7 rows)
+
+BEGIN;
+INSERT INTO part VALUES (4, 1, 'a');
+UPDATE part SET k = 2 WHERE id = 4;
+COMMIT;
+SELECT id, k, x, op FROM part ORDER BY id;
+ id | k | x | op 
+----+---+---+----
+  3 | 2 | a | I
+  4 | 2 | a | I
+(2 rows)
+
+ALTER TABLE part DETACH PARTITION part2;
+DELETE FROM part2;
+SELECT h.id, h.k, h.x, h.op FROM part2 FOR SYSTEM_TIME ALL h ORDER BY id, sys_end, sys_start;
+ id | k | x | op 
+----+---+---+----
+  1 | 2 | a | U
+  1 | 2 | a | D
+  3 | 2 | a | I
+  3 | 2 | a | D
+  4 | 2 | a | I
+  4 | 2 | a | D
+(6 rows)
+
+ALTER TABLE part ATTACH PARTITION part2 FOR VALUES IN (2);
+SELECT id, k, x, op, sys_start = sys_end AS extra FROM part_history ORDER BY id, sys_end, sys_start;
+ id | k | x | op | extra 
+----+---+---+----+-------
+  1 | 1 | a | I  | f
+  1 | 2 | a | U  | f
+  1 | 2 | a | D  | t
+  2 | 1 | a | I  | f
+  2 | 1 | a | D  | t
+  3 | 2 | a | I  | f
+  3 | 2 | a | D  | t
+  4 | 2 | a | I  | f
+  4 | 2 | a | D  | t
+  9 | 1 | a | I  | f
+  9 | 1 | a | D  | t
+(11 rows)
+
+SELECT * FROM pg_check_versioning('part');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+CREATE TABLE noextra (id int, k int, x text,
+    op text GENERATED ALWAYS AS (DATA CHANGE OPERATION),
+    PRIMARY KEY (id, k)) PARTITION BY LIST (k)
+  WITH SYSTEM VERSIONING (HISTORY TABLE noextra_history);
+ALTER TABLE part DETACH PARTITION part1;
+ALTER TABLE noextra ATTACH PARTITION part1 FOR VALUES IN (1);	-- error
+ERROR:  cannot attach table "part1" because it has ON DELETE ADD EXTRA ROW, but table "noextra" does not
+ALTER TABLE noextra SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+ALTER TABLE noextra ATTACH PARTITION part1 FOR VALUES IN (1);
+SELECT id, k, x, op, sys_start = sys_end AS extra FROM noextra_history ORDER BY id, sys_end, sys_start;
+ id | k | x | op | extra 
+----+---+---+----+-------
+  1 | 1 | a | I  | f
+  2 | 1 | a | I  | f
+  2 | 1 | a | D  | t
+  9 | 1 | a | I  | f
+  9 | 1 | a | D  | t
+(5 rows)
+
+-- partitions of the history
+CREATE TABLE hpart (id int PRIMARY KEY, op text GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  WITH SYSTEM VERSIONING (HISTORY TABLE hpart_history, HISTORY PARTITION BY SYSTEM_TIME INTERVAL '1 year');
+INSERT INTO hpart VALUES (1), (2);
+DELETE FROM hpart WHERE id = 1;
+ALTER TABLE hpart SET SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+DELETE FROM hpart WHERE id = 2;
+SELECT id, op, sys_start = sys_end AS extra FROM hpart_history ORDER BY id, sys_end, sys_start;
+ id | op | extra 
+----+----+-------
+  1 | I  | f
+  2 | I  | f
+  2 | D  | t
+(3 rows)
+
+--
+-- Clean up
+--
+RESET datestyle;
+RESET search_path;
+SET client_min_messages = warning;
+DROP SCHEMA hu CASCADE;
+REVOKE SET ON PARAMETER client_userid FROM regress_hu_app;
+DROP ROLE regress_hu_app, regress_hu_tech;

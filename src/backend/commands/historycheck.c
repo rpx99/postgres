@@ -69,6 +69,7 @@ typedef struct HistoryCheck
 								 * error for the first one */
 	bool		quiet;			/* neither of that, just set "found" */
 	bool		found;			/* found a problem? */
+	bool		extrarow;		/* does the history have rows for deletions? */
 	char	   *relname;		/* names for use in queries */
 	char	   *histname;
 	const char *startcol;
@@ -103,13 +104,15 @@ static void ReportProblem(HistoryCheck *check, const char *problem,
  *		Raise an error unless a table and its history fit together.
  *
  * Nobody else may be able to change them in the meantime.  If "keys" is false,
- * don't look for rows with the same key at the same time.
+ * don't look for rows with the same key at the same time.  "extrarow" tells
+ * whether the table has ON DELETE ADD EXTRA ROW.
  */
 void
-CheckSystemVersioning(Oid relid, Oid histrelid, bool keys)
+CheckSystemVersioning(Oid relid, Oid histrelid, bool keys, bool extrarow)
 {
 	HistoryCheck check = {0};
 
+	check.extrarow = extrarow;
 	check.rel = table_open(relid, AccessShareLock);
 	check.histrel = table_open(histrelid, AccessShareLock);
 	StartChecks(&check);
@@ -132,6 +135,13 @@ HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid)
 
 	if (IndexHasHistoryKey(index))
 	{
+		FormData_pg_system_versioning versioning;
+
+		if (!GetSystemVersioning(RelationGetRelid(rel), &versioning))
+			elog(ERROR, "cache lookup failed for system versioning of relation %u",
+				 RelationGetRelid(rel));
+		check.extrarow = versioning.svextrarow;
+
 		/* StartChecks() doesn't care whether it's only a partition */
 		check.rel = rel;
 		check.histrel = table_open(histrelid, AccessShareLock);
@@ -210,6 +220,7 @@ pg_check_versioning(PG_FUNCTION_ARGS)
 
 	InitMaterializedSRF(fcinfo, 0);
 	check.rsinfo = (ReturnSetInfo *) fcinfo->resultinfo;
+	check.extrarow = versioning.svextrarow;
 	check.histrel = table_open(versioning.svhistrelid, AccessShareLock);
 	StartChecks(&check);
 	RunChecks(&check, true);
@@ -294,8 +305,10 @@ RunChecks(HistoryCheck *check, bool keys)
 	FormData_pg_period period;
 	StringInfoData cond;
 
+	/* A row for a deletion starts and ends at the same time */
 	initStringInfo(&cond);
-	appendStringInfo(&cond, "%s >= %s", check->startcol, check->endcol);
+	appendStringInfo(&cond, "%s %s %s", check->startcol,
+					 check->extrarow ? ">" : ">=", check->endcol);
 	CheckRows(check, "start of system time is not less than its end",
 			  check->histname, cond.data);
 
@@ -472,13 +485,17 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 		relname = psprintf("ONLY %s", relname);
 	initStringInfo(&histcond);
 	appendStringInfoString(&histcond, cond.data);
+	if (check->extrarow)
+		appendStringInfo(&histcond, "%s %s <> %s",
+						 histcond.len > 0 ? " AND" : " WHERE",
+						 check->startcol, check->endcol);
 	if (rel->rd_rel->relispartition)
 	{
 		Expr	   *partqual = get_partition_qual_relid(RelationGetRelid(rel));
 
 		if (partqual)
 			appendStringInfo(&histcond, "%s (%s)",
-							 cond.len > 0 ? " AND" : " WHERE",
+							 histcond.len > 0 ? " AND" : " WHERE",
 							 deparse_expression((Node *) partqual,
 												deparse_context_for(RelationGetRelationName(rel),
 																	RelationGetRelid(rel)),

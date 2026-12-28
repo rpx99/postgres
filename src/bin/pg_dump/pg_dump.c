@@ -2609,8 +2609,9 @@ dumpTableData_insert(Archive *fout, const void *dcontext)
 		if (tbinfo->attisdropped[i])
 			continue;
 		attgenerated[nfields] = tbinfo->attgenerated[i];
-		/* We want to keep the start of system time */
-		if (attgenerated[nfields] == ATTRIBUTE_GENERATED_ROW_START)
+		/* We want to keep the start of system time, and who did it and how */
+		if (attgenerated[nfields] == ATTRIBUTE_GENERATED_ROW_START ||
+			ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated[nfields]))
 			attgenerated[nfields] = '\0';
 		if (attgenerated[nfields] && column_inserts)
 			continue;
@@ -9640,10 +9641,14 @@ getSystemVersioning(Archive *fout, TableInfo tblinfo[], int numTables)
 							 "' MAXIMUM ' || pg_catalog.quote_literal(svmaximum) || "
 							 "CASE WHEN svmaxalign THEN ' ALIGN YEAR' ELSE '' END, "
 							 "CASE WHEN COALESCE(svpartition, svminimum, svmaximum) IS NOT NULL "
-							 "THEN ', HISTORY TIME ZONE ' || pg_catalog.quote_literal(svtimezone) END) "
-							 "AS svoptions\n");
+							 "THEN ', HISTORY TIME ZONE ' || pg_catalog.quote_literal(svtimezone) END) ");
 	else
-		appendPQExpBufferStr(query, "'' AS svoptions\n");
+		appendPQExpBufferStr(query, "''::pg_catalog.text ");
+	if (serverHasColumn(fout, "pg_system_versioning", "svextrarow"))
+		appendPQExpBufferStr(query,
+							 "|| CASE WHEN svextrarow "
+							 "THEN ', ON DELETE ADD EXTRA ROW' ELSE '' END ");
+	appendPQExpBufferStr(query, "AS svoptions\n");
 	appendPQExpBufferStr(query,
 						 "FROM pg_catalog.pg_system_versioning ORDER BY svrelid");
 	res = ExecuteSqlQuery(fout, query->data, PGRES_TUPLES_OK);
@@ -10428,7 +10433,8 @@ getTableAttrs(Archive *fout, TableInfo *tblinfo, int numTables)
 			tbinfo->attidentity[j] = *(PQgetvalue(res, r, i_attidentity));
 			tbinfo->attgenerated[j] = *(PQgetvalue(res, r, i_attgenerated));
 			tbinfo->needs_override = tbinfo->needs_override || (tbinfo->attidentity[j] == ATTRIBUTE_IDENTITY_ALWAYS ||
-																tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_ROW_START);
+																tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_ROW_START ||
+																ATTRIBUTE_GENERATED_IS_RECORDED(tbinfo->attgenerated[j]));
 			tbinfo->attisdropped[j] = (PQgetvalue(res, r, i_attisdropped)[0] == 't');
 			tbinfo->attlen[j] = atoi(PQgetvalue(res, r, i_attlen));
 			tbinfo->attalign[j] = *(PQgetvalue(res, r, i_attalign));
@@ -18446,6 +18452,12 @@ dumpTableSchema(Archive *fout, const TableInfo *tbinfo)
 					else if (tbinfo->sysperiod &&
 							 j + 1 == tbinfo->sysperiod->perend)
 						appendPQExpBufferStr(q, " GENERATED ALWAYS AS ROW END");
+					else if (tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_SESSION_USER)
+						appendPQExpBufferStr(q, " GENERATED ALWAYS AS (SESSION_USER)");
+					else if (tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_CLIENT_USERID)
+						appendPQExpBufferStr(q, " GENERATED ALWAYS AS (CURRENT CLIENT_USERID)");
+					else if (tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_OPERATION)
+						appendPQExpBufferStr(q, " GENERATED ALWAYS AS (DATA CHANGE OPERATION)");
 					else if (print_default)
 					{
 						if (tbinfo->attgenerated[j] == ATTRIBUTE_GENERATED_STORED)
@@ -21967,7 +21979,8 @@ fmtCopyColumnList(const TableInfo *ti, PQExpBuffer buffer)
 		if (attisdropped[i])
 			continue;
 		if (attgenerated[i] &&
-			attgenerated[i] != ATTRIBUTE_GENERATED_ROW_START)
+			attgenerated[i] != ATTRIBUTE_GENERATED_ROW_START &&
+			!ATTRIBUTE_GENERATED_IS_RECORDED(attgenerated[i]))
 			continue;
 		if (needComma)
 			appendPQExpBufferStr(buffer, ", ");

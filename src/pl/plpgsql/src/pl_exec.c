@@ -1016,7 +1016,8 @@ plpgsql_exec_trigger(PLpgSQL_function *func,
 		{
 			for (int i = 0; i < tupdesc->natts; i++)
 				if (TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_STORED ||
-					TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+					TupleDescAttr(tupdesc, i)->attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+					ATTRIBUTE_GENERATED_IS_RECORDED(TupleDescAttr(tupdesc, i)->attgenerated))
 					expanded_record_set_field_internal(rec_new->erh,
 													   i + 1,
 													   (Datum) 0,

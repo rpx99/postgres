@@ -1375,6 +1375,16 @@ transformSystemPeriod(CreateStmtContext *cxt, bool versioning)
 		Oid			typid;
 		int32		typmod;
 
+		/* These need it, too, but a partition has that of its parent */
+		if (ATTRIBUTE_GENERATED_IS_RECORDED(column->generated) &&
+			!cxt->sysperiod && !versioning && !cxt->partbound)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_TABLE_DEFINITION),
+					 errmsg("column \"%s\" can only be %s in a table with a system-time period",
+							column->colname,
+							GetGeneratedKindName(column->generated)),
+					 parser_errposition(cxt->pstate, column->location)));
+
 		if (column->generated != ATTRIBUTE_GENERATED_ROW_START &&
 			column->generated != ATTRIBUTE_GENERATED_ROW_END)
 			continue;
@@ -1728,8 +1738,8 @@ copyColumnComment(CreateStmtContext *cxt, TableLikeClause *table_like_clause,
 
 /*
  * CopyHistoryOptions
- *		Return the options for the partitions and the retention of the history
- *		of a table, in the form that the grammar has for them.
+ *		Return the options for the partitions, the retention and the extra rows
+ *		of the history of a table, in the form that the grammar has for them.
  */
 static List *
 CopyHistoryOptions(Oid relid)
@@ -1769,6 +1779,8 @@ CopyHistoryOptions(Oid relid)
 						 makeDefElem("history_time_zone",
 									 (Node *) makeString(pstrdup(options.timezone)),
 									 -1));
+	if (options.extrarow)
+		result = lappend(result, makeDefElem("extra_row", NULL, -1));
 
 #undef INTERVAL_NODE
 
@@ -1957,6 +1969,9 @@ transformTableLikeClause(CreateStmtContext *cxt, TableLikeClause *table_like_cla
 			def->generated = ATTRIBUTE_GENERATED_ROW_START;
 		else if (copy_sysperiod && parent_attno == sysperiod.perend)
 			def->generated = ATTRIBUTE_GENERATED_ROW_END;
+		else if (copy_sysperiod &&
+				 ATTRIBUTE_GENERATED_IS_RECORDED(attribute->attgenerated))
+			def->generated = attribute->attgenerated;
 		else if (attribute->atthasdef && attribute->attgenerated &&
 				 (table_like_clause->options & CREATE_TABLE_LIKE_GENERATED))
 			def->generated = attribute->attgenerated;

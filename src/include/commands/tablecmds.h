@@ -88,6 +88,8 @@ extern void find_composite_type_dependencies(Oid typeOid,
 											 Relation origRelation,
 											 const char *origTypeName);
 
+extern const char *GetGeneratedKindName(char attgenerated);
+
 extern bool AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build,
 							   bool rewrite);
 

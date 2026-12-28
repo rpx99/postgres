@@ -473,6 +473,16 @@
   options => 'client_message_level_options',
 },
 
+# Whoever can set this can pretend to be somebody else in the history of
+# system-versioned tables, so only roles that are trusted with that may do it.
+{ name => 'client_userid', type => 'string', context => 'PGC_SUSET', group => 'CLIENT_CONN_OTHER',
+  short_desc => 'Sets the application user to be recorded for changes in the current transaction.',
+  long_desc => 'An empty string means that the session user is recorded.',
+  flags => 'GUC_NOT_IN_SAMPLE | GUC_DISALLOW_IN_FILE | GUC_LOCAL_ONLY',
+  variable => 'client_userid',
+  boot_val => '""',
+},
+
 { name => 'cluster_name', type => 'string', context => 'PGC_POSTMASTER', group => 'PROCESS_TITLE',
   short_desc => 'Sets the name of the cluster, which is included in the process title.',
   flags => 'GUC_IS_NAME',

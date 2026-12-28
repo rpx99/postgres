@@ -138,6 +138,7 @@ HistoryOptionsGetDatums(const HistoryOptions *options, NameData *svtimezone,
 	values[Anum_pg_system_versioning_svtimezone - 1] = NameGetDatum(svtimezone);
 	values[Anum_pg_system_versioning_svminalign - 1] = BoolGetDatum(options->minalign);
 	values[Anum_pg_system_versioning_svmaxalign - 1] = BoolGetDatum(options->maxalign);
+	values[Anum_pg_system_versioning_svextrarow - 1] = BoolGetDatum(options->extrarow);
 	values[Anum_pg_system_versioning_svpartition - 1] = IntervalPGetDatum(&options->partition);
 	nulls[Anum_pg_system_versioning_svpartition - 1] = !options->has_partition;
 	values[Anum_pg_system_versioning_svminimum - 1] = IntervalPGetDatum(&options->minimum);
@@ -211,6 +212,7 @@ GetHistoryOptions(Oid relid, HistoryOptions *options)
 	strlcpy(options->timezone, NameStr(form->svtimezone), NAMEDATALEN);
 	options->minalign = form->svminalign;
 	options->maxalign = form->svmaxalign;
+	options->extrarow = form->svextrarow;
 
 	value = SysCacheGetAttr(SYSVERRELID, tuple,
 							Anum_pg_system_versioning_svpartition, &isnull);

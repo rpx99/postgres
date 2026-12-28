@@ -19,6 +19,9 @@
 #define RelationIsSystemVersioned(rel) \
 	((rel)->rd_rel->relversioning == RELVERSIONING_CURRENT)
 
+/* GUC variable: the user that an application works for */
+extern PGDLLIMPORT char *client_userid;
+
 extern bool IndexHasHistoryKey(Relation index);
 
 /*
@@ -58,11 +61,18 @@ extern void ExecVersioningCheckReplacement(ResultRelInfo *resultRelInfo,
 										   TupleTableSlot *slot,
 										   TimestampTz end);
 extern TimestampTz ExecVersioningChangeTime(ResultRelInfo *resultRelInfo);
+extern char ExecVersioningChangeOperation(ResultRelInfo *resultRelInfo);
 extern void ExecVersioningSaveOldRow(ResultRelInfo *resultRelInfo,
 									 EState *estate);
+extern void ExecVersioningSaveDeletion(ResultRelInfo *resultRelInfo,
+									   EState *estate);
+extern void ExecVersioningRecordChange(ResultRelInfo *resultRelInfo,
+									   EState *estate, TupleTableSlot *slot,
+									   CmdType cmdtype);
 extern void ExecVersioningDeletePartitions(EState *estate,
 										   HistoryChange *change);
-extern void ExecVersioningBeginReplace(EState *estate, TimestampTz start);
+extern void ExecVersioningBeginReplace(EState *estate, TimestampTz start,
+									   char operation);
 extern void ExecVersioningEndReplace(EState *estate);
 extern TimestampTz ExecVersioningRowStart(ResultRelInfo *resultRelInfo,
 										  EState *estate, TupleTableSlot *slot,

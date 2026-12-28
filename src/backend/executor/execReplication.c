@@ -321,12 +321,14 @@ tuples_equal(TupleTableSlot *slot1, TupleTableSlot *slot2,
 		/*
 		 * Ignore dropped and generated columns as the publisher doesn't send
 		 * those.  An exception is the start of system time, which it sends
-		 * together with the history.
+		 * together with the history, and what it has recorded about the
+		 * change.
 		 */
 		if (att->attisdropped)
 			continue;
 		if (att->attgenerated &&
-			(att->attgenerated != ATTRIBUTE_GENERATED_ROW_START ||
+			((att->attgenerated != ATTRIBUTE_GENERATED_ROW_START &&
+			  !ATTRIBUTE_GENERATED_IS_RECORDED(att->attgenerated)) ||
 			 slot1->tts_isnull[attrnum] || slot2->tts_isnull[attrnum]))
 			continue;
 
@@ -1130,6 +1132,7 @@ ExecSimpleRelationDelete(ResultRelInfo *resultRelInfo,
 		if (write_history)
 		{
 			ExecVersioningSaveOldRow(resultRelInfo, estate);
+			ExecVersioningSaveDeletion(resultRelInfo, estate);
 			ExecVersioningFlush(estate);
 		}
 

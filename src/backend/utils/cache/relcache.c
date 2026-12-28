@@ -615,7 +615,8 @@ RelationBuildTupleDesc(Relation relation)
 		if (attp->attnotnull)
 			constr->has_not_null = true;
 		if (attp->attgenerated == ATTRIBUTE_GENERATED_STORED ||
-			attp->attgenerated == ATTRIBUTE_GENERATED_ROW_START)
+			attp->attgenerated == ATTRIBUTE_GENERATED_ROW_START ||
+			ATTRIBUTE_GENERATED_IS_RECORDED(attp->attgenerated))
 			constr->has_generated_stored = true;
 		if (attp->attgenerated == ATTRIBUTE_GENERATED_VIRTUAL)
 			constr->has_generated_virtual = true;

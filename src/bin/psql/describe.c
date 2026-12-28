@@ -1599,6 +1599,7 @@ describeOneTableDetails(const char *schemaname,
 	bool		has_periods = false;
 	bool		has_versioning = false;
 	bool		has_retention = false;
+	bool		has_extrarow = false;
 	bool		has_unversioned = false;
 	int			i;
 	char	   *view_def = NULL;
@@ -1951,7 +1952,7 @@ describeOneTableDetails(const char *schemaname,
 							 "  OR (attrelid = 'pg_catalog.pg_class'::pg_catalog.regclass"
 							 " AND attname = 'relversioning')\n"
 							 "  OR (attrelid = pg_catalog.to_regclass('pg_catalog.pg_system_versioning')"
-							 " AND attname = 'svpartition');");
+							 " AND attname IN ('svpartition', 'svextrarow'));");
 		res = PSQLexec(buf.data);
 		if (!res)
 			goto error_return;
@@ -1963,6 +1964,8 @@ describeOneTableDetails(const char *schemaname,
 				has_unversioned = true;
 			else if (strcmp(PQgetvalue(res, i, 0), "svpartition") == 0)
 				has_retention = true;
+			else if (strcmp(PQgetvalue(res, i, 0), "svextrarow") == 0)
+				has_extrarow = true;
 			else
 				has_versioning = true;
 		}
@@ -2244,6 +2247,12 @@ describeOneTableDetails(const char *schemaname,
 				default_str = "generated always as row start";
 			else if (generated[0] == ATTRIBUTE_GENERATED_ROW_END)
 				default_str = "generated always as row end";
+			else if (generated[0] == ATTRIBUTE_GENERATED_SESSION_USER)
+				default_str = "generated always as (session_user)";
+			else if (generated[0] == ATTRIBUTE_GENERATED_CLIENT_USERID)
+				default_str = "generated always as (current client_userid)";
+			else if (generated[0] == ATTRIBUTE_GENERATED_OPERATION)
+				default_str = "generated always as (data change operation)";
 			else
 				default_str = PQgetvalue(res, i, attrdef_col);
 
@@ -2716,10 +2725,13 @@ describeOneTableDetails(const char *schemaname,
 									 "    CASE WHEN svminalign THEN 'ALIGN YEAR' END,\n"
 									 "    'MAXIMUM ' || pg_catalog.quote_literal(svmaximum),\n"
 									 "    CASE WHEN svmaxalign THEN 'ALIGN YEAR' END),\n"
-									 "  svtimezone\n");
+									 "  svtimezone,\n");
 			else
 				appendPQExpBufferStr(&buf,
-									 "  NULL AS svpartition, '' AS retention, '' AS svtimezone\n");
+									 "  NULL AS svpartition, '' AS retention, '' AS svtimezone,\n");
+			appendPQExpBufferStr(&buf,
+								 has_extrarow ? "  svextrarow\n" :
+								 "  false AS svextrarow\n");
 			appendPQExpBuffer(&buf,
 							  "FROM pg_catalog.pg_system_versioning,\n"
 							  "  (SELECT COALESCE(pg_catalog.pg_partition_root('%s'), '%s') AS root) r\n"
@@ -2744,6 +2756,9 @@ describeOneTableDetails(const char *schemaname,
 				if (strcmp(PQgetvalue(result, 0, 0), "t") == 0 &&
 					strcmp(PQgetvalue(result, 0, 4), "t") == 0)
 					printTableAddFooter(&cont, _("System versioning is suspended"));
+				if (strcmp(PQgetvalue(result, 0, 0), "t") == 0 &&
+					strcmp(PQgetvalue(result, 0, 8), "t") == 0)
+					printTableAddFooter(&cont, _("Deletions add an extra row to the history"));
 
 				/* print how the history is stored, and for how long */
 				if (!PQgetisnull(result, 0, 5))
