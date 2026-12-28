@@ -1559,8 +1559,10 @@ INSERT INTO discounts VALUES
     Internally, these queries are rewritten into ordinary joins and subqueries,
     which is what <xref linkend="sql-explain"/> shows.  A temporal outer, semi,
     or anti join looks up the matching rows for each row separately.  So for
-    large tables, there should be an index on the join columns of the other table,
-    such as a GiST index that also includes the period.
+    large tables, there should be an index on the join columns of the other table.
+    That's the case if they are its key, together with a period that's
+    <literal>WITHOUT OVERLAPS</literal>.  Otherwise, a GiST index that also
+    includes the period can be used.
    </para>
   </sect2>
 

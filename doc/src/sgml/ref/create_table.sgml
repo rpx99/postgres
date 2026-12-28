@@ -1180,7 +1180,9 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       the constraint can be any type that can be compared for equality in a
       GiST index.  By default, only range types are supported, but you can use
       other types by adding the <xref linkend="btree-gist"/> extension (which
-      is the expected way to use this feature).
+      is the expected way to use this feature).  This doesn't apply if the
+      <literal>WITHOUT OVERLAPS</literal> column is a period; then all types
+      that can be used in a B-tree index work without the extension.
      </para>
 
      <para>
@@ -1228,9 +1230,9 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
      <para>
       Adding a unique constraint will automatically create a unique btree
       index on the column or group of columns used in the constraint.  But if
-      the constraint includes a <literal>WITHOUT OVERLAPS</literal> clause, it
-      will use a GiST index.  The created index has the same name as the
-      unique constraint.
+      the constraint includes a <literal>WITHOUT OVERLAPS</literal> clause for
+      a column that isn't a period, it will use a GiST index.  The created index
+      has the same name as the unique constraint.
      </para>
 
      <para>
@@ -1284,7 +1286,7 @@ WITH ( MODULUS <replaceable class="parameter">numeric_literal</replaceable>, REM
       Adding a <literal>PRIMARY KEY</literal> constraint will automatically
       create a unique btree index on the column or group of columns used in
       the constraint, or GiST if <literal>WITHOUT OVERLAPS</literal> was
-      specified.
+      specified for a column that isn't a period.
      </para>
 
      <para>

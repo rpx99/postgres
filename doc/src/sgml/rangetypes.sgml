@@ -513,7 +513,9 @@ CREATE INDEX reservation_idx ON reservation USING GIST (during);
    but the ordering is rather arbitrary and not usually useful in the real
    world.  Range types' B-tree and hash support is primarily meant to
    allow sorting and hashing internally in queries, rather than creation of
-   actual indexes.
+   actual indexes.  An exception are the B-tree indexes of <literal>WITHOUT
+   OVERLAPS</literal> constraints on periods, see <xref
+   linkend="ddl-application-time-primary-keys"/>.
   </para>
  </sect2>
 

@@ -1841,11 +1841,31 @@ CREATE TABLE products (
     </para>
 
     <para>
-     Temporal primary keys and unique constraints are backed by GiST indexes
-     (see <xref linkend="gist"/>) rather than B-Tree indexes.  In practice,
-     creating a temporal primary key or constraint requires installing the
+     Temporal primary keys and unique constraints on a range or multirange
+     column are backed by GiST indexes (see <xref linkend="gist"/>) rather than
+     B-Tree indexes.  In practice, creating one requires installing the
      <xref linkend="btree-gist"/> extension, so that the database has GiST
      operator classes for the non-temporal parts of the key.
+    </para>
+
+    <para>
+     If the application time is a <link linkend="ddl-periods">period</link>, the
+     constraint is backed by a B-Tree index instead, and no extension is
+     needed.  (GiST is used only if one of the other columns has a type without
+     a default B-Tree operator class.)  Such an index makes changing rows a lot
+     faster.  Queries can use it to find the rows for a certain time, or for a
+     range of times, if they also have an equality condition for each of the
+     other columns of the constraint, and if the constraint isn't
+     deferrable:
+
+<programlisting>
+SELECT price FROM products
+  WHERE product_no = 5 AND valid_at @&gt; date '2026-07-01';
+</programlisting>
+
+     For other conditions on the application time, in particular for finding
+     what is valid at some time for all keys, consider adding a GiST index on
+     the period.
     </para>
 
     <para>
