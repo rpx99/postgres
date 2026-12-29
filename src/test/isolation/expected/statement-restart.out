@@ -140,15 +140,17 @@ step s1upd2: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01
 step s2both: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10; <waiting ...>
 step s1c: COMMIT;
 step s2both: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
 id|price|         a|         b
 --+-----+----------+----------
- 1|    5|01-01-2020|01-01-2030
+ 1|    5|01-01-2020|01-01-2026
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
  2|    5|01-01-2020|01-01-2025
  2|    8|01-01-2025|01-01-2026
- 2|    5|01-01-2026|01-01-2030
-(4 rows)
+ 2|   15|01-01-2026|01-01-2027
+ 2|    5|01-01-2027|01-01-2030
+(7 rows)
 
 
 starting permutation: s1b s1upd s2both s1c show check
@@ -204,20 +206,25 @@ step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-
 step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
 step s1c: COMMIT;
 step s2ret: <... completed>
-ERROR:  could not serialize access due to concurrent update
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2026|01-01-2027
+(1 row)
+
 step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
 id|price|         a|         b
 --+-----+----------+----------
  1|    5|01-01-2020|01-01-2025
  1|    8|01-01-2025|01-01-2026
- 1|    5|01-01-2026|01-01-2030
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
  2|    5|01-01-2020|01-01-2030
-(4 rows)
+(5 rows)
 
 step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
 msg             |count
 ----------------+-----
-BEFORE STATEMENT|    1
+BEFORE STATEMENT|    2
 (1 row)
 
 
@@ -415,18 +422,22 @@ step s1plain: UPDATE plain SET x = 's1' WHERE id = 2;
 step s2repl2: INSERT INTO plain VALUES (1, '2022-01-01', '2023-01-01', 's2'), (2, '2022-01-01', '2023-01-01', 's2') ON OVERLAP REPLACE; <waiting ...>
 step s1c: COMMIT;
 step s2repl2: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step plain: SELECT id, a, b, x FROM plain ORDER BY id, a;
 id|         a|         b|x  
 --+----------+----------+---
- 1|01-01-2020|01-01-2030|old
- 2|01-01-2020|01-01-2030|s1 
-(2 rows)
+ 1|01-01-2020|01-01-2022|old
+ 1|01-01-2022|01-01-2023|s2 
+ 1|01-01-2023|01-01-2030|old
+ 2|01-01-2020|01-01-2022|s1 
+ 2|01-01-2022|01-01-2023|s2 
+ 2|01-01-2023|01-01-2030|s1 
+(6 rows)
 
 step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
-msg|count
----+-----
-(0 rows)
+msg            |count
+---------------+-----
+AFTER STATEMENT|    1
+(1 row)
 
 
 starting permutation: s1skipr s1b s1plain s2plain s1c plain
@@ -451,18 +462,18 @@ step s1plain: UPDATE plain SET x = 's1' WHERE id = 2;
 step s2plain: UPDATE plain SET x = x || '+s2'; <waiting ...>
 step s1c: COMMIT;
 step s2plain: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step plain: SELECT id, a, b, x FROM plain ORDER BY id, a;
-id|         a|         b|x  
---+----------+----------+---
- 1|01-01-2020|01-01-2030|old
- 2|01-01-2020|01-01-2030|s1 
+id|         a|         b|x    
+--+----------+----------+-----
+ 1|01-01-2020|01-01-2030|old  
+ 2|01-01-2020|01-01-2030|s1+s2
 (2 rows)
 
 step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
-msg|count
----+-----
-(0 rows)
+msg         |count
+------------+-----
+called for 1|    1
+(1 row)
 
 
 starting permutation: s1b s1plain s2view s1c plain

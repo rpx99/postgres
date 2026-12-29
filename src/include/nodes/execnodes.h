@@ -847,6 +847,12 @@ typedef struct EState
 	bool		es_changed;		/* has ModifyTable stored any change? */
 	bool		es_restart;		/* start over with a new snapshot, see
 								 * ExecRequestRestart() */
+	bool		es_protected;	/* in a subtransaction of our own, see
+								 * ExecProtectRestart() */
+	bool		es_undone;		/* that subtransaction was rolled back */
+	bool		es_no_undo;		/* did something that can't be undone */
+	bool		es_subplan_commands;	/* the plan below ModifyTable has run
+										 * commands */
 
 	List	   *es_exprcontexts;	/* List of ExprContexts within EState */
 
@@ -1537,6 +1543,13 @@ typedef struct ModifyTableState
 	CmdType		operation;		/* INSERT, UPDATE, DELETE, or MERGE */
 	bool		canSetTag;		/* do we set the command tag/es_processed? */
 	bool		mt_done;		/* are we done? */
+
+	/* For starting the command over, see ExecFetchSourceRow() */
+	bool		mt_restartable; /* can that be necessary? */
+	bool		mt_fetched;		/* have we looked for the second row? */
+	bool		mt_source_done; /* there are no more rows */
+	TupleTableSlot *mt_first_slot;	/* copy of the first row */
+	TupleTableSlot *mt_next_slot;	/* second row, if not processed yet */
 	int			mt_nrels;		/* number of entries in resultRelInfo[] */
 	ResultRelInfo *resultRelInfo;	/* info about target relation(s) */
 

@@ -282,3 +282,15 @@ SetTuplestoreDestReceiverParams(DestReceiver *self,
 	myState->target_tupdesc = target_tupdesc;
 	myState->map_failure_msg = map_failure_msg;
 }
+
+/*
+ * Throw away everything in the tuplestore
+ */
+void
+TuplestoreReceiverClear(DestReceiver *self)
+{
+	TStoreState *myState = (TStoreState *) self;
+
+	Assert(myState->pub.mydest == DestTuplestore);
+	tuplestore_clear(myState->tstore);
+}

@@ -420,9 +420,10 @@ DELETE FROM products
    started, and then commit.  It might have split the row into temporal
    leftovers, which the waiting command cannot see, so continuing could
    silently lose changes.  In <literal>READ COMMITTED</literal> mode, the
-   command is therefore started over, so that it sees the new rows, provided
-   that it has not changed anything yet.  Otherwise, and in the other isolation
-   levels, it fails with a serialization error (<literal>SQLSTATE</literal>
+   command is therefore started over, so that it sees the new rows.  If it has
+   already changed other rows, these changes are undone first.  In the cases
+   described below, and in the other isolation levels, it fails with a
+   serialization error instead (<literal>SQLSTATE</literal>
    <literal>40001</literal>).  Applications should be prepared to retry the
    transaction, as described in <xref
    linkend="mvcc-serialization-failure-handling"/>.  If the other transaction
@@ -434,15 +435,32 @@ DELETE FROM products
    volatile functions, and fires triggers again that have been fired before it
    ran into the change.  For example, a notice raised by such a trigger can
    appear twice, and a session-level advisory lock can be taken twice if the
-   command calls <function>pg_advisory_lock</function> directly.  The command
-   is not started over if it has already changed a row, if it has called a
-   trigger or a volatile function that ran SQL commands, if it has a
+   command calls <function>pg_advisory_lock</function> directly.  Everything
+   that is part of the transaction happens only once, including what triggers
+   have written.  After undoing changes, the command locks all rows that it is
+   going to change before it changes any of them, so that others can't get in
+   its way again and again.
+  </para>
+
+  <para>
+   The command is not started over if a volatile function in its
+   <literal>WHERE</literal> or <literal>SET</literal> clause has run SQL
+   commands before the first row was changed, if it has changed rows of a
+   foreign table, if it has a
    data-modifying <literal>WITH</literal> query, or if it uses
    <literal>WHERE CURRENT OF</literal>.  The same is true if a rule has turned
    it into several commands, if it is part of a function written in SQL, or if
    it belongs to a referential action.  And it is not started over if a
    partition or an inheritance child was added to or removed from one of its
    tables in the meantime.
+  </para>
+
+  <para>
+   To be able to undo its changes, a command that changes more than one row runs
+   in a subtransaction, like a <application>PL/pgSQL</application> block with an
+   <literal>EXCEPTION</literal> clause.  This costs an additional transaction
+   ID.  Two commands that change the same rows in a different order can still
+   run into a deadlock, see <xref linkend="locking-deadlocks"/>.
   </para>
 
   <para>

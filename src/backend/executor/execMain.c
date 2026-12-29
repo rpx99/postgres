@@ -97,6 +97,13 @@ static void ExecutePlan(QueryDesc *queryDesc,
 						uint64 numberTuples,
 						ScanDirection direction,
 						DestReceiver *dest);
+static void ExecuteRestartablePlan(QueryDesc *queryDesc,
+								   CmdType operation,
+								   bool sendTuples,
+								   uint64 numberTuples,
+								   ScanDirection direction,
+								   DestReceiver *dest);
+static bool CommandIsUnchanged(EState *estate);
 static bool ExecCheckPermissionsSelected(Oid relOid, Oid userid,
 										 Bitmapset *selectedCols,
 										 AclMode requiredPerms);
@@ -388,7 +395,16 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 	 * necessarily non-parallel execution request occurs after completing a
 	 * parallel execution.  (That case should work, but it's untested.)
 	 */
-	if (!ScanDirectionIsNoMovement(direction))
+	if (ScanDirectionIsNoMovement(direction))
+		 /* nothing to do */ ;
+	else if (estate->es_top_eflags & EXEC_FLAG_RESTARTABLE)
+		ExecuteRestartablePlan(queryDesc,
+							   operation,
+							   sendTuples,
+							   count,
+							   direction,
+							   dest);
+	else
 		ExecutePlan(queryDesc,
 					operation,
 					sendTuples,
@@ -624,9 +640,11 @@ ExecutorRewind(QueryDesc *queryDesc)
  *		Return EXEC_FLAG_RESTARTABLE if a command may be started over.
  *
  * A caller that passes this flag to ExecutorStart() has to look at es_restart
- * after ExecutorRun().  If it's set, the command has not done anything.  The
- * caller has to shut down the executor and run the command again with a new
- * snapshot, as if it had been submitted only now.  Before that, it has to call
+ * after ExecutorRun().  If it's set, the command has not done anything, or its
+ * changes were undone.  But it can have sent rows to the receiver, which the
+ * caller has to throw away.  The caller has to shut down the executor and run
+ * the command again with a new snapshot, as if it had been submitted only now,
+ * with the flags from ExecRestartAgainFlags().  Before that, it has to call
  * ExecCheckRestartPlan().
  *
  * This is for READ COMMITTED mode, where each command has its own snapshot
@@ -655,6 +673,110 @@ ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
 		return 0;
 
 	return EXEC_FLAG_RESTARTABLE;
+}
+
+/*
+ * ExecRestartAgainFlags
+ *		Return the flags for ExecutorStart() when a command is started over.
+ *
+ * "estate" is that of the last attempt, for which "eflags" were used.
+ *
+ * If we had to undo changes, others may get hold of the rows that we had
+ * changed.  With enough traffic, that could happen again and again.  So from
+ * now on, the command locks all rows that it is going to change before it
+ * changes any of them.  These locks are kept if it has to start over once
+ * more, so that each attempt gets further than the last one.
+ *
+ * That means to execute the plan below ModifyTable twice, so don't do it if
+ * the plan runs commands on its own.
+ */
+int
+ExecRestartAgainFlags(EState *estate, int eflags)
+{
+	Assert(estate->es_restart);
+
+	if (estate->es_subplan_commands)
+		eflags &= ~EXEC_FLAG_LOCK_FIRST;
+	else if (estate->es_undone)
+		eflags |= EXEC_FLAG_LOCK_FIRST;
+
+	return eflags;
+}
+
+/*
+ * ExecuteRestartablePlan
+ *		Like ExecutePlan(), but end the subtransaction that was started by
+ *		ExecProtectRestart(), if any.
+ */
+static void
+ExecuteRestartablePlan(QueryDesc *queryDesc,
+					   CmdType operation,
+					   bool sendTuples,
+					   uint64 numberTuples,
+					   ScanDirection direction,
+					   DestReceiver *dest)
+{
+	EState	   *estate = queryDesc->estate;
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	PG_TRY();
+	{
+		ExecutePlan(queryDesc, operation, sendTuples, numberTuples,
+					direction, dest);
+
+		/* Old versions of rows belong to the changes */
+		if (estate->es_protected && !estate->es_restart &&
+			estate->es_versioned_result_relations != NIL)
+			ExecVersioningFlush(estate);
+	}
+	PG_CATCH();
+	{
+		ErrorData  *edata;
+
+		if (!estate->es_protected)
+			PG_RE_THROW();
+
+		/*
+		 * Nobody else knows about the subtransaction, so we have to end it
+		 * before we pass on the error.
+		 */
+		MemoryContextSwitchTo(oldcontext);
+		edata = CopyErrorData();
+		FlushErrorState();
+
+		estate->es_protected = false;
+		RollbackAndReleaseCurrentSubTransaction();
+		MemoryContextSwitchTo(oldcontext);
+		CurrentResourceOwner = oldowner;
+
+		ReThrowError(edata);
+	}
+	PG_END_TRY();
+
+	if (!estate->es_protected)
+		return;
+
+	estate->es_protected = false;
+	if (estate->es_restart)
+	{
+		RollbackAndReleaseCurrentSubTransaction();
+		estate->es_undone = true;
+	}
+	else
+		ReleaseCurrentSubTransaction();
+	MemoryContextSwitchTo(oldcontext);
+	CurrentResourceOwner = oldowner;
+
+	if (estate->es_undone)
+	{
+		/* Forget what we would have done at the end of the command */
+		AfterTriggerForgetQuery();
+		ExecVersioningDiscard(estate);
+
+		/* The other transaction can have written a later system time */
+		RefreshSystemTime();
+	}
 }
 
 /*
@@ -716,12 +838,13 @@ ExecCheckRestartPlan(PlannedStmt *plannedstmt)
  * Otherwise the caller must return as quickly as possible, without changing
  * anything.
  *
- * It isn't possible if the command has stored a change already, or if it has
- * called a function or trigger that has done so.  We recognize the latter by
- * the command counter: our own command ID was marked as used at the start, so
- * the next command inside of a function has got another one.  Queries that
- * don't change anything have that effect too if the function is volatile, but
- * that's just a missed opportunity.
+ * If the command runs in a subtransaction of its own, all changes will be
+ * undone, see ExecProtectRestart().  Otherwise it isn't possible if the command
+ * has stored a change already, or if it has called a function or trigger that
+ * has done so.  We recognize the latter by the command counter: our own command
+ * ID was marked as used at the start, so the next command inside of a function
+ * has got another one.  Queries that don't change anything have that effect too
+ * if the function is volatile, but that's just a missed opportunity.
  *
  * Effects that leave no trace in the command counter, such as notices or
  * session-level advisory locks taken by a function written in C, happen again.
@@ -736,18 +859,73 @@ ExecRequestRestart(EState *estate)
 	if (estate->es_restart)
 		return true;
 
-	if (!(estate->es_top_eflags & EXEC_FLAG_RESTARTABLE) ||
-		estate->es_changed ||
-		estate->es_processed != 0 ||
-		GetCurrentCommandId(false) != estate->es_output_cid)
+	if (estate->es_no_undo ||
+		(!estate->es_protected && !CommandIsUnchanged(estate)))
 		return false;
 
-	/* Nothing was written with our system time, either */
+	/*
+	 * Nothing was written with our system time, either, or it is going to be
+	 * undone
+	 */
 	ResetSystemTimeUses(estate->es_systime_uses);
 
 	estate->es_restart = true;
 
 	return true;
+}
+
+/*
+ * CommandIsUnchanged
+ *		Can we start the current command over without undoing anything?
+ */
+static bool
+CommandIsUnchanged(EState *estate)
+{
+	return (estate->es_top_eflags & EXEC_FLAG_RESTARTABLE) != 0 &&
+		!estate->es_changed &&
+		estate->es_processed == 0 &&
+		GetCurrentCommandId(false) == estate->es_output_cid;
+}
+
+/*
+ * ExecProtectRestart
+ *		Make sure that the current command can be started over later.
+ *
+ * This must be called before the command changes anything.  It starts a
+ * subtransaction, which lasts until ExecutorRun() is done with the plan.  If
+ * the command has to be started over, that is rolled back.  AFTER triggers are
+ * fired outside of it.
+ *
+ * A subtransaction takes a transaction ID and makes visibility checks slower
+ * for others if there are many of them.  So call this only if the command can
+ * run into a concurrent change after its first own change.  In particular,
+ * that's not the case for a command that changes just one row, because it
+ * notices the conflict when it locks that row.
+ *
+ * It does nothing if the command can't be started over anyway, or if it's too
+ * late for that.
+ */
+void
+ExecProtectRestart(EState *estate)
+{
+	MemoryContext oldcontext = CurrentMemoryContext;
+	ResourceOwner oldowner = CurrentResourceOwner;
+
+	if (estate->es_protected || estate->es_restart ||
+		!CommandIsUnchanged(estate))
+		return;
+
+	AfterTriggerProtectQuery();
+	BeginInternalSubTransaction(NULL);
+
+	/*
+	 * The executor state belongs to the outer transaction, and has to survive
+	 * the end of the subtransaction in either case.
+	 */
+	MemoryContextSwitchTo(oldcontext);
+	CurrentResourceOwner = oldowner;
+
+	estate->es_protected = true;
 }
 
 /*

@@ -1,8 +1,9 @@
 # Starting a command over after a concurrent change
 #
 # In READ COMMITTED mode, a command that must not follow the update chain (see
-# for-portion-of-conflict.spec) starts over with a new snapshot if it has not
-# changed anything yet.  If it has, it must fail.  Nothing may happen twice.
+# for-portion-of-conflict.spec) starts over with a new snapshot.  Nothing may
+# happen twice.  See statement-undo.spec for commands that have already changed
+# something.
 #
 # In each permutation s1 changes a row first and s2 waits for it.
 
@@ -111,11 +112,12 @@ permutation s1b s1upd s2prep s2exec s1c show
 permutation s1b s1upd s3b s3upd s2ret s1c s3c show check
 # AFTER STATEMENT triggers fire only once
 permutation s1after s1b s1upd s2ret s1c show audit
-# Too late: another row was already changed
+# Another row was already changed, so that is undone
 permutation s1b s1upd2 s2both s1c show
 # The first row was the one in conflict, so both are changed
 permutation s1b s1upd s2both s1c show check
-# A function or trigger has already changed something
+# A function in WHERE has already changed something, so it's too late.  The
+# changes of a trigger are undone.
 permutation s1b s1upd s2writes s1c show audit
 permutation s1before s1b s1upd s2ret s1c show audit
 # Not supported
@@ -133,13 +135,12 @@ permutation s1b s1upd s2stable s1c show check
 # BEFORE STATEMENT triggers that don't run SQL commands fire again
 permutation s1notice s1b s1upd s2both s1c show check
 
-# AFTER STATEMENT triggers fire only once.  Leftovers of replaced rows are
-# inserted at the end, but then it's too late to start over.
+# AFTER STATEMENT triggers fire only once
 permutation s1b s1plain s2repl s1c plain audit
 permutation s1b s1plain s2repl2 s1c plain audit
 
-# A row trigger that skips the first row: it can start over if the trigger only
-# reads, but not if it has called something that writes
+# A row trigger that skips the first row, and one that has called something that
+# writes, which must be undone
 permutation s1skipr s1b s1plain s2plain s1c plain
 permutation s1skipw s1b s1plain s2plain s1c plain audit
 

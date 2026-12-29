@@ -202,6 +202,20 @@ ResetSystemTimeUses(uint64 uses)
 }
 
 /*
+ * RefreshSystemTime
+ *		Take a later system time now if there is one that nobody has used.
+ *
+ * After waiting for others, this avoids conflicts with the times that they
+ * have written.
+ */
+void
+RefreshSystemTime(void)
+{
+	if (XactSystemTime != 0)
+		(void) RenewSystemTime(XactSystemTime);
+}
+
+/*
  * AdvanceSystemTime
  *		Use a later system time for the rest of the current transaction.
  *

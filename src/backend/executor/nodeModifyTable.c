@@ -252,6 +252,7 @@ static TupleTableSlot *ExecInsertNextPiece(ModifyTableContext *context,
 static void ExecCheckNoOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot);
+static void ExecLockTargetRows(ModifyTableState *node);
 static void ExecOverlapConflict(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot,
@@ -1280,6 +1281,7 @@ ExecInsert(ModifyTableContext *context,
 															   slot,
 															   planSlot);
 		estate->es_changed = true;
+		estate->es_no_undo = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -2212,12 +2214,11 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	}
 
 	/*
-	 * As long as we can start over, look for rows that we can't see before
-	 * deleting any others.  Without that, we would find them below, but then
-	 * it would be too late.
+	 * If we can start over, look for rows that we can't see before deleting
+	 * any others.  We would find them below, too, but the earlier we notice
+	 * them, the less there is to undo.
 	 */
-	if (!estate->es_changed &&
-		(estate->es_top_eflags & EXEC_FLAG_RESTARTABLE))
+	if (estate->es_top_eflags & EXEC_FLAG_RESTARTABLE)
 	{
 		List	   *current;
 
@@ -2239,6 +2240,13 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 		}
 		list_free_deep(current);
 	}
+
+	/*
+	 * After deleting one of the rows, we can still run into a concurrent
+	 * change of the others, or into a new row.
+	 */
+	if (tids != NIL)
+		ExecProtectRestart(estate);
 
 	/* The rows we are going to delete end when the new one starts */
 	ExecVersioningAcceptRow(resultRelInfo, estate, slot);
@@ -2481,6 +2489,10 @@ ExecPrepareFill(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	overlap->oo_pieceRel = resultRelInfo;
 	overlap->oo_piecePlanSlot = context->planSlot;
 
+	/* Somebody else can take one of the pieces after we've inserted another */
+	if (list_length(pieces) > 1)
+		ExecProtectRestart(estate);
+
 	/* Remember the row, since the slot might be reused */
 	if (pieces != NIL)
 	{
@@ -2668,6 +2680,7 @@ ExecBatchInsert(ModifyTableState *mtstate,
 																  planSlots,
 																  &numInserted);
 	estate->es_changed = true;
+	estate->es_no_undo = true;
 
 	/*
 	 * XXX An FDW may report more rows than we gave it, which would lead to
@@ -3027,6 +3040,7 @@ ExecDelete(ModifyTableContext *context,
 															   slot,
 															   context->planSlot);
 		estate->es_changed = true;
+		estate->es_no_undo = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -4066,6 +4080,7 @@ ExecUpdate(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 															   slot,
 															   context->planSlot);
 		estate->es_changed = true;
+		estate->es_no_undo = true;
 
 		if (slot == NULL)		/* "do nothing" */
 			return NULL;
@@ -6023,6 +6038,260 @@ ExecPrepareTupleRouting(ModifyTableState *mtstate,
 	return slot;
 }
 
+/*
+ * ExecPrepareRestart
+ *		Find out if it can be necessary to start the command over, and prepare
+ *		for that.
+ *
+ * This is called before the command does anything.  Returns true if it has to
+ * be started over already.
+ */
+static bool
+ExecPrepareRestart(ModifyTableState *node)
+{
+	EState	   *estate = node->ps.state;
+	TriggerDesc *trigdesc = node->rootResultRelInfo->ri_TrigDesc;
+
+	/*
+	 * Is there anything that makes us fail after a concurrent change?  See
+	 * the callers of ExecRequestRestart().
+	 */
+	node->mt_restartable = node->mt_forPortionOfTarget != NULL ||
+		node->mt_onOverlap != NULL;
+	for (int i = 0; i < node->mt_nrels; i++)
+	{
+		ResultRelInfo *resultRelInfo = &node->resultRelInfo[i];
+
+		/* The subplan does the changes then, so it's always too late */
+		if (resultRelInfo->ri_usesFdwDirectModify)
+		{
+			node->mt_restartable = false;
+			break;
+		}
+
+		if (node->operation != CMD_INSERT &&
+			ExecFailOnConcurrentChange(resultRelInfo))
+			node->mt_restartable = true;
+	}
+	if (!node->mt_restartable)
+		return false;
+
+	if (estate->es_top_eflags & EXEC_FLAG_LOCK_FIRST)
+	{
+		ExecLockTargetRows(node);
+		if (estate->es_restart)
+			return true;
+	}
+
+	/*
+	 * BEFORE STATEMENT triggers can run commands.  So can BEFORE ROW triggers
+	 * for INSERT, which are fired before we look for overlapping rows.  Those
+	 * for other commands are fired after locking the row, and that's when we
+	 * notice a concurrent change.
+	 */
+	if (trigdesc != NULL &&
+		((node->operation == CMD_INSERT &&
+		  (trigdesc->trig_insert_before_statement ||
+		   trigdesc->trig_insert_before_row)) ||
+		 (node->operation == CMD_UPDATE &&
+		  trigdesc->trig_update_before_statement) ||
+		 (node->operation == CMD_DELETE &&
+		  trigdesc->trig_delete_before_statement) ||
+		 (node->operation == CMD_MERGE &&
+		  (trigdesc->trig_insert_before_statement ||
+		   trigdesc->trig_update_before_statement ||
+		   trigdesc->trig_delete_before_statement))))
+		ExecProtectRestart(estate);
+
+	return false;
+}
+
+/*
+ * ExecNextSourceRow
+ *		Get the next row from the subplan, and notice if it has run commands.
+ */
+static TupleTableSlot *
+ExecNextSourceRow(ModifyTableState *node)
+{
+	EState	   *estate = node->ps.state;
+	CommandId	cid = GetCurrentCommandId(false);
+	TupleTableSlot *slot;
+
+	slot = ExecProcNode(outerPlanState(node));
+	if (GetCurrentCommandId(false) != cid)
+		estate->es_subplan_commands = true;
+
+	return slot;
+}
+
+/*
+ * ExecFetchSourceRow
+ *		Get the next row from the subplan, for a command that might have to be
+ *		started over.
+ *
+ * If there is more than one row, we can run into a concurrent change after we
+ * have changed something.  So we fetch the second row before the first one is
+ * processed.  In the most frequent case, there is none, and then we can do
+ * without a subtransaction.
+ */
+static TupleTableSlot *
+ExecFetchSourceRow(ModifyTableState *node)
+{
+	EState	   *estate = node->ps.state;
+	PlanState  *subplanstate = outerPlanState(node);
+	TupleTableSlot *slot;
+
+	if (node->mt_source_done)
+		return NULL;
+
+	if (node->mt_next_slot != NULL)
+	{
+		slot = node->mt_next_slot;
+		node->mt_next_slot = NULL;
+		return slot;
+	}
+
+	slot = ExecNextSourceRow(node);
+	if (TupIsNull(slot))
+	{
+		node->mt_source_done = true;
+		return NULL;
+	}
+
+	if (node->mt_fetched || estate->es_protected)
+		return slot;
+	node->mt_fetched = true;
+
+	if (node->mt_first_slot == NULL)
+	{
+		const TupleTableSlotOps *ops = ExecGetResultSlotOps(subplanstate, NULL);
+
+		node->mt_first_slot = ExecInitExtraTupleSlot(estate,
+													 ExecGetResultType(subplanstate),
+													 ops);
+	}
+	ExecCopySlot(node->mt_first_slot, slot);
+
+	slot = ExecNextSourceRow(node);
+	if (TupIsNull(slot))
+		node->mt_source_done = true;
+	else
+	{
+		node->mt_next_slot = slot;
+		ExecProtectRestart(estate);
+	}
+
+	return node->mt_first_slot;
+}
+
+/*
+ * ExecLockTargetRows
+ *		Lock all rows that the command is going to change.
+ *
+ * This is done if the command was started over after it had to undo changes,
+ * see ExecRestartAgainFlags().  If any of the rows was concurrently changed,
+ * the command has to start over once more.
+ */
+static void
+ExecLockTargetRows(ModifyTableState *node)
+{
+	EState	   *estate = node->ps.state;
+	PlanState  *subplanstate = outerPlanState(node);
+	CommandId	cid = GetCurrentCommandId(false);
+
+	/*
+	 * INSERT ... ON OVERLAP finds the rows to be changed only after firing
+	 * triggers.
+	 */
+	if (node->operation == CMD_INSERT)
+		return;
+
+	for (;;)
+	{
+		TupleTableSlot *slot;
+		ResultRelInfo *resultRelInfo = node->resultRelInfo;
+		Relation	relation;
+		LockTupleMode lockmode;
+		TM_FailureData tmfd;
+		Datum		datum;
+		bool		isnull;
+
+		CHECK_FOR_INTERRUPTS();
+
+		ResetPerTupleExprContext(estate);
+
+		slot = ExecNextSourceRow(node);
+		if (TupIsNull(slot))
+			break;
+
+		if (AttributeNumberIsValid(node->mt_resultOidAttno))
+		{
+			datum = ExecGetJunkAttribute(slot, node->mt_resultOidAttno,
+										 &isnull);
+
+			/* This is a row for MERGE ... WHEN NOT MATCHED */
+			if (isnull)
+				continue;
+			resultRelInfo = ExecLookupResultRelByOid(node,
+													 DatumGetObjectId(datum),
+													 false, false);
+		}
+
+		relation = resultRelInfo->ri_RelationDesc;
+		if (relation->rd_rel->relkind != RELKIND_RELATION)
+			continue;
+
+		datum = ExecGetJunkAttribute(slot, resultRelInfo->ri_RowIdAttNo,
+									 &isnull);
+		if (isnull)
+			continue;
+
+		/* What MERGE is going to do depends on the row */
+		if (node->operation == CMD_UPDATE)
+			lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+		else
+			lockmode = LockTupleExclusive;
+
+		switch (table_tuple_lock(relation, (ItemPointer) DatumGetPointer(datum),
+								 estate->es_snapshot,
+								 ExecGetReturningSlot(estate, resultRelInfo),
+								 estate->es_output_cid, lockmode,
+								 LockWaitBlock, 0, &tmfd))
+		{
+			case TM_Updated:
+			case TM_Deleted:
+				if (!ExecRequestRestart(estate))
+					ereport(ERROR,
+							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+							 errmsg("could not serialize access due to concurrent update")));
+				return;
+
+			default:
+
+				/*
+				 * Either we've got the lock, or there's something wrong that
+				 * will be noticed again when we want to change the row.
+				 */
+				break;
+		}
+		ExecClearTuple(ExecGetReturningSlot(estate, resultRelInfo));
+	}
+
+	/*
+	 * If the plan has run commands this time, we can't execute it again,
+	 * because these commands would be repeated.
+	 */
+	if (GetCurrentCommandId(false) != cid)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent update")));
+
+	ExecReScan(subplanstate);
+
+	/* We've waited for others, who can have written a later system time */
+	RefreshSystemTime();
+}
+
 /* ----------------------------------------------------------------
  *	   ExecModifyTable
  *
@@ -6076,8 +6345,12 @@ ExecModifyTable(PlanState *pstate)
 	 */
 	if (node->fireBSTriggers)
 	{
+		/* The subplan can depend on the target */
 		if (node->mt_forPortionOfTarget)
 			ExecEvalForPortionOfTarget(node);
+		if ((estate->es_top_eflags & EXEC_FLAG_RESTARTABLE) &&
+			ExecPrepareRestart(node))
+			return NULL;
 		fireBSTriggers(node);
 		node->fireBSTriggers = false;
 	}
@@ -6157,7 +6430,10 @@ ExecModifyTable(PlanState *pstate)
 		}
 
 		/* Fetch the next row from subplan */
-		context.planSlot = ExecProcNode(subplanstate);
+		if (node->mt_restartable)
+			context.planSlot = ExecFetchSourceRow(node);
+		else
+			context.planSlot = ExecProcNode(subplanstate);
 		context.cpDeletedSlot = NULL;
 
 		/* No more tuples to process? */
@@ -6483,11 +6759,8 @@ ExecModifyTable(PlanState *pstate)
 	if (node->mt_onOverlap)
 		ExecInsertReplaceLeftovers(&context);
 
-	/*
-	 * It's too late to start over now.  If there are any leftovers, we have
-	 * deleted the rows that they belong to.
-	 */
-	Assert(!estate->es_restart);
+	if (unlikely(estate->es_restart))
+		return NULL;
 
 	/*
 	 * We're done, but fire AFTER STATEMENT triggers before exiting.

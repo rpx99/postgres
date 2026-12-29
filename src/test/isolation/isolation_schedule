@@ -143,6 +143,7 @@ test: period-key
 test: period-foreign-key
 test: on-overlap
 test: statement-restart
+test: statement-undo
 test: statement-restart-partition
 test: system-versioning
 test: system-versioning-keys

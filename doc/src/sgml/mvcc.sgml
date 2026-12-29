@@ -358,9 +358,9 @@
    <para>
     <command>UPDATE</command> and <command>DELETE</command> with <literal>FOR
     PORTION OF</literal> are an exception: if a target row has been
-    concurrently updated or deleted, they start over with a new snapshot.  If
-    they have already changed something, they fail with a serialization error,
-    even in Read Committed mode.  On tables with a <link
+    concurrently updated or deleted, they undo what they have changed so far,
+    and start over with a new snapshot.  In some cases that's not possible, and
+    they fail with a serialization error even in Read Committed mode.  On tables with a <link
     linkend="ddl-periods">period</link>, every <command>UPDATE</command>,
     <command>DELETE</command> and <command>MERGE</command> does so, except that
     those with <literal>WHERE CURRENT OF</literal> always fail.  See <xref

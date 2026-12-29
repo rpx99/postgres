@@ -28,4 +28,6 @@ extern void SetTuplestoreDestReceiverParams(DestReceiver *self,
 											TupleDesc target_tupdesc,
 											const char *map_failure_msg);
 
+extern void TuplestoreReceiverClear(DestReceiver *self);
+
 #endif							/* TSTORE_RECEIVER_H */

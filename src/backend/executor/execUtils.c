@@ -157,6 +157,10 @@ CreateExecutorState(void)
 	estate->es_finished = false;
 	estate->es_changed = false;
 	estate->es_restart = false;
+	estate->es_protected = false;
+	estate->es_undone = false;
+	estate->es_no_undo = false;
+	estate->es_subplan_commands = false;
 
 	estate->es_exprcontexts = NIL;
 

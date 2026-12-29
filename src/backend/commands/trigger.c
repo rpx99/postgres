@@ -4013,6 +4013,14 @@ struct AfterTriggersQueryData
 	AfterTriggerEventList events;	/* events pending from this query */
 	Tuplestorestate *fdw_tuplestore;	/* foreign tuples for said events */
 	List	   *tables;			/* list of AfterTriggersTableData, see below */
+
+	/*
+	 * If the query has started a subtransaction to be able to undo its own
+	 * changes, these belong to the (sub)transaction outside of it, else NULL.
+	 * See AfterTriggerProtectQuery().
+	 */
+	MemoryContext cxt;
+	ResourceOwner owner;
 };
 
 struct AfterTriggersTransData
@@ -4044,6 +4052,8 @@ struct AfterTriggersTableData
 
 static AfterTriggersData afterTriggers;
 
+static MemoryContext AfterTriggerQueryContext(void);
+static ResourceOwner AfterTriggerQueryOwner(void);
 static void AfterTriggerExecute(EState *estate,
 								AfterTriggerEvent event,
 								ResultRelInfo *relInfo,
@@ -4097,9 +4107,9 @@ GetCurrentFDWTuplestore(void)
 		 * Make the tuplestore valid until end of subtransaction.  We really
 		 * only need it until AfterTriggerEndQuery().
 		 */
-		oldcxt = MemoryContextSwitchTo(CurTransactionContext);
+		oldcxt = MemoryContextSwitchTo(AfterTriggerQueryContext());
 		saveResourceOwner = CurrentResourceOwner;
-		CurrentResourceOwner = CurTransactionResourceOwner;
+		CurrentResourceOwner = AfterTriggerQueryOwner();
 
 		ret = tuplestore_begin_heap(false, false, work_mem);
 
@@ -5003,7 +5013,7 @@ GetAfterTriggersTableData(Oid relid, CmdType cmdType)
 			return table;
 	}
 
-	oldcxt = MemoryContextSwitchTo(CurTransactionContext);
+	oldcxt = MemoryContextSwitchTo(AfterTriggerQueryContext());
 
 	table = palloc0_object(AfterTriggersTableData);
 	table->relid = relid;
@@ -5034,7 +5044,7 @@ GetAfterTriggersStoreSlot(AfterTriggersTableData *table,
 		 * AfterTriggerFreeQuery().  However, the passed-in tupdesc might have
 		 * a different lifespan, so we'd better make a copy of that.
 		 */
-		oldcxt = MemoryContextSwitchTo(CurTransactionContext);
+		oldcxt = MemoryContextSwitchTo(AfterTriggerQueryContext());
 		tupdesc = CreateTupleDescCopy(tupdesc);
 		table->storeslot = MakeSingleTupleTableSlot(tupdesc, &TTSOpsVirtual);
 		MemoryContextSwitchTo(oldcxt);
@@ -5157,9 +5167,9 @@ MakeTransitionCaptureState(TriggerDesc *trigdesc, Oid relid, CmdType cmdType)
 		del_table = NULL;
 
 	/* Now create required tuplestore(s), if we don't have them already. */
-	oldcxt = MemoryContextSwitchTo(CurTransactionContext);
+	oldcxt = MemoryContextSwitchTo(AfterTriggerQueryContext());
 	saveResourceOwner = CurrentResourceOwner;
-	CurrentResourceOwner = CurTransactionResourceOwner;
+	CurrentResourceOwner = AfterTriggerQueryOwner();
 
 	if (need_old_upd && upd_table->old_tuplestore == NULL)
 		upd_table->old_tuplestore = tuplestore_begin_heap(false, false, work_mem);
@@ -5383,6 +5393,71 @@ AfterTriggerFreeQuery(AfterTriggersQueryData *qs)
 	 */
 	qs->tables = NIL;
 	list_free_deep(tables);
+
+	qs->cxt = NULL;
+	qs->owner = NULL;
+}
+
+/*
+ * AfterTriggerProtectQuery
+ *		Prepare the current query level for a subtransaction started by the
+ *		query itself.
+ *
+ * Usually a subtransaction doesn't add anything to query levels that were
+ * started outside of it.  But the executor can start one in the middle of a
+ * query to be able to undo the changes of the query, see ExecProtectRestart().
+ * What we store for the query must survive the end of that subtransaction.
+ * This must be called just before the subtransaction is started.
+ */
+void
+AfterTriggerProtectQuery(void)
+{
+	AfterTriggersQueryData *qs;
+
+	Assert(afterTriggers.query_depth >= 0);
+
+	if (afterTriggers.query_depth >= afterTriggers.maxquerydepth)
+		AfterTriggerEnlargeQueryState();
+
+	qs = &afterTriggers.query_stack[afterTriggers.query_depth];
+	qs->cxt = CurTransactionContext;
+	qs->owner = CurTransactionResourceOwner;
+}
+
+/*
+ * AfterTriggerForgetQuery
+ *		Forget everything that the current query has queued so far.
+ *
+ * This is for a query whose changes were undone.  The query level itself stays
+ * until AfterTriggerEndQuery().
+ */
+void
+AfterTriggerForgetQuery(void)
+{
+	Assert(afterTriggers.query_depth >= 0);
+
+	if (afterTriggers.query_depth < afterTriggers.maxquerydepth)
+		AfterTriggerFreeQuery(&afterTriggers.query_stack[afterTriggers.query_depth]);
+}
+
+/*
+ * Memory context and resource owner for what must last until the end of the
+ * current query level
+ */
+static MemoryContext
+AfterTriggerQueryContext(void)
+{
+	AfterTriggersQueryData *qs = &afterTriggers.query_stack[afterTriggers.query_depth];
+
+	return qs->cxt ? qs->cxt : CurTransactionContext;
+}
+
+static ResourceOwner
+AfterTriggerQueryOwner(void)
+{
+	AfterTriggersQueryData *qs = &afterTriggers.query_stack[afterTriggers.query_depth];
+
+	return qs->owner ? qs->owner : CurTransactionResourceOwner;
 }
 
 
@@ -5794,6 +5869,8 @@ AfterTriggerEnlargeQueryState(void)
 		qs->events.tailfree = NULL;
 		qs->fdw_tuplestore = NULL;
 		qs->tables = NIL;
+		qs->cxt = NULL;
+		qs->owner = NULL;
 
 		++init_depth;
 	}

@@ -93,6 +93,7 @@ extern void ExecVersioningRecheckKey(Relation rel, Relation index,
 extern void ExecVersioningCountChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningFlush(EState *estate);
+extern void ExecVersioningDiscard(EState *estate);
 extern void ExecVersioningClose(EState *estate);
 
 #endif							/* EXECVERSIONING_H */

@@ -1,0 +1,629 @@
+Parsed test spec with 4 sessions
+
+starting permutation: s1b s1upd s2all s1c show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|   15|01-01-2020|01-01-2030
+(5 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(6 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1upd s2ret s1c show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2025-07-01' TO '2027-01-01' SET price = price + 10 WHERE id < 3 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|07-01-2025|01-01-2027
+ 2|   18|07-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+(3 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|07-01-2025
+ 1|   15|07-01-2025|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|07-01-2025
+ 2|   18|07-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+ 2|    5|01-01-2027|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(9 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+(4 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2prep s1b s1upd s2exec s1c show
+step s2prep: SET plan_cache_mode = force_generic_plan;
+		  PREPARE p(date, date) AS UPDATE prices FOR PORTION OF valid_at FROM $1 TO $2 SET price = price + 10 WHERE id < 3 RETURNING id, price, a, b;
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2exec: EXECUTE p('2025-07-01', '2027-01-01'); <waiting ...>
+step s1c: COMMIT;
+step s2exec: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|07-01-2025|01-01-2027
+ 2|   18|07-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+(3 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|07-01-2025
+ 1|   15|07-01-2025|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|07-01-2025
+ 2|   18|07-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+ 2|    5|01-01-2027|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(9 rows)
+
+
+starting permutation: s1b s1upd s2ret s1r show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2025-07-01' TO '2027-01-01' SET price = price + 10 WHERE id < 3 RETURNING id, price, a, b; <waiting ...>
+step s1r: ROLLBACK;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|07-01-2025|01-01-2027
+ 2|   15|07-01-2025|01-01-2027
+(2 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|07-01-2025
+ 1|   15|07-01-2025|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|07-01-2025
+ 2|   15|07-01-2025|01-01-2027
+ 2|    5|01-01-2027|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(7 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(2 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1del s2ret s1c show old check
+step s1b: BEGIN;
+step s1del: DELETE FROM prices WHERE id = 2;
+step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2025-07-01' TO '2027-01-01' SET price = price + 10 WHERE id < 3 RETURNING id, price, a, b; <waiting ...>
+step s1c: COMMIT;
+step s2ret: <... completed>
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|07-01-2025|01-01-2027
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|07-01-2025
+ 1|   15|07-01-2025|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(4 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+(2 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1upd s2del s1c show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2del: DELETE FROM prices FOR PORTION OF valid_at FROM '2025-07-01' TO '2027-01-01' RETURNING id; <waiting ...>
+step s1c: COMMIT;
+step s2del: <... completed>
+id
+--
+ 1
+ 3
+ 2
+ 2
+(4 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|07-01-2025
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|07-01-2025
+ 2|    5|01-01-2027|01-01-2030
+ 3|    5|01-01-2020|07-01-2025
+ 3|    5|01-01-2027|01-01-2030
+(7 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1upd s2merge s1c show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2merge: MERGE INTO prices p USING (VALUES (1), (2), (7)) v(i) ON id = i
+		    WHEN MATCHED AND price = 8 THEN DELETE
+		    WHEN MATCHED THEN UPDATE SET price = price + 10
+		    WHEN NOT MATCHED THEN INSERT VALUES (i, 0, '2020-01-01', '2021-01-01'); <waiting ...>
+step s1c: COMMIT;
+step s2merge: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   15|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+ 7|    0|01-01-2020|01-01-2021
+(5 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1trig s1b s1upd s2all s1c show audit
+step s1trig: CREATE TRIGGER r1 BEFORE UPDATE ON prices FOR EACH ROW EXECUTE FUNCTION row_trig();
+		  CREATE TRIGGER r2 AFTER UPDATE ON prices FOR EACH ROW EXECUTE FUNCTION row_trig();
+		  CREATE TRIGGER s2 AFTER UPDATE ON prices REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT EXECUTE FUNCTION stmt_trig();
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|   15|01-01-2020|01-01-2030
+(5 rows)
+
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg              |count
+-----------------+-----
+1 rows, sum 8    |    1
+5 rows, sum 78   |    1
+AFTER UPDATE: 15 |    4
+AFTER UPDATE: 18 |    1
+AFTER UPDATE: 8  |    1
+BEFORE UPDATE: 15|    4
+BEFORE UPDATE: 18|    1
+BEFORE UPDATE: 8 |    1
+(8 rows)
+
+
+starting permutation: s1defer s1b s1upd s2all s1c audit
+step s1defer: CREATE CONSTRAINT TRIGGER d AFTER UPDATE ON prices DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION row_trig();
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
+msg             |count
+----------------+-----
+AFTER UPDATE: 15|    4
+AFTER UPDATE: 18|    1
+AFTER UPDATE: 8 |    1
+(3 rows)
+
+
+starting permutation: s1b s1upd s2func s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2func: SELECT * FROM change_all(); <waiting ...>
+step s1c: COMMIT;
+step s2func: <... completed>
+change_all
+----------
+        -1
+        15
+        18
+        15
+        15
+        -2
+(6 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+
+
+starting permutation: s1b s1upd s2loop s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2loop: SELECT * FROM change_loop(); <waiting ...>
+step s1c: COMMIT;
+step s2loop: <... completed>
+change_loop
+-----------
+         15
+         18
+         15
+         15
+(4 rows)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+
+
+starting permutation: s1split s1b s1second s2repl s1c show old check
+step s1split: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
+step s1b: BEGIN;
+step s1second: UPDATE prices SET price = 9 WHERE id = 1 AND a = '2025-01-01';
+step s2repl: INSERT INTO prices VALUES (1, 77, '2022-01-01', '2028-01-01') ON OVERLAP REPLACE; <waiting ...>
+step s1c: COMMIT;
+step s2repl: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2022
+ 1|   77|01-01-2022|01-01-2028
+ 1|    5|01-01-2028|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 1|    5|01-01-2020|01-01-2025
+ 1|    8|01-01-2025|01-01-2026
+ 1|    9|01-01-2025|01-01-2026
+ 1|    5|01-01-2026|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1ins s2fill s1c show check
+step s1b: BEGIN;
+step s1ins: INSERT INTO prices VALUES (4, 7, '2021-01-01', '2022-01-01');
+step s2fill: INSERT INTO prices VALUES (1, 77, '2019-01-01', '2031-01-01'), (4, 77, '2020-01-01', '2030-01-01') ON OVERLAP FILL; <waiting ...>
+step s1c: COMMIT;
+step s2fill: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   77|01-01-2019|01-01-2020
+ 1|    5|01-01-2020|01-01-2030
+ 1|   77|01-01-2030|01-01-2031
+ 2|    5|01-01-2020|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+ 4|   77|01-01-2020|01-01-2021
+ 4|    7|01-01-2021|01-01-2022
+ 4|   77|01-01-2022|01-01-2030
+(8 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s1b s1part s2part s1c parts
+step s1b: BEGIN;
+step s1part: UPDATE parts SET x = 5 WHERE id = 12;
+step s2part: UPDATE parts SET id = CASE WHEN id < 10 THEN id + 10 ELSE id - 10 END, x = x + 1; <waiting ...>
+step s1c: COMMIT;
+step s2part: <... completed>
+step parts: SELECT tableoid::regclass, * FROM parts ORDER BY id, a;
+tableoid|id|x|         a|         b
+--------+--+-+----------+----------
+parts1  | 2|6|01-01-2020|01-01-2030
+parts2  |11|1|01-01-2020|01-01-2030
+(2 rows)
+
+
+starting permutation: s1b s1upd s3b s3upd s2all locked s1c waits locked s3c show old check
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s3b: BEGIN;
+step s3upd: UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 3;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step locked: SELECT id FROM prices WHERE id = 1 FOR UPDATE SKIP LOCKED;
+id
+--
+(0 rows)
+
+step s1c: COMMIT;
+step waits: DO $$ BEGIN
+		    WHILE NOT EXISTS (SELECT FROM pg_stat_activity a, pg_stat_activity b
+		      WHERE a.application_name LIKE 'isolation/%/s2' AND b.application_name LIKE 'isolation/%/s3'
+		        AND a.datname = current_database() AND b.datname = current_database()
+		        AND b.pid = ANY (pg_blocking_pids(a.pid)))
+		    LOOP PERFORM pg_sleep(0.01), pg_stat_clear_snapshot(); END LOOP; END $$;
+step locked: SELECT id FROM prices WHERE id = 1 FOR UPDATE SKIP LOCKED;
+id
+--
+(0 rows)
+
+step s3c: COMMIT;
+step s2all: <... completed>
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|   15|01-01-2020|01-01-2028
+ 3|  115|01-01-2028|01-01-2029
+ 3|   15|01-01-2029|01-01-2030
+(7 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+ 3|    5|01-01-2020|01-01-2028
+ 3|  105|01-01-2028|01-01-2029
+ 3|    5|01-01-2029|01-01-2030
+(9 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s2ins s1b s1upd s2all s1c s2c show check
+step s2b: BEGIN;
+step s2ins: INSERT INTO prices VALUES (9, 9, '2020-01-01', '2030-01-01');
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+ERROR:  could not serialize access due to a later change in system time
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2b s1b s1upd s2all s1c s2c show old check
+step s2b: BEGIN;
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2025
+ 2|   18|01-01-2025|01-01-2026
+ 2|   15|01-01-2026|01-01-2030
+ 3|   15|01-01-2020|01-01-2030
+(5 rows)
+
+step old: SELECT id, price, a, b FROM prices FOR SYSTEM_TIME ALL EXCEPT ALL SELECT id, price, a, b FROM prices ORDER BY id, a, price;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    5|01-01-2020|01-01-2030
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(6 rows)
+
+step check: SELECT * FROM pg_check_versioning('prices');
+problem|relation|row_id|other_relation|other_row_id
+-------+--------+------+--------------+------------
+(0 rows)
+
+
+starting permutation: s2error s2state s2catch show
+step s2error: UPDATE prices SET price = price / (3 - id);
+ERROR:  division by zero
+step s2state: SELECT count(*) FROM prices;
+count
+-----
+    3
+(1 row)
+
+step s2catch: SELECT change_catch();
+change_catch
+------------
+caught, 15  
+(1 row)
+
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(3 rows)
+
+
+starting permutation: s2b s2sp s2error s2rsp s2all s2state s2c show
+step s2b: BEGIN;
+step s2sp: SAVEPOINT sp;
+step s2error: UPDATE prices SET price = price / (3 - id);
+ERROR:  division by zero
+step s2rsp: ROLLBACK TO sp;
+step s2all: UPDATE prices SET price = price + 10;
+step s2state: SELECT count(*) FROM prices;
+count
+-----
+    3
+(1 row)
+
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|   15|01-01-2020|01-01-2030
+ 2|   15|01-01-2020|01-01-2030
+ 3|   15|01-01-2020|01-01-2030
+(3 rows)
+
+
+starting permutation: s2b s2error s2c s2state
+step s2b: BEGIN;
+step s2error: UPDATE prices SET price = price / (3 - id);
+ERROR:  division by zero
+step s2c: COMMIT;
+step s2state: SELECT count(*) FROM prices;
+count
+-----
+    3
+(1 row)
+
+
+starting permutation: s2rr s2state s1b s1upd s2all s1c s2c show
+step s2rr: BEGIN ISOLATION LEVEL REPEATABLE READ;
+step s2state: SELECT count(*) FROM prices;
+count
+-----
+    3
+(1 row)
+
+step s1b: BEGIN;
+step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;
+step s2all: UPDATE prices SET price = price + 10; <waiting ...>
+step s1c: COMMIT;
+step s2all: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step s2c: COMMIT;
+step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
+id|price|         a|         b
+--+-----+----------+----------
+ 1|    5|01-01-2020|01-01-2030
+ 2|    5|01-01-2020|01-01-2025
+ 2|    8|01-01-2025|01-01-2026
+ 2|    5|01-01-2026|01-01-2030
+ 3|    5|01-01-2020|01-01-2030
+(5 rows)
+

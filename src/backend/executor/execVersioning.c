@@ -18,6 +18,7 @@
  *		ExecVersioningCheckKey		check a new row against the history
  *		ExecVersioningCountChange	count rows of DELETE HISTORY and the like
  *		ExecVersioningFlush			write the old rows to the history table
+ *		ExecVersioningDiscard		forget the old rows
  *
  * NOTES
  *
@@ -2409,6 +2410,26 @@ ExecVersioningFlush(EState *estate)
 	foreach_ptr(ResultRelVersioning, versioning,
 				estate->es_versioned_result_relations)
 		FlushHistory(versioning, estate);
+}
+
+/*
+ * ExecVersioningDiscard
+ *		Forget the collected rows, because the changes were undone.
+ */
+void
+ExecVersioningDiscard(EState *estate)
+{
+	foreach_ptr(ResultRelVersioning, versioning,
+				estate->es_versioned_result_relations)
+	{
+		foreach_ptr(HistoryTarget, target, versioning->history->targets)
+		{
+			for (int i = 0; i < target->nslots; i++)
+				ExecClearTuple(target->slots[i]);
+			target->nslots = 0;
+			target->nbytes = 0;
+		}
+	}
 }
 
 /*

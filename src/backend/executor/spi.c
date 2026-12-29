@@ -23,6 +23,7 @@
 #include "commands/trigger.h"
 #include "executor/executor.h"
 #include "executor/spi_priv.h"
+#include "executor/tstoreReceiver.h"
 #include "miscadmin.h"
 #include "tcop/pquery.h"
 #include "tcop/utility.h"
@@ -72,8 +73,11 @@ static int	_SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 static ParamListInfo _SPI_convert_params(int nargs, Oid *argtypes,
 										 const Datum *Values, const char *Nulls);
 
-static int	_SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount,
+static int	_SPI_pquery(QueryDesc *queryDesc, int *eflags, uint64 tcount,
 						bool *restart);
+
+static void _SPI_forward_rows(Tuplestorestate *buffer, PlannedStmt *stmt,
+							  DestReceiver *dest);
 
 static void _SPI_error_callback(void *arg);
 
@@ -2706,6 +2710,8 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 				Snapshot	snap;
 				int			eflags;
 				bool		restart;
+				DestReceiver *finaldest = NULL;
+				Tuplestorestate *buffer = NULL;
 
 				/* Select execution options */
 				if (fire_triggers)
@@ -2722,6 +2728,22 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 					list_length(stmt_list) == 1)
 					eflags |= ExecRestartFlag(stmt, dest);
 
+				/*
+				 * The caller's tuplestore can contain rows of other commands,
+				 * so we couldn't take back ours when the command is run
+				 * again.  Hence collect them in one of our own first.
+				 */
+				if ((eflags & EXEC_FLAG_RESTARTABLE) &&
+					stmt->hasReturning && dest->mydest == DestTuplestore)
+				{
+					finaldest = dest;
+					buffer = tuplestore_begin_heap(false, false, work_mem);
+					dest = CreateDestReceiver(DestTuplestore);
+					SetTuplestoreDestReceiverParams(dest, buffer,
+													CurrentMemoryContext,
+													false, NULL, NULL);
+				}
+
 		restart_query:
 				if (ActiveSnapshotSet())
 					snap = GetActiveSnapshot();
@@ -2735,9 +2757,16 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 										options->params,
 										_SPI_current->queryEnv,
 										0);
-				res = _SPI_pquery(qdesc, eflags,
+				res = _SPI_pquery(qdesc, &eflags,
 								  canSetTag ? options->tcount : 0,
 								  &restart);
+				if (buffer && !restart)
+				{
+					_SPI_forward_rows(buffer, stmt, finaldest);
+					tuplestore_end(buffer);
+					dest->rDestroy(dest);
+					dest = finaldest;
+				}
 				FreeQueryDesc(qdesc);
 
 				/* Did it run into a concurrent change? */
@@ -2748,6 +2777,8 @@ _SPI_execute_plan(SPIPlanPtr plan, const SPIExecuteOptions *options,
 					SPI_freetuptable(_SPI_current->tuptable);
 					_SPI_current->tuptable = NULL;
 					_SPI_current->processed = 0;
+					if (buffer)
+						tuplestore_clear(buffer);
 
 					PopActiveSnapshot();
 					PushActiveSnapshot(GetTransactionSnapshot());
@@ -2926,7 +2957,7 @@ _SPI_convert_params(int nargs, Oid *argtypes,
 }
 
 static int
-_SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount, bool *restart)
+_SPI_pquery(QueryDesc *queryDesc, int *eflags, uint64 tcount, bool *restart)
 {
 	int			operation = queryDesc->operation;
 	int			res;
@@ -2975,7 +3006,7 @@ _SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount, bool *restart)
 		ResetUsage();
 #endif
 
-	ExecutorStart(queryDesc, eflags);
+	ExecutorStart(queryDesc, *eflags);
 
 	ExecutorRun(queryDesc, ForwardScanDirection, tcount);
 
@@ -2988,8 +3019,10 @@ _SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount, bool *restart)
 			elog(ERROR, "consistency check on SPI tuple count failed");
 	}
 
-	/* If this is true, nothing has been done yet */
+	/* If this is true, nothing was done, or it was undone */
 	*restart = queryDesc->estate->es_restart;
+	if (*restart)
+		*eflags = ExecRestartAgainFlags(queryDesc->estate, *eflags);
 
 	ExecutorFinish(queryDesc);
 	ExecutorEnd(queryDesc);
@@ -3001,6 +3034,30 @@ _SPI_pquery(QueryDesc *queryDesc, int eflags, uint64 tcount, bool *restart)
 #endif
 
 	return res;
+}
+
+/*
+ * _SPI_forward_rows
+ *
+ * Send the rows that a query has returned to their real destination
+ */
+static void
+_SPI_forward_rows(Tuplestorestate *buffer, PlannedStmt *stmt,
+				  DestReceiver *dest)
+{
+	TupleDesc	tupdesc = ExecTypeFromTL(stmt->planTree->targetlist);
+	TupleTableSlot *slot = MakeSingleTupleTableSlot(tupdesc,
+													&TTSOpsMinimalTuple);
+
+	dest->rStartup(dest, stmt->commandType, tupdesc);
+	while (tuplestore_gettupleslot(buffer, true, false, slot))
+	{
+		if (!dest->receiveSlot(slot, dest))
+			break;
+		ExecClearTuple(slot);
+	}
+	dest->rShutdown(dest);
+	ExecDropSingleTupleTableSlot(slot);
 }
 
 /*

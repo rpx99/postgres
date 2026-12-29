@@ -168,11 +168,13 @@ restart:
 	ExecutorRun(queryDesc, ForwardScanDirection, 0);
 
 	/*
-	 * If it ran into a concurrent change before it has changed anything
-	 * itself, try again with a new snapshot.
+	 * If it ran into a concurrent change, nothing was done, or it was undone.
+	 * Try again with a new snapshot.
 	 */
 	if (queryDesc->estate->es_restart)
 	{
+		eflags = ExecRestartAgainFlags(queryDesc->estate, eflags);
+
 		ExecutorFinish(queryDesc);
 		ExecutorEnd(queryDesc);
 		FreeQueryDesc(queryDesc);
@@ -182,6 +184,11 @@ restart:
 		PopActiveSnapshot();
 		PushCopiedSnapshot(GetTransactionSnapshot());
 		ExecCheckRestartPlan(plan);
+
+		/* Throw away what the last attempt has returned */
+		if (dest->mydest == DestTuplestore && plan->hasReturning)
+			TuplestoreReceiverClear(dest);
+
 		goto restart;
 	}
 

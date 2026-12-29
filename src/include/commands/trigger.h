@@ -267,6 +267,8 @@ extern void ExecASDeleteHistoryTriggers(EState *estate, Oid relid);
 extern void AfterTriggerBeginXact(void);
 extern void AfterTriggerBeginQuery(void);
 extern void AfterTriggerEndQuery(EState *estate);
+extern void AfterTriggerProtectQuery(void);
+extern void AfterTriggerForgetQuery(void);
 extern void AfterTriggerFireDeferred(void);
 extern void AfterTriggerEndXact(bool isCommit);
 extern void AfterTriggerBeginSubXact(void);
