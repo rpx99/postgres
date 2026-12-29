@@ -844,6 +844,7 @@ typedef struct EState
 	int			es_instrument;	/* OR of InstrumentOption flags */
 	bool		es_finished;	/* true when ExecutorFinish is done */
 	uint64		es_systime_uses;	/* GetSystemTimeUses() at the start */
+	TimestampTz es_systime;		/* system time at the start, or 0 */
 	bool		es_changed;		/* has ModifyTable stored any change? */
 	bool		es_restart;		/* start over with a new snapshot, see
 								 * ExecRequestRestart() */

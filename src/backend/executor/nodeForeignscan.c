@@ -55,6 +55,12 @@ ForeignNext(ForeignScanState *node)
 		 */
 		Assert(node->ss.ps.state->es_epq_active == NULL);
 
+		/*
+		 * The command can't be started over any more, even if no row is
+		 * reported: triggers on the other side can have done anything.
+		 */
+		node->ss.ps.state->es_no_undo = true;
+
 		slot = node->fdwroutine->IterateDirectModify(node);
 	}
 	else

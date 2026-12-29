@@ -259,6 +259,20 @@ ExecFailOnConcurrentChange(ResultRelInfo *resultRelInfo)
 }
 
 /*
+ * State of a caller of the executor that can start a command over, see
+ * ExecInitRestart()
+ */
+typedef struct CommandRestart
+{
+	int			eflags;			/* flags to be added for ExecutorStart(), or 0
+								 * if the command can't be started over */
+	int			undone;			/* number of attempts that were undone */
+	uint64		invals;			/* invalidations before the first attempt */
+	struct ResourceOwnerData *owner;	/* owns what the current attempt uses */
+	struct ResourceOwnerData *oldowner; /* the one to go back to */
+} CommandRestart;
+
+/*
  * prototypes from functions in execMain.c
  */
 extern void ExecutorStart(QueryDesc *queryDesc, int eflags);
@@ -272,9 +286,13 @@ extern void standard_ExecutorFinish(QueryDesc *queryDesc);
 extern void ExecutorEnd(QueryDesc *queryDesc);
 extern void standard_ExecutorEnd(QueryDesc *queryDesc);
 extern void ExecutorRewind(QueryDesc *queryDesc);
-extern int	ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest);
-extern int	ExecRestartAgainFlags(EState *estate, int eflags);
-extern void ExecCheckRestartPlan(PlannedStmt *plannedstmt);
+extern void ExecInitRestart(CommandRestart *restart, PlannedStmt *plannedstmt,
+							DestReceiver *dest);
+extern void ExecBeginAttempt(CommandRestart *restart);
+extern void ExecPrepareNextAttempt(CommandRestart *restart, EState *estate);
+extern void ExecEndAttempt(CommandRestart *restart, bool again);
+extern void ExecCheckRestartPlan(CommandRestart *restart,
+								 PlannedStmt *plannedstmt);
 extern void ExecProtectRestart(EState *estate);
 extern bool ExecRequestRestart(EState *estate);
 extern bool ExecCheckPermissions(List *rangeTable,

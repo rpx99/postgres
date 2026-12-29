@@ -1,0 +1,217 @@
+Parsed test spec with 3 sessions
+
+starting permutation: s1stmt s2sub show
+step s1stmt: CREATE TRIGGER t BEFORE UPDATE ON p FOR EACH STATEMENT EXECUTE FUNCTION set_setting();
+step s2sub: UPDATE p SET x = (SELECT COALESCE(NULLIF(current_setting('undo.val', true), '')::int, -1));
+step show: SELECT id, x, a, b FROM p ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|42|01-01-2026|01-01-2027
+ 2|42|01-01-2026|01-01-2027
+(2 rows)
+
+
+starting permutation: s1stmt s1b s1upd s2sub s1c show
+step s1stmt: CREATE TRIGGER t BEFORE UPDATE ON p FOR EACH STATEMENT EXECUTE FUNCTION set_setting();
+step s1b: BEGIN;
+step s1upd: UPDATE p FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s2sub: UPDATE p SET x = (SELECT COALESCE(NULLIF(current_setting('undo.val', true), '')::int, -1)); <waiting ...>
+step s1c: COMMIT;
+step s2sub: <... completed>
+step show: SELECT id, x, a, b FROM p ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|42|01-01-2026|01-01-2027
+ 2|42|01-01-2026|04-01-2026
+ 2|42|04-01-2026|07-01-2026
+ 2|42|07-01-2026|01-01-2027
+(4 rows)
+
+
+starting permutation: s1locks s1b s1upd s1off s2b s2flag s1c locks s2c
+step s1locks: CREATE TRIGGER t BEFORE UPDATE ON p FOR EACH ROW EXECUTE FUNCTION take_locks();
+step s1b: BEGIN;
+step s1upd: UPDATE p FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s1off: UPDATE flag SET active = false;
+step s2b: BEGIN;
+step s2flag: UPDATE p SET x = x + 10 WHERE (SELECT active FROM flag); <waiting ...>
+step s1c: COMMIT;
+step s2flag: <... completed>
+step locks: SELECT locktype, mode FROM pg_locks
+		  WHERE (locktype = 'advisory' AND objid = 77777) OR relation = 'audit'::regclass;
+locktype|mode
+--------+----
+(0 rows)
+
+step s2c: COMMIT;
+
+starting permutation: s1rls s1b s1upd s1role s2role s2upd s1c s2reset show
+step s1rls: ALTER TABLE p ENABLE ROW LEVEL SECURITY;
+step s1b: BEGIN;
+step s1upd: UPDATE p FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s1role: ALTER ROLE regress_undo_user NOBYPASSRLS; INSERT INTO p VALUES (3, '2026-01-01', '2027-01-01', 999);
+step s2role: SET ROLE regress_undo_user;
+step s2upd: UPDATE p SET x = x + 1 RETURNING id, x; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to a concurrent change of roles
+step s2reset: RESET ROLE;
+step show: SELECT id, x, a, b FROM p ORDER BY id, a;
+id|  x|         a|         b
+--+---+----------+----------
+ 1| 10|01-01-2026|01-01-2027
+ 2| 20|01-01-2026|04-01-2026
+ 2| 99|04-01-2026|07-01-2026
+ 2| 20|07-01-2026|01-01-2027
+ 3|999|01-01-2026|01-01-2027
+(5 rows)
+
+
+starting permutation: s1b s1upd s1role s2role s2upd s1c s2reset show
+step s1b: BEGIN;
+step s1upd: UPDATE p FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s1role: ALTER ROLE regress_undo_user NOBYPASSRLS; INSERT INTO p VALUES (3, '2026-01-01', '2027-01-01', 999);
+step s2role: SET ROLE regress_undo_user;
+step s2upd: UPDATE p SET x = x + 1 RETURNING id, x; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+id|   x
+--+----
+ 1|  11
+ 2| 100
+ 2|  21
+ 2|  21
+ 3|1000
+(5 rows)
+
+step s2reset: RESET ROLE;
+step show: SELECT id, x, a, b FROM p ORDER BY id, a;
+id|   x|         a|         b
+--+----+----------+----------
+ 1|  11|01-01-2026|01-01-2027
+ 2|  21|01-01-2026|04-01-2026
+ 2| 100|04-01-2026|07-01-2026
+ 2|  21|07-01-2026|01-01-2027
+ 3|1000|01-01-2026|01-01-2027
+(5 rows)
+
+
+starting permutation: s1b s1upd s1func s2func s1c show
+step s1b: BEGIN;
+step s1upd: UPDATE p FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s1func: CREATE OR REPLACE FUNCTION inlined(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 + 100';
+step s2func: UPDATE p SET x = inlined(x); <waiting ...>
+step s1c: COMMIT;
+step s2func: <... completed>
+ERROR:  could not serialize access due to a concurrent change of a function or type
+step show: SELECT id, x, a, b FROM p ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|01-01-2027
+ 2|20|01-01-2026|04-01-2026
+ 2|99|04-01-2026|07-01-2026
+ 2|20|07-01-2026|01-01-2027
+(4 rows)
+
+
+starting permutation: s2b s2other1 s1adj1 s1b s1adj2 s1off s2adj s1c s2other2 s2times s2c
+step s2b: BEGIN;
+step s2other1: INSERT INTO other VALUES (1);
+step s1adj1: UPDATE adj SET x = 11 WHERE id = 1;
+step s1b: BEGIN;
+step s1adj2: UPDATE adj FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 99 WHERE id = 2;
+step s1off: UPDATE flag SET active = false;
+step s2adj: SET LOCAL client_min_messages = error; UPDATE adj SET x = x + 10 WHERE id IN (1, 2) AND (SELECT active FROM flag); <waiting ...>
+step s1c: COMMIT;
+step s2adj: <... completed>
+step s2other2: INSERT INTO other VALUES (2);
+step s2times: SELECT count(DISTINCT sys_start) FROM other;
+count
+-----
+    1
+(1 row)
+
+step s2c: COMMIT;
+
+starting permutation: s1ptrig s1b s1part s2repl s1c parts audit
+step s1ptrig: CREATE TRIGGER t BEFORE INSERT ON parts1 FOR EACH ROW EXECUTE FUNCTION write_audit();
+step s1b: BEGIN;
+step s1part: UPDATE parts SET x = 99 WHERE id = 1 AND a = '2026-06-01';
+step s2repl: INSERT INTO parts VALUES (1, '2026-03-01', '2026-09-01', 50) ON OVERLAP REPLACE; <waiting ...>
+step s1c: COMMIT;
+step s2repl: <... completed>
+step parts: SELECT id, x, a, b FROM parts ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|03-01-2026
+ 1|50|03-01-2026|09-01-2026
+ 1|99|09-01-2026|12-01-2026
+(3 rows)
+
+step audit: SELECT msg FROM audit ORDER BY msg;
+msg  
+-----
+1: 10
+1: 50
+1: 99
+(3 rows)
+
+
+starting permutation: s1ptrig s1b s1gap s2fill s1c parts audit
+step s1ptrig: CREATE TRIGGER t BEFORE INSERT ON parts1 FOR EACH ROW EXECUTE FUNCTION write_audit();
+step s1b: BEGIN;
+step s1gap: INSERT INTO parts VALUES (2, '2026-05-01', '2026-07-01', 88);
+step s2fill: INSERT INTO parts VALUES (2, '2026-01-01', '2026-12-01', 77) ON OVERLAP FILL; <waiting ...>
+step s1c: COMMIT;
+step s2fill: <... completed>
+step parts: SELECT id, x, a, b FROM parts ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|06-01-2026
+ 1|20|06-01-2026|12-01-2026
+ 2|77|01-01-2026|05-01-2026
+ 2|88|05-01-2026|07-01-2026
+ 2|77|07-01-2026|12-01-2026
+(5 rows)
+
+step audit: SELECT msg FROM audit ORDER BY msg;
+msg  
+-----
+2: 77
+2: 88
+(2 rows)
+
+
+starting permutation: s1check s1b s1part s2repl s1c parts
+step s1check: ALTER TABLE parts ADD CHECK (check_audit(x));
+step s1b: BEGIN;
+step s1part: UPDATE parts SET x = 99 WHERE id = 1 AND a = '2026-06-01';
+step s2repl: INSERT INTO parts VALUES (1, '2026-03-01', '2026-09-01', 50) ON OVERLAP REPLACE; <waiting ...>
+step s1c: COMMIT;
+step s2repl: <... completed>
+step parts: SELECT id, x, a, b FROM parts ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|03-01-2026
+ 1|50|03-01-2026|09-01-2026
+ 1|99|09-01-2026|12-01-2026
+(3 rows)
+
+
+starting permutation: s1check s1b s1gap s2fill s1c parts
+step s1check: ALTER TABLE parts ADD CHECK (check_audit(x));
+step s1b: BEGIN;
+step s1gap: INSERT INTO parts VALUES (2, '2026-05-01', '2026-07-01', 88);
+step s2fill: INSERT INTO parts VALUES (2, '2026-01-01', '2026-12-01', 77) ON OVERLAP FILL; <waiting ...>
+step s1c: COMMIT;
+step s2fill: <... completed>
+step parts: SELECT id, x, a, b FROM parts ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|06-01-2026
+ 1|20|06-01-2026|12-01-2026
+ 2|77|01-01-2026|05-01-2026
+ 2|88|05-01-2026|07-01-2026
+ 2|77|07-01-2026|12-01-2026
+(5 rows)
+

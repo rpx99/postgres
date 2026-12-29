@@ -580,3 +580,105 @@ DROP TABLE pp, pp1;
 DROP FUNCTION pp_show(int);
 DROP FUNCTION may(int);
 DROP SCHEMA period_portion;
+--
+-- A command on a table with a period can be started over after a concurrent
+-- change.  Being prepared for that must not make a difference otherwise.
+--
+CREATE TABLE pp_restart (id int, x int, a date, b date, PERIOD FOR p (a, b));
+CREATE TABLE pp_restart_plain (id int, x int);
+INSERT INTO pp_restart SELECT i, 0, '2020-01-01', '2021-01-01' FROM generate_series(1, 4) i;
+INSERT INTO pp_restart_plain SELECT i, 0 FROM generate_series(1, 4) i;
+CREATE TABLE pp_counter (n int);
+INSERT INTO pp_counter VALUES (0);
+CREATE FUNCTION pp_count() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+    UPDATE pp_counter SET n = n + 1;
+    PERFORM set_config('pp.n', (current_setting('pp.n')::int + 1)::text, false);
+    RETURN NEW;
+  END $$;
+CREATE FUNCTION pp_get() RETURNS int LANGUAGE plpgsql VOLATILE AS
+  $$ BEGIN RETURN (SELECT n FROM pp_counter); END $$;
+CREATE TRIGGER t BEFORE UPDATE ON pp_restart FOR EACH ROW EXECUTE FUNCTION pp_count();
+CREATE TRIGGER t BEFORE UPDATE ON pp_restart_plain FOR EACH ROW EXECUTE FUNCTION pp_count();
+SET pp.n = 0;
+-- each row is processed before the next one is computed
+UPDATE pp_restart SET x = pp_get() RETURNING id, x;
+ id | x 
+----+---
+  1 | 0
+  2 | 1
+  3 | 2
+  4 | 3
+(4 rows)
+
+UPDATE pp_counter SET n = 0;
+UPDATE pp_restart_plain SET x = pp_get() RETURNING id, x;
+ id | x 
+----+---
+  1 | 0
+  2 | 1
+  3 | 2
+  4 | 3
+(4 rows)
+
+SET pp.n = 0;
+UPDATE pp_restart SET x = current_setting('pp.n')::int RETURNING id, x;
+ id | x 
+----+---
+  1 | 0
+  2 | 1
+  3 | 2
+  4 | 3
+(4 rows)
+
+SET pp.n = 0;
+UPDATE pp_restart_plain SET x = current_setting('pp.n')::int RETURNING id, x;
+ id | x 
+----+---
+  1 | 0
+  2 | 1
+  3 | 2
+  4 | 3
+(4 rows)
+
+-- a wrong result type is noticed before anything is done
+CREATE SEQUENCE pp_seq;
+CREATE FUNCTION pp_wrong() RETURNS TABLE (t text) LANGUAGE plpgsql AS
+  $$ BEGIN RETURN QUERY UPDATE pp_restart SET x = nextval('pp_seq') RETURNING id, x; END $$;
+CREATE FUNCTION pp_wrong_plain() RETURNS TABLE (t text) LANGUAGE plpgsql AS
+  $$ BEGIN RETURN QUERY UPDATE pp_restart_plain SET x = nextval('pp_seq') RETURNING id, x; END $$;
+SELECT * FROM pp_wrong();
+ERROR:  structure of query does not match function result type
+DETAIL:  Returned type integer does not match expected type text in column "" (position 1).
+CONTEXT:  SQL statement "UPDATE pp_restart SET x = nextval('pp_seq') RETURNING id, x"
+PL/pgSQL function pp_wrong() line 1 at RETURN QUERY
+SELECT * FROM pp_wrong_plain();
+ERROR:  structure of query does not match function result type
+DETAIL:  Returned type integer does not match expected type text in column "" (position 1).
+CONTEXT:  SQL statement "UPDATE pp_restart_plain SET x = nextval('pp_seq') RETURNING id, x"
+PL/pgSQL function pp_wrong_plain() line 1 at RETURN QUERY
+SELECT is_called FROM pp_seq;
+ is_called 
+-----------
+ f
+(1 row)
+
+-- rows that have to be converted
+ALTER TABLE pp_restart ADD COLUMN gone int;
+CREATE FUNCTION pp_rows() RETURNS SETOF pp_restart LANGUAGE plpgsql AS
+  $$ BEGIN RETURN QUERY UPDATE pp_restart SET x = id RETURNING id, x, a, b, p; END $$;
+ALTER TABLE pp_restart DROP COLUMN gone;
+SELECT id, x, a, b FROM pp_rows() ORDER BY id;
+ id | x |     a      |     b      
+----+---+------------+------------
+  1 | 1 | 2020-01-01 | 2021-01-01
+  2 | 2 | 2020-01-01 | 2021-01-01
+  3 | 3 | 2020-01-01 | 2021-01-01
+  4 | 4 | 2020-01-01 | 2021-01-01
+(4 rows)
+
+RESET pp.n;
+DROP FUNCTION pp_rows, pp_wrong, pp_wrong_plain;
+DROP TABLE pp_restart, pp_restart_plain, pp_counter;
+DROP FUNCTION pp_count, pp_get;
+DROP SEQUENCE pp_seq;

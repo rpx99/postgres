@@ -73,6 +73,8 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/partcache.h"
+#include "utils/resowner.h"
+#include "utils/syscache.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
 
@@ -105,6 +107,13 @@ static void ExecuteRestartablePlan(QueryDesc *queryDesc,
 								   ScanDirection direction,
 								   DestReceiver *dest);
 static bool CommandIsUnchanged(EState *estate);
+
+/*
+ * How often is a command started over after its changes had to be undone?  This
+ * is only a safeguard against doing that forever.
+ */
+#define MAX_UNDONE_ATTEMPTS		20
+
 static bool ExecCheckPermissionsSelected(Oid relOid, Oid userid,
 										 Bitmapset *selectedCols,
 										 AclMode requiredPerms);
@@ -273,6 +282,7 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 	estate->es_crosscheck_snapshot = RegisterSnapshot(queryDesc->crosscheck_snapshot);
 	estate->es_top_eflags = eflags;
 	estate->es_systime_uses = GetSystemTimeUses();
+	estate->es_systime = GetSystemTimeIfAssigned();
 	estate->es_instrument = queryDesc->instrument_options;
 	estate->es_jit_flags = queryDesc->plannedstmt->jitFlags;
 
@@ -640,50 +650,143 @@ ExecutorRewind(QueryDesc *queryDesc)
 
 
 /*
- * ExecRestartFlag
- *		Return EXEC_FLAG_RESTARTABLE if a command may be started over.
+ * What syscache invalidations have arrived lately?  A command that is started
+ * over uses a new snapshot, but the old plan.  So we have to know if the plan
+ * would look different now.  See ExecCheckRestartPlan().
+ */
+#define NUM_RESTART_INVALS	64
+
+typedef struct RestartInval
+{
+	SysCacheIdentifier cacheid;
+	uint32		hashvalue;
+} RestartInval;
+
+static RestartInval restart_invals[NUM_RESTART_INVALS];
+static uint64 num_restart_invals = 0;
+
+static void
+RestartInvalCallback(Datum arg, SysCacheIdentifier cacheid, uint32 hashvalue)
+{
+	RestartInval *inval = &restart_invals[num_restart_invals % NUM_RESTART_INVALS];
+
+	inval->cacheid = cacheid;
+	inval->hashvalue = hashvalue;
+	num_restart_invals++;
+}
+
+/*
+ * ExecInitRestart
+ *		Find out if a command may be started over, and prepare for that.
  *
- * A caller that passes this flag to ExecutorStart() has to look at es_restart
- * after ExecutorRun().  If it's set, the command has not done anything, or its
+ * If so, "restart->eflags" is EXEC_FLAG_RESTARTABLE, else 0.  A caller that
+ * passes this flag to ExecutorStart() has to look at es_restart after
+ * ExecutorRun().  If it's set, the command has not done anything, or its
  * changes were undone.  But it can have sent rows to the receiver, which the
  * caller has to throw away.  The caller has to shut down the executor and run
- * the command again with a new snapshot, as if it had been submitted only now,
- * with the flags from ExecRestartAgainFlags().  Before that, it has to call
- * ExecCheckRestartPlan().
+ * the command again with a new snapshot, as if it had been submitted only now.
+ *
+ * The caller has to use these functions, which do nothing if the flag isn't
+ * set:
+ *
+ *		ExecInitRestart()
+ *	again:
+ *		ExecBeginAttempt()
+ *		CreateQueryDesc(), ExecutorStart(), ExecutorRun()
+ *		ExecPrepareNextAttempt() if es_restart is set
+ *		ExecutorFinish(), ExecutorEnd(), FreeQueryDesc()
+ *		ExecEndAttempt()
+ *		if es_restart was set:
+ *			replace the active snapshot, ExecCheckRestartPlan(), goto again
  *
  * This is for READ COMMITTED mode, where each command has its own snapshot
  * anyway.  The caller must make sure that nobody else uses that snapshot, that
  * is, there must be no other queries that belong to the same command.
  */
-int
-ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
+void
+ExecInitRestart(CommandRestart *restart, PlannedStmt *plannedstmt,
+				DestReceiver *dest)
 {
-	if (IsolationUsesXactSnapshot() ||
+	static bool registered = false;
+
+	memset(restart, 0, sizeof(CommandRestart));
+
+	if (!plannedstmt->mayRestart ||
+		IsolationUsesXactSnapshot() ||
 		plannedstmt->hasModifyingCTE ||
 		plannedstmt->historyChange != NULL)
-		return 0;
-
-	if (plannedstmt->commandType != CMD_INSERT &&
-		plannedstmt->commandType != CMD_UPDATE &&
-		plannedstmt->commandType != CMD_DELETE &&
-		plannedstmt->commandType != CMD_MERGE)
-		return 0;
+		return;
 
 	/* These can cope with being started twice */
 	if (plannedstmt->hasReturning &&
 		dest->mydest != DestNone &&
 		dest->mydest != DestTuplestore &&
 		dest->mydest != DestSPI)
-		return 0;
+		return;
 
-	return EXEC_FLAG_RESTARTABLE;
+	if (!registered)
+	{
+		CacheRegisterSyscacheCallback(AUTHOID, RestartInvalCallback, (Datum) 0);
+		CacheRegisterSyscacheCallback(AUTHMEMROLEMEM, RestartInvalCallback, (Datum) 0);
+		CacheRegisterSyscacheCallback(PROCOID, RestartInvalCallback, (Datum) 0);
+		CacheRegisterSyscacheCallback(TYPEOID, RestartInvalCallback, (Datum) 0);
+		registered = true;
+	}
+
+	restart->eflags = EXEC_FLAG_RESTARTABLE;
+	restart->invals = num_restart_invals;
 }
 
 /*
- * ExecRestartAgainFlags
- *		Return the flags for ExecutorStart() when a command is started over.
+ * ExecBeginAttempt
+ *		Prepare to run a command that may be started over.
  *
- * "estate" is that of the last attempt, for which "eflags" were used.
+ * Everything that the attempt uses belongs to a resource owner of its own.  The
+ * subtransaction that ExecProtectRestart() starts isn't enough to clean up
+ * after an attempt, because the executor state has to survive its end.  This
+ * matters for the locks that triggers and functions have taken.
+ */
+void
+ExecBeginAttempt(CommandRestart *restart)
+{
+	if (restart->eflags == 0)
+		return;
+
+	restart->oldowner = CurrentResourceOwner;
+	restart->owner = ResourceOwnerCreate(restart->oldowner, "command attempt");
+	CurrentResourceOwner = restart->owner;
+}
+
+/*
+ * ExecEndAttempt
+ *		Clean up after the executor was shut down.
+ *
+ * If the command is going to be run "again", release the locks that this
+ * attempt has taken, else keep them.
+ */
+void
+ExecEndAttempt(CommandRestart *restart, bool again)
+{
+	ResourceOwner owner = restart->owner;
+
+	if (restart->eflags == 0)
+		return;
+
+	Assert(CurrentResourceOwner == owner);
+	CurrentResourceOwner = restart->oldowner;
+	restart->owner = NULL;
+
+	ResourceOwnerRelease(owner, RESOURCE_RELEASE_BEFORE_LOCKS, !again, false);
+	ResourceOwnerRelease(owner, RESOURCE_RELEASE_LOCKS, !again, false);
+	ResourceOwnerRelease(owner, RESOURCE_RELEASE_AFTER_LOCKS, !again, false);
+	ResourceOwnerDelete(owner);
+}
+
+/*
+ * ExecPrepareNextAttempt
+ *		Choose the flags for the next attempt.
+ *
+ * "estate" is that of the last one.
  *
  * If we had to undo changes, others may get hold of the rows that we had
  * changed.  With enough traffic, that could happen again and again.  So from
@@ -692,19 +795,28 @@ ExecRestartFlag(PlannedStmt *plannedstmt, DestReceiver *dest)
  * more, so that each attempt gets further than the last one.
  *
  * That means to execute the plan below ModifyTable twice, so don't do it if
- * the plan runs commands on its own.
+ * the plan runs commands on its own.  In that case, and in others where the
+ * locks can't be taken in advance or aren't kept (see ExecPrepareRestart()),
+ * nothing guarantees that we ever get to the end, so give up at some point.
  */
-int
-ExecRestartAgainFlags(EState *estate, int eflags)
+void
+ExecPrepareNextAttempt(CommandRestart *restart, EState *estate)
 {
+	Assert(restart->eflags != 0);
 	Assert(estate->es_restart);
 
-	if (estate->es_subplan_commands)
-		eflags &= ~EXEC_FLAG_LOCK_FIRST;
-	else if (estate->es_undone)
-		eflags |= EXEC_FLAG_LOCK_FIRST;
+	if (estate->es_undone && ++restart->undone >= MAX_UNDONE_ATTEMPTS)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to concurrent update"),
+				 errdetail("The command was undone %d times because of concurrent changes.",
+						   restart->undone),
+				 errhint("The transaction might succeed if retried.")));
 
-	return eflags;
+	if (estate->es_subplan_commands)
+		restart->eflags &= ~EXEC_FLAG_LOCK_FIRST;
+	else if (estate->es_undone)
+		restart->eflags |= EXEC_FLAG_LOCK_FIRST;
 }
 
 /*
@@ -778,6 +890,9 @@ ExecuteRestartablePlan(QueryDesc *queryDesc,
 		AfterTriggerForgetQuery();
 		ExecVersioningDiscard(estate);
 
+		/* An adjusted system time was needed only for the undone changes */
+		RestoreSystemTime(estate->es_systime);
+
 		/* The other transaction can have written a later system time */
 		RefreshSystemTime();
 	}
@@ -787,17 +902,78 @@ ExecuteRestartablePlan(QueryDesc *queryDesc,
  * ExecCheckRestartPlan
  *		Check that the plan of a command that is started over is still valid.
  *
- * The locks we hold prevent most changes of the tables since the command was
- * planned.  But partitions can be attached or detached, or tables can get new
- * children.  We would miss rows if we didn't notice that.  The caller might not
- * have what it takes to plan the command again, so we give up in this case.
+ * We still hold the locks on all tables in the plan, so most of what it depends
+ * on can't have changed.  The rest is checked here.  That we can only raise an
+ * error then is a missed opportunity, but our caller can't make a new plan.
+ *
+ * Row-level security is the critical part.  Which policies apply to a table
+ * depends on attributes and memberships of roles, which can be changed at any
+ * time.  The new snapshot can show rows that were added only after such a
+ * change, so we must not read them with the old policies.  Privileges on
+ * tables, on the other hand, are checked again by ExecutorStart().
  *
  * The new snapshot must be active already.
  */
 void
-ExecCheckRestartPlan(PlannedStmt *plannedstmt)
+ExecCheckRestartPlan(CommandRestart *restart, PlannedStmt *plannedstmt)
 {
+	bool		roles_changed = false;
+	bool		objects_changed = false;
+
 	CheckInheritanceSets(plannedstmt, false);
+
+	/* That has accepted invalidation messages */
+	if (num_restart_invals - restart->invals > NUM_RESTART_INVALS)
+		roles_changed = objects_changed = true;
+	else
+	{
+		for (uint64 i = restart->invals; i < num_restart_invals; i++)
+		{
+			RestartInval *inval = &restart_invals[i % NUM_RESTART_INVALS];
+
+			if (inval->cacheid == AUTHOID || inval->cacheid == AUTHMEMROLEMEM)
+			{
+				roles_changed = true;
+				continue;
+			}
+
+			/* Functions that were inlined, and domains */
+			foreach_node(PlanInvalItem, item, plannedstmt->invalItems)
+			{
+				if (item->cacheId == inval->cacheid &&
+					(inval->hashvalue == 0 ||
+					 inval->hashvalue == item->hashValue))
+					objects_changed = true;
+			}
+		}
+	}
+
+	if (roles_changed)
+	{
+		foreach_node(RTEPermissionInfo, perminfo, plannedstmt->permInfos)
+		{
+			HeapTuple	tuple = SearchSysCache1(RELOID,
+												ObjectIdGetDatum(perminfo->relid));
+
+			if (!HeapTupleIsValid(tuple))
+				elog(ERROR, "cache lookup failed for relation %u",
+					 perminfo->relid);
+			if (((Form_pg_class) GETSTRUCT(tuple))->relrowsecurity)
+				ereport(ERROR,
+						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+						 errmsg("could not serialize access due to a concurrent change of roles"),
+						 errdetail("Table \"%s\" has row-level security enabled.",
+								   get_rel_name(perminfo->relid)),
+						 errhint("The transaction might succeed if retried.")));
+			ReleaseSysCache(tuple);
+		}
+	}
+
+	if (objects_changed && plannedstmt->invalItems != NIL)
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access due to a concurrent change of a function or type"),
+				 errhint("The transaction might succeed if retried.")));
 }
 
 /*

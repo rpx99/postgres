@@ -68,6 +68,9 @@ static uint64 XactSystemTimeUses = 0;
  */
 static bool XactSystemTimeTold = false;
 
+/* The latest one that pg_system_time() has told, if so */
+static TimestampTz XactSystemTimeLastTold = 0;
+
 /*
  * AssignSystemTime
  *		Take the current time as system time, but one after "last".
@@ -202,6 +205,43 @@ ResetSystemTimeUses(uint64 uses)
 }
 
 /*
+ * GetSystemTimeIfAssigned
+ *		Return the system time for a later call of RestoreSystemTime().
+ */
+TimestampTz
+GetSystemTimeIfAssigned(void)
+{
+	return XactSystemTime;
+}
+
+/*
+ * RestoreSystemTime
+ *		Take back what AdvanceSystemTime() has done since the system time was "t".
+ *
+ * This is for a command whose changes were undone.  "t" is 0 if the transaction
+ * had no system time then.
+ */
+void
+RestoreSystemTime(TimestampTz t)
+{
+	if (XactSystemTime == 0)
+		return;
+
+	/*
+	 * If we've got a new system time instead of an unused one since then, it's
+	 * the one that we advertise, and we can't go back any further.
+	 */
+	t = Max(t, MyProc->systemTime);
+
+	/* Neither can we if somebody knows it */
+	if (XactSystemTimeTold)
+		t = Max(t, XactSystemTimeLastTold);
+
+	Assert(t <= XactSystemTime);
+	XactSystemTime = t;
+}
+
+/*
  * RefreshSystemTime
  *		Take a later system time now if there is one that nobody has used.
  *
@@ -272,6 +312,7 @@ AtEOXact_SystemTime(void)
 	XactSystemTime = 0;
 	XactSystemTimeUses = 0;
 	XactSystemTimeTold = false;
+	XactSystemTimeLastTold = 0;
 }
 
 /*
@@ -313,6 +354,7 @@ pg_system_time(PG_FUNCTION_ARGS)
 
 	/* Now somebody knows it, even if the command is started over */
 	XactSystemTimeTold = true;
+	XactSystemTimeLastTold = XactSystemTime;
 	PG_RETURN_TIMESTAMPTZ(XactSystemTime);
 }
 

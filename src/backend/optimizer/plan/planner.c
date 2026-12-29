@@ -368,6 +368,43 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 	return result;
 }
 
+/*
+ * command_may_restart
+ *		Can the command run into a concurrent change that makes it necessary to
+ *		start it over?
+ *
+ * This has to be true whenever ExecFailOnConcurrentChange() is true for any of
+ * the target relations, or if there is an ON OVERLAP clause.
+ */
+static bool
+command_may_restart(Query *parse, PlannedStmt *stmt)
+{
+	int			rti = -1;
+
+	if (parse->commandType == CMD_SELECT || parse->commandType == CMD_UTILITY)
+		return false;
+
+	if (parse->forPortionOf != NULL ||
+		(parse->onConflict != NULL &&
+		 (parse->onConflict->action == ONCONFLICT_OVERLAP_ERROR ||
+		  parse->onConflict->action == ONCONFLICT_OVERLAP_REPLACE ||
+		  parse->onConflict->action == ONCONFLICT_OVERLAP_FILL)))
+		return true;
+
+	if (parse->commandType == CMD_INSERT)
+		return false;
+
+	while ((rti = bms_next_member(stmt->resultRelationRelids, rti)) >= 0)
+	{
+		RangeTblEntry *rte = rt_fetch(rti, stmt->rtable);
+
+		if (GetApplicationPeriod(rte->relid, NULL))
+			return true;
+	}
+
+	return false;
+}
+
 PlannedStmt *
 standard_planner(Query *parse, const char *query_string, int cursorOptions,
 				 ParamListInfo boundParams, ExplainState *es)
@@ -382,6 +419,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	ListCell   *lp,
 			   *lr,
 			   *lc;
+	char		volatility;
 
 	/*
 	 * Set up global state for this planner invocation.  This data is needed
@@ -407,6 +445,20 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	glob->relationOids = NIL;
 	glob->wantInheritanceSets = (parse->commandType != CMD_SELECT);
 	glob->inheritanceSets = NIL;
+
+	/*
+	 * Which kind of functions does a data-modifying command call?  We need that
+	 * only if it can be started over, but we don't know yet.
+	 */
+	if (parse->commandType == CMD_SELECT || parse->commandType == CMD_UTILITY)
+		volatility = PROVOLATILE_IMMUTABLE;
+	else if (contain_volatile_functions((Node *) parse))
+		volatility = PROVOLATILE_VOLATILE;
+	else if (contain_mutable_functions((Node *) parse))
+		volatility = PROVOLATILE_STABLE;
+	else
+		volatility = PROVOLATILE_IMMUTABLE;
+
 	glob->invalItems = NIL;
 	glob->paramExecTypes = NIL;
 	glob->lastPHId = 0;
@@ -717,6 +769,8 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 
 	result->relationOids = glob->relationOids;
 	result->inheritanceSets = glob->inheritanceSets;
+	result->mayRestart = command_may_restart(parse, result);
+	result->sourceVolatility = volatility;
 	result->invalItems = glob->invalItems;
 	result->paramExecTypes = glob->paramExecTypes;
 	/* utilityStmt should be null, but we might as well copy it */

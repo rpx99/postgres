@@ -23,6 +23,8 @@ extern bool SystemTimeIsStale(void);
 extern uint64 GetSystemTimeUses(void);
 extern void ReleaseSystemTimeUse(uint64 use);
 extern void ResetSystemTimeUses(uint64 uses);
+extern TimestampTz GetSystemTimeIfAssigned(void);
+extern void RestoreSystemTime(TimestampTz t);
 extern void RefreshSystemTime(void);
 extern TimestampTz GetInitialSystemTime(void);
 extern void AdvanceSystemTime(TimestampTz t);

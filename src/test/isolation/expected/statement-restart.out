@@ -179,20 +179,22 @@ step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-
 step s2writes: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE writes(id) = 1; <waiting ...>
 step s1c: COMMIT;
 step s2writes: <... completed>
-ERROR:  could not serialize access due to concurrent update
 step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
 id|price|         a|         b
 --+-----+----------+----------
  1|    5|01-01-2020|01-01-2025
  1|    8|01-01-2025|01-01-2026
- 1|    5|01-01-2026|01-01-2030
+ 1|   15|01-01-2026|01-01-2027
+ 1|    5|01-01-2027|01-01-2030
  2|    5|01-01-2020|01-01-2030
-(4 rows)
+(5 rows)
 
 step audit: SELECT msg, count(*) FROM audit GROUP BY msg ORDER BY msg;
-msg|count
----+-----
-(0 rows)
+msg         |count
+------------+-----
+called for 1|    1
+called for 2|    1
+(2 rows)
 
 
 starting permutation: s1before s1b s1upd s2ret s1c show audit

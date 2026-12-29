@@ -439,25 +439,28 @@ DELETE FROM products
    that is part of the transaction happens only once, including what triggers
    have written.  After undoing changes, the command locks all rows that it is
    going to change before it changes any of them, so that others can't get in
-   its way again and again.
+   its way again and again.  That's not possible for <literal>INSERT</literal>
+   with <literal>ON OVERLAP</literal>, and if functions in the command run SQL
+   commands.  These locks also don't outlast another attempt if the table has a
+   <literal>BEFORE</literal> trigger for each statement.  A command that had to
+   be undone 20 times fails with a serialization error.
   </para>
 
   <para>
-   The command is not started over if a volatile function in its
-   <literal>WHERE</literal> or <literal>SET</literal> clause has run SQL
-   commands before the first row was changed, if it has changed rows of a
-   foreign table, if it has a
+   The command is not started over if it has sent changes to a foreign server,
+   if it has a
    data-modifying <literal>WITH</literal> query, or if it uses
    <literal>WHERE CURRENT OF</literal>.  The same is true if a rule has turned
    it into several commands, if it is part of a function written in SQL, or if
    it belongs to a referential action.  And it is not started over if a
    partition or an inheritance child was added to or removed from one of its
-   tables in the meantime.
+   tables in the meantime, if a function that is part of its plan was replaced,
+   or if it uses a table with row-level security and any role was changed.
   </para>
 
   <para>
-   To be able to undo its changes, a command that changes more than one row runs
-   in a subtransaction, like a <application>PL/pgSQL</application> block with an
+   To be able to undo its changes, a command that changes more than one row, or
+   that calls volatile functions, runs in a subtransaction, like a <application>PL/pgSQL</application> block with an
    <literal>EXCEPTION</literal> clause.  This costs an additional transaction
    ID.  Two commands that change the same rows in a different order can still
    run into a deadlock, see <xref linkend="locking-deadlocks"/>.

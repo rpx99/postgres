@@ -152,6 +152,18 @@ typedef struct PlannedStmt
 	 */
 	List	   *inheritanceSets;
 
+	/*
+	 * Can the command run into a concurrent change that makes it necessary to
+	 * start it over?  See ExecRequestRestart().
+	 */
+	bool		mayRestart;
+
+	/*
+	 * If so, the volatility of the functions in the command, apart from those
+	 * in constraints and triggers (PROVOLATILE_XXX)
+	 */
+	char		sourceVolatility;
+
 	/* other dependencies, as PlanInvalItems */
 	List	   *invalItems;
 

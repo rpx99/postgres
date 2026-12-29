@@ -1,0 +1,51 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s2plan s1b s1upd s2upd s1c show audit
+step s2plan: EXPLAIN (COSTS OFF) UPDATE parent SET x = x + 10;
+QUERY PLAN                                                
+----------------------------------------------------------
+Update on parent                                          
+  Update on parent parent_1                               
+  Foreign Update on child_foreign parent_2                
+  Update on child_local parent_3                          
+  ->  Result                                              
+        ->  Append                                        
+              ->  Seq Scan on parent parent_1             
+              ->  Foreign Update on child_foreign parent_2
+              ->  Seq Scan on child_local parent_3        
+(9 rows)
+
+step s1b: BEGIN;
+step s1upd: UPDATE child_local FOR PORTION OF valid_at FROM '2026-04-01' TO '2026-07-01' SET x = 50;
+step s2upd: UPDATE parent SET x = x + 10; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to concurrent update
+step show: SELECT id, x, a, b FROM child_local ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+11|10|01-01-2026|04-01-2026
+11|50|04-01-2026|07-01-2026
+11|10|07-01-2026|01-01-2027
+(3 rows)
+
+step audit: SELECT * FROM audit;
+id
+--
+(0 rows)
+
+
+starting permutation: s2upd show audit
+step s2upd: UPDATE parent SET x = x + 10;
+step show: SELECT id, x, a, b FROM child_local ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+11|20|01-01-2026|01-01-2027
+(1 row)
+
+step audit: SELECT * FROM audit;
+id
+--
+ 1
+(1 row)
+

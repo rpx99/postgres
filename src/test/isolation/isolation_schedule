@@ -144,6 +144,7 @@ test: period-foreign-key
 test: on-overlap
 test: statement-restart
 test: statement-undo
+test: statement-undo-effects
 test: statement-restart-partition
 test: system-versioning
 test: system-versioning-keys

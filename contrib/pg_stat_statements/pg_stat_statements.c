@@ -1059,7 +1059,12 @@ pgss_ExecutorEnd(QueryDesc *queryDesc)
 {
 	int64		queryId = queryDesc->plannedstmt->queryId;
 
+	/*
+	 * If the command is going to be started over because of a concurrent change,
+	 * this wasn't an execution of its own, and its rows don't count.
+	 */
 	if (queryId != INT64CONST(0) && queryDesc->query_instr &&
+		!queryDesc->estate->es_restart &&
 		pgss_enabled(nesting_level))
 	{
 		pgss_store(queryDesc->sourceText,

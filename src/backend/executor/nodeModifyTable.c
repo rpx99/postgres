@@ -61,6 +61,7 @@
 #include "access/xact.h"
 #include "catalog/pg_index.h"
 #include "catalog/pg_period.h"
+#include "catalog/pg_proc.h"
 #include "catalog/pg_type.h"
 #include "commands/trigger.h"
 #include "executor/execPartition.h"
@@ -257,6 +258,8 @@ static void ExecCheckNoOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot);
 static void ExecLockTargetRows(ModifyTableState *node);
+static bool HasBeforeStatementTriggers(ModifyTableState *node);
+static bool HasVolatileChecks(ResultRelInfo *resultRelInfo);
 static void ExecOverlapConflict(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot,
@@ -1130,6 +1133,18 @@ ExecInsert(ModifyTableContext *context,
 	if (resultRelationDesc->rd_rel->relhasindex &&
 		resultRelInfo->ri_IndexRelationDescs == NULL)
 		ExecOpenIndices(resultRelInfo, node->onConflictAction != ONCONFLICT_NONE);
+
+	/*
+	 * With ON OVERLAP, we look for conflicting rows only after firing triggers
+	 * and, in part, after checking constraints.  If these can run commands, we
+	 * couldn't start over any more.
+	 */
+	if (mtstate->mt_restartable && mtstate->mt_onOverlap != NULL &&
+		!estate->es_protected &&
+		((resultRelInfo->ri_TrigDesc &&
+		  resultRelInfo->ri_TrigDesc->trig_insert_before_row) ||
+		 HasVolatileChecks(resultRelInfo)))
+		ExecProtectRestart(estate);
 
 	/*
 	 * BEFORE ROW INSERT Triggers.
@@ -6089,6 +6104,62 @@ ExecPrepareTupleRouting(ModifyTableState *mtstate,
 }
 
 /*
+ * HasBeforeStatementTriggers
+ *		Will fireBSTriggers() do anything?
+ */
+static bool
+HasBeforeStatementTriggers(ModifyTableState *node)
+{
+	TriggerDesc *trigdesc = node->rootResultRelInfo->ri_TrigDesc;
+
+	if (trigdesc == NULL)
+		return false;
+
+	switch (node->operation)
+	{
+		case CMD_INSERT:
+			return trigdesc->trig_insert_before_statement;
+		case CMD_UPDATE:
+			return trigdesc->trig_update_before_statement;
+		case CMD_DELETE:
+			return trigdesc->trig_delete_before_statement;
+		case CMD_MERGE:
+			return trigdesc->trig_insert_before_statement ||
+				trigdesc->trig_update_before_statement ||
+				trigdesc->trig_delete_before_statement;
+		default:
+			return false;
+	}
+}
+
+/*
+ * HasVolatileChecks
+ *		Can checking a new row run commands?
+ */
+static bool
+HasVolatileChecks(ResultRelInfo *resultRelInfo)
+{
+	TupleConstr *constr = RelationGetDescr(resultRelInfo->ri_RelationDesc)->constr;
+
+	foreach_node(WithCheckOption, wco, resultRelInfo->ri_WithCheckOptions)
+	{
+		if (contain_volatile_functions(wco->qual))
+			return true;
+	}
+
+	if (constr != NULL)
+	{
+		for (int i = 0; i < constr->num_check; i++)
+		{
+			if (contain_volatile_functions(stringToNode(constr->check[i].ccbin)))
+				return true;
+		}
+	}
+
+	return false;
+}
+
+/*
  * ExecPrepareRestart
  *		Find out if it can be necessary to start the command over, and prepare
  *		for that.
@@ -6100,7 +6171,8 @@ static bool
 ExecPrepareRestart(ModifyTableState *node)
 {
 	EState	   *estate = node->ps.state;
-	TriggerDesc *trigdesc = node->rootResultRelInfo->ri_TrigDesc;
+	char		volatility = estate->es_plannedstmt->sourceVolatility;
+	bool		before_stmt = HasBeforeStatementTriggers(node);
 
 	/*
 	 * Is there anything that makes us fail after a concurrent change?  See
@@ -6126,7 +6198,11 @@ ExecPrepareRestart(ModifyTableState *node)
 	if (!node->mt_restartable)
 		return false;
 
-	if (estate->es_top_eflags & EXEC_FLAG_LOCK_FIRST)
+	/*
+	 * If BEFORE STATEMENT triggers have to be fired first, ExecModifyTable()
+	 * does this afterwards.
+	 */
+	if ((estate->es_top_eflags & EXEC_FLAG_LOCK_FIRST) && !before_stmt)
 	{
 		ExecLockTargetRows(node);
 		if (estate->es_restart)
@@ -6134,23 +6210,39 @@ ExecPrepareRestart(ModifyTableState *node)
 	}
 
 	/*
-	 * BEFORE STATEMENT triggers can run commands.  So can BEFORE ROW triggers
-	 * for INSERT, which are fired before we look for overlapping rows.  Those
-	 * for other commands are fired after locking the row, and that's when we
-	 * notice a concurrent change.
+	 * If functions in the source query can have side effects, or notice those
+	 * of others, the first row must be processed before the second one is
+	 * fetched.  Then we can't find out whether there is only one, see
+	 * ExecFetchSourceRow().  The same goes for functions that can see changes
+	 * of settings made by a trigger.  Such functions can run commands, too, so
+	 * this has to come before the first one is called.
 	 */
-	if (trigdesc != NULL &&
-		((node->operation == CMD_INSERT &&
-		  (trigdesc->trig_insert_before_statement ||
-		   trigdesc->trig_insert_before_row)) ||
-		 (node->operation == CMD_UPDATE &&
-		  trigdesc->trig_update_before_statement) ||
-		 (node->operation == CMD_DELETE &&
-		  trigdesc->trig_delete_before_statement) ||
-		 (node->operation == CMD_MERGE &&
-		  (trigdesc->trig_insert_before_statement ||
-		   trigdesc->trig_update_before_statement ||
-		   trigdesc->trig_delete_before_statement))))
+	if (volatility == PROVOLATILE_VOLATILE)
+		ExecProtectRestart(estate);
+	else if (volatility == PROVOLATILE_STABLE)
+	{
+		/* We don't know yet which partitions INSERT will need */
+		if (node->operation == CMD_INSERT &&
+			node->rootResultRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+			ExecProtectRestart(estate);
+
+		for (int i = 0; i < node->mt_nrels; i++)
+		{
+			TriggerDesc *trigdesc = node->resultRelInfo[i].ri_TrigDesc;
+
+			if (trigdesc != NULL &&
+				(trigdesc->trig_insert_before_row ||
+				 trigdesc->trig_update_before_row ||
+				 trigdesc->trig_delete_before_row))
+			{
+				ExecProtectRestart(estate);
+				break;
+			}
+		}
+	}
+
+	/* BEFORE STATEMENT triggers can run commands */
+	if (before_stmt)
 		ExecProtectRestart(estate);
 
 	return false;
@@ -6182,7 +6274,8 @@ ExecNextSourceRow(ModifyTableState *node)
  * If there is more than one row, we can run into a concurrent change after we
  * have changed something.  So we fetch the second row before the first one is
  * processed.  In the most frequent case, there is none, and then we can do
- * without a subtransaction.
+ * without a subtransaction.  ExecPrepareRestart() has made sure that the order
+ * makes no difference, except that it can be another row that raises an error.
  */
 static TupleTableSlot *
 ExecFetchSourceRow(ModifyTableState *node)
@@ -6239,7 +6332,7 @@ ExecFetchSourceRow(ModifyTableState *node)
  *		Lock all rows that the command is going to change.
  *
  * This is done if the command was started over after it had to undo changes,
- * see ExecRestartAgainFlags().  If any of the rows was concurrently changed,
+ * see ExecPrepareNextAttempt().  If any of the rows was concurrently changed,
  * the command has to start over once more.
  */
 static void
@@ -6403,6 +6496,20 @@ ExecModifyTable(PlanState *pstate)
 			return NULL;
 		fireBSTriggers(node);
 		node->fireBSTriggers = false;
+
+		/*
+		 * The triggers can have an influence on what the plan returns, and it
+		 * must not be started before them.  These locks go away if the command
+		 * has to be undone again.
+		 */
+		if (node->mt_restartable &&
+			(estate->es_top_eflags & EXEC_FLAG_LOCK_FIRST) &&
+			HasBeforeStatementTriggers(node))
+		{
+			ExecLockTargetRows(node);
+			if (estate->es_restart)
+				return NULL;
+		}
 	}
 
 	/* Preload local variables */

@@ -116,8 +116,8 @@ permutation s1after s1b s1upd s2ret s1c show audit
 permutation s1b s1upd2 s2both s1c show
 # The first row was the one in conflict, so both are changed
 permutation s1b s1upd s2both s1c show check
-# A function in WHERE has already changed something, so it's too late.  The
-# changes of a trigger are undone.
+# A function in WHERE has already changed something, or a trigger.  That is
+# undone.
 permutation s1b s1upd s2writes s1c show audit
 permutation s1before s1b s1upd s2ret s1c show audit
 # Not supported

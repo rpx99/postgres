@@ -146,9 +146,13 @@ ProcessQuery(PlannedStmt *plan,
 			 bool canRestart)
 {
 	QueryDesc  *queryDesc;
-	int			eflags = canRestart ? ExecRestartFlag(plan, dest) : 0;
+	CommandRestart restart = {0};
+
+	if (canRestart)
+		ExecInitRestart(&restart, plan, dest);
 
 restart:
+	ExecBeginAttempt(&restart);
 
 	/*
 	 * Create the QueryDesc object
@@ -160,7 +164,7 @@ restart:
 	/*
 	 * Call ExecutorStart to prepare the plan for execution
 	 */
-	ExecutorStart(queryDesc, eflags);
+	ExecutorStart(queryDesc, restart.eflags);
 
 	/*
 	 * Run the plan to completion.
@@ -173,17 +177,18 @@ restart:
 	 */
 	if (queryDesc->estate->es_restart)
 	{
-		eflags = ExecRestartAgainFlags(queryDesc->estate, eflags);
+		ExecPrepareNextAttempt(&restart, queryDesc->estate);
 
 		ExecutorFinish(queryDesc);
 		ExecutorEnd(queryDesc);
 		FreeQueryDesc(queryDesc);
+		ExecEndAttempt(&restart, true);
 
 		CHECK_FOR_INTERRUPTS();
 
 		PopActiveSnapshot();
 		PushCopiedSnapshot(GetTransactionSnapshot());
-		ExecCheckRestartPlan(plan);
+		ExecCheckRestartPlan(&restart, plan);
 
 		/* Throw away what the last attempt has returned */
 		if (dest->mydest == DestTuplestore && plan->hasReturning)
@@ -224,6 +229,7 @@ restart:
 	ExecutorEnd(queryDesc);
 
 	FreeQueryDesc(queryDesc);
+	ExecEndAttempt(&restart, false);
 }
 
 /*

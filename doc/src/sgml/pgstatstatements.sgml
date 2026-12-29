@@ -755,7 +755,9 @@ calls | 2
    For example, if a statement is successfully planned but fails during
    the execution phase, only its planning statistics will be updated.
    If planning is skipped because a cached plan is used, only its execution
-   statistics will be updated.
+   statistics will be updated.  If a command is started over because of a
+   concurrent change (see <xref linkend="dml-application-time-update-delete"/>),
+   only its last attempt is counted.
   </para>
  </sect2>
 

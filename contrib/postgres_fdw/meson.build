@@ -45,6 +45,7 @@ tests += {
   'isolation': {
     'specs': [
       'eval_plan_qual',
+      'direct_modify_restart',
     ],
     'regress_args': ['--load-extension=postgres_fdw'],
   },

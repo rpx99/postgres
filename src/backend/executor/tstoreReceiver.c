@@ -294,3 +294,49 @@ TuplestoreReceiverClear(DestReceiver *self)
 	Assert(myState->pub.mydest == DestTuplestore);
 	tuplestore_clear(myState->tstore);
 }
+
+/*
+ * Create a receiver that treats rows in the same way as "final", but puts them
+ * into another tuplestore, which lives in "cxt"
+ *
+ * In particular, it raises the same error as "final" at startup if the rows
+ * don't have the expected type.
+ */
+DestReceiver *
+CreateTuplestoreBufferReceiver(DestReceiver *final, Tuplestorestate *buffer,
+							   MemoryContext cxt)
+{
+	TStoreState *finalState = (TStoreState *) final;
+	DestReceiver *self = CreateTuplestoreDestReceiver();
+
+	Assert(final->mydest == DestTuplestore);
+	SetTuplestoreDestReceiverParams(self, buffer, cxt,
+									finalState->detoast,
+									finalState->target_tupdesc,
+									finalState->map_failure_msg);
+
+	return self;
+}
+
+/*
+ * Copy the rows from such a buffer to the tuplestore of "final"
+ *
+ * "typeinfo" is the row type that the query returns.  The rows have been
+ * converted already if necessary, so "final" isn't started for that.
+ */
+void
+TuplestoreReceiverForward(DestReceiver *final, Tuplestorestate *buffer,
+						  TupleDesc typeinfo)
+{
+	TStoreState *finalState = (TStoreState *) final;
+	TupleTableSlot *slot;
+
+	Assert(final->mydest == DestTuplestore);
+
+	if (finalState->target_tupdesc)
+		typeinfo = finalState->target_tupdesc;
+	slot = MakeSingleTupleTableSlot(typeinfo, &TTSOpsMinimalTuple);
+	while (tuplestore_gettupleslot(buffer, true, false, slot))
+		tuplestore_puttupleslot(finalState->tstore, slot);
+	ExecDropSingleTupleTableSlot(slot);
+}
