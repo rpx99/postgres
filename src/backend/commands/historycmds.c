@@ -276,6 +276,20 @@ PreCommit_HistoryChanges(void)
 }
 
 /*
+ * LockCurrentPartitions
+ *		Lock the partitions of the current table for REDACT HISTORY.
+ *
+ * It only changes the history, but also renews the statistics of the current
+ * table.  We must not wait for that lock at the end, since somebody else can
+ * wait for the history then.  Everybody locks the current table first.
+ */
+void
+LockCurrentPartitions(Oid relid)
+{
+	(void) find_all_inheritors(relid, AccessShareLock, NULL);
+}
+
+/*
  * RenewStatistics
  *		Remove the statistics of a table, and compute new ones.
  *
@@ -287,11 +301,15 @@ RenewStatistics(Oid relid)
 {
 	VacuumParams params = {0};
 	Relation	rel;
+	LOCKMODE	lockmode = AccessShareLock;
 	Oid			save_userid;
 	int			save_sec_context;
 
-	/* This waits for a concurrent ANALYZE, which could have seen the values */
-	rel = try_relation_open(relid, ShareUpdateExclusiveLock);
+	/*
+	 * Don't use ShareUpdateExclusiveLock.  Another session can hold it, and
+	 * wait for the end of our transaction, as CREATE INDEX CONCURRENTLY does.
+	 */
+	rel = try_relation_open(relid, AccessShareLock);
 	if (rel == NULL)
 		return;					/* dropped since then */
 	if (rel->rd_rel->relkind != RELKIND_RELATION &&
@@ -300,6 +318,13 @@ RenewStatistics(Oid relid)
 		relation_close(rel, NoLock);
 		return;
 	}
+
+	/* This waits for a concurrent ANALYZE, which could have seen the values */
+	LockStatistics(relid, false);
+
+	/* If it's possible without waiting, renew the numbers in pg_class, too */
+	if (ConditionalLockRelation(rel, ShareUpdateExclusiveLock))
+		lockmode = ShareUpdateExclusiveLock;
 
 	/* Changes of catalogs with a TOAST table need a snapshot */
 	PushActiveSnapshot(GetTransactionSnapshot());
@@ -328,7 +353,7 @@ RenewStatistics(Oid relid)
 	params.log_analyze_min_duration = -1;
 	PushActiveSnapshot(GetTransactionSnapshot());
 	analyze_rel(relid, NULL, &params, NIL, true,
-				GetAccessStrategy(BAS_VACUUM));
+				GetAccessStrategy(BAS_VACUUM), lockmode);
 	PopActiveSnapshot();
 	CommandCounterIncrement();
 

@@ -27,6 +27,7 @@ extern bool in_history_maintenance;
 extern void RecordHistoryChange(HistoryChange *change,
 								HistoryChangeCounts *counts);
 extern void PreCommit_HistoryChanges(void);
+extern void LockCurrentPartitions(Oid relid);
 extern void AtEOXact_HistoryChanges(void);
 extern void TransferHistoryErasures(Oid fromrelid, Oid torelid, bool copy);
 
@@ -34,5 +35,8 @@ extern void TransferHistoryErasures(Oid fromrelid, Oid torelid, bool copy);
 extern void CheckSystemVersioning(Oid relid, Oid histrelid, bool keys,
 								  bool extrarow);
 extern bool HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid);
+extern List *InvalidHistoryKeys(Relation rel);
+extern void CheckNewHistoryKey(Oid indexoid);
+extern bool HistorySatisfiesKeys(Relation rel, Oid histrelid);
 
 #endif							/* HISTORYCMDS_H */

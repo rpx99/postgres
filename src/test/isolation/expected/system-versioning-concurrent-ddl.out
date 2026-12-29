@@ -1,0 +1,154 @@
+Parsed test spec with 3 sessions
+
+starting permutation: b1 lock1 cic2 ins3 del3 c1 valid3 check3
+step b1: BEGIN;
+step lock1: LOCK TABLE t IN ROW EXCLUSIVE MODE;
+step cic2: CREATE UNIQUE INDEX CONCURRENTLY t_code ON t (code); <waiting ...>
+step ins3: INSERT INTO t VALUES (2, 10, 'b');
+step del3: SELECT FROM pg_sleep(0.01); DELETE FROM t WHERE id = 1;
+step c1: COMMIT;
+step cic2: <... completed>
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |f      
+pt     |t      
+(2 rows)
+
+step check3: SELECT problem FROM pg_check_versioning('t') UNION ALL SELECT problem FROM pg_check_versioning('pt');
+problem                         
+--------------------------------
+same key at the same system time
+(1 row)
+
+
+starting permutation: b1 lock1 cic2 c1 ins3 del3 valid3 check3
+step b1: BEGIN;
+step lock1: LOCK TABLE t IN ROW EXCLUSIVE MODE;
+step cic2: CREATE UNIQUE INDEX CONCURRENTLY t_code ON t (code); <waiting ...>
+step c1: COMMIT;
+step cic2: <... completed>
+step ins3: INSERT INTO t VALUES (2, 10, 'b');
+ERROR:  duplicate key value violates unique constraint "t_code"
+step del3: SELECT FROM pg_sleep(0.01); DELETE FROM t WHERE id = 1;
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |t      
+pt     |t      
+(2 rows)
+
+step check3: SELECT problem FROM pg_check_versioning('t') UNION ALL SELECT problem FROM pg_check_versioning('pt');
+problem
+-------
+(0 rows)
+
+
+starting permutation: b1 erase1 cic2 c1 valid3
+step b1: BEGIN;
+step erase1: ERASE FROM t WHERE id = 1;
+step cic2: CREATE UNIQUE INDEX CONCURRENTLY t_code ON t (code); <waiting ...>
+step c1: COMMIT;
+step cic2: <... completed>
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |t      
+pt     |t      
+(2 rows)
+
+
+starting permutation: ptold2 b1 pterase1 attach2 c1 valid3
+step ptold2: SELECT FROM pg_sleep(0.01); DELETE FROM pt2 WHERE id = 1;
+step b1: BEGIN;
+step pterase1: ERASE FROM pt WHERE id = 150;
+step attach2: ALTER TABLE pt ATTACH PARTITION pt2 FOR VALUES FROM (200) TO (300); <waiting ...>
+step c1: COMMIT;
+step attach2: <... completed>
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |t      
+pt     |t      
+(2 rows)
+
+
+starting permutation: b1 analyze1 erase2 c1 stats3
+step b1: BEGIN;
+step analyze1: ANALYZE t;
+step erase2: ERASE FROM t WHERE x = 'a'; <waiting ...>
+step c1: COMMIT;
+step erase2: <... completed>
+step stats3: SELECT count(*) FROM pg_stats WHERE tablename LIKE 't\_%' OR tablename = 't';
+count
+-----
+    0
+(1 row)
+
+
+starting permutation: b1 ptins1 ptold2 attach2 c1 valid3 check3
+step b1: BEGIN;
+step ptins1: INSERT INTO pt VALUES (1, 'row');
+step ptold2: SELECT FROM pg_sleep(0.01); DELETE FROM pt2 WHERE id = 1;
+step attach2: ALTER TABLE pt ATTACH PARTITION pt2 FOR VALUES FROM (200) TO (300); <waiting ...>
+step c1: COMMIT;
+step attach2: <... completed>
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |t      
+pt     |f      
+(2 rows)
+
+step check3: SELECT problem FROM pg_check_versioning('t') UNION ALL SELECT problem FROM pg_check_versioning('pt');
+problem                         
+--------------------------------
+same key at the same system time
+(1 row)
+
+
+starting permutation: ptold2 b1 ptins1 c1 attach2 valid3 check3
+step ptold2: SELECT FROM pg_sleep(0.01); DELETE FROM pt2 WHERE id = 1;
+step b1: BEGIN;
+step ptins1: INSERT INTO pt VALUES (1, 'row');
+step c1: COMMIT;
+step attach2: ALTER TABLE pt ATTACH PARTITION pt2 FOR VALUES FROM (200) TO (300);
+step valid3: SELECT svrelid::regclass, svvalid FROM pg_system_versioning WHERE svrelid::regclass::text IN ('t', 'pt') ORDER BY 1;
+svrelid|svvalid
+-------+-------
+t      |t      
+pt     |t      
+(2 rows)
+
+step check3: SELECT problem FROM pg_check_versioning('t') UNION ALL SELECT problem FROM pg_check_versioning('pt');
+problem
+-------
+(0 rows)
+
+
+starting permutation: b1 ptdel1 detach2 c1 hist3
+step b1: BEGIN;
+step ptdel1: DELETE HISTORY FROM pt WHERE id = 50;
+step detach2: ALTER TABLE pt1 DETACH PARTITION pt11; <waiting ...>
+step c1: COMMIT;
+step detach2: <... completed>
+step hist3: SELECT 'pt' AS t, id, x FROM pt_history UNION ALL SELECT 'pt11', id, x FROM pt11_history ORDER BY t, id;
+t | id|x    
+--+---+-----
+pt|150|other
+(1 row)
+
+
+starting permutation: b1 ptredact1 detach2 c1 hist3
+step b1: BEGIN;
+step ptredact1: REDACT HISTORY pt (x) WHERE id = 50;
+step detach2: ALTER TABLE pt1 DETACH PARTITION pt11; <waiting ...>
+step c1: COMMIT;
+step detach2: <... completed>
+step hist3: SELECT 'pt' AS t, id, x FROM pt_history UNION ALL SELECT 'pt11', id, x FROM pt11_history ORDER BY t, id;
+t   | id|x    
+----+---+-----
+pt  |150|other
+pt11| 50|     
+(2 rows)
+

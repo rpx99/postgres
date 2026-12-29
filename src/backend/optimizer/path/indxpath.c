@@ -109,8 +109,9 @@ static List *build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 							   ScanTypeControl scantype,
 							   bool *skip_nonnative_saop);
 static bool index_path_uses_overlap(IndexPath *ipath);
-static bool overlap_clause_is_better(PlannerInfo *root, RestrictInfo *a,
-									 RestrictInfo *b);
+static bool overlap_clause_is_better(PlannerInfo *root, RelOptInfo *rel,
+									 Relids outer_relids,
+									 RestrictInfo *a, RestrictInfo *b);
 static bool index_clauses_fix_prefix(IndexOptInfo *index, List *index_clauses);
 static IndexClause *make_overlap_clause(RestrictInfo *rinfo, int indexcol);
 static List *build_paths_for_OR(PlannerInfo *root, RelOptInfo *rel,
@@ -832,7 +833,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	List	   *result = NIL;
 	IndexPath  *ipath;
 	List	   *index_clauses;
-	IndexClause *overlap_clause;
+	List	   *overlap_clauses;
 	Relids		outer_relids;
 	double		loop_count;
 	List	   *orderbyclauses;
@@ -877,7 +878,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	 * otherwise accounted for.
 	 */
 	index_clauses = NIL;
-	overlap_clause = NULL;
+	overlap_clauses = NIL;
 	outer_relids = bms_copy(rel->lateral_relids);
 	for (indexcol = 0; indexcol < index->nkeycolumns; indexcol++)
 	{
@@ -905,9 +906,7 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 			/* These clauses need a special kind of scan, see below */
 			if (iclause->overlap)
 			{
-				if (overlap_clause == NULL ||
-					overlap_clause_is_better(root, rinfo, overlap_clause->rinfo))
-					overlap_clause = iclause;
+				overlap_clauses = lappend(overlap_clauses, iclause);
 				continue;
 			}
 
@@ -1092,9 +1091,20 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
 	 * scan that stops early.  That requires equality conditions for all other
 	 * key columns, since ranges with different keys can overlap.
 	 */
-	if (overlap_clause != NULL && scantype != ST_BITMAPSCAN &&
+	if (overlap_clauses != NIL && scantype != ST_BITMAPSCAN &&
 		index_clauses_fix_prefix(index, index_clauses))
 	{
+		IndexClause *overlap_clause = NULL;
+
+		/* Only one of them can tell where to start */
+		foreach_node(IndexClause, iclause, overlap_clauses)
+		{
+			if (overlap_clause == NULL ||
+				overlap_clause_is_better(root, rel, outer_relids,
+										 iclause->rinfo, overlap_clause->rinfo))
+				overlap_clause = iclause;
+		}
+
 		outer_relids = bms_add_members(bms_copy(outer_relids),
 									   overlap_clause->rinfo->clause_relids);
 		outer_relids = bms_del_member(outer_relids, rel->relid);
@@ -1123,20 +1133,27 @@ build_index_paths(PlannerInfo *root, RelOptInfo *rel,
  * overlap_clause_is_better
  *	  Is it better to search for a's range than for b's?
  *
- * We prefer clauses that need fewer other relations, and then more selective
- * ones.
+ * We prefer clauses that need fewer relations in addition to those that the
+ * scan needs anyway ("outer_relids"), and then more selective ones.
  */
 static bool
-overlap_clause_is_better(PlannerInfo *root, RestrictInfo *a, RestrictInfo *b)
+overlap_clause_is_better(PlannerInfo *root, RelOptInfo *rel,
+						 Relids outer_relids,
+						 RestrictInfo *a, RestrictInfo *b)
 {
-	int			diff = bms_num_members(a->clause_relids) -
-		bms_num_members(b->clause_relids);
+	int			diff;
 
+	diff = bms_num_members(bms_difference(bms_del_member(bms_copy(a->clause_relids),
+														 rel->relid),
+										  outer_relids)) -
+		bms_num_members(bms_difference(bms_del_member(bms_copy(b->clause_relids),
+													  rel->relid),
+									   outer_relids));
 	if (diff != 0)
 		return diff < 0;
 
-	return clause_selectivity(root, (Node *) a, 0, JOIN_INNER, NULL) <
-		clause_selectivity(root, (Node *) b, 0, JOIN_INNER, NULL);
+	return clause_selectivity(root, (Node *) a, rel->relid, JOIN_INNER, NULL) <
+		clause_selectivity(root, (Node *) b, rel->relid, JOIN_INNER, NULL);
 }
 
 /*

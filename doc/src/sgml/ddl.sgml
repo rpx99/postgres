@@ -2608,7 +2608,11 @@ INSERT INTO prices (product_no, price, sys_start, sys_end)
      the columns that record <link linkend="ddl-system-versioning-user">who made
      the change</link>.  The rows are checked:
      each one has to end after its start, nothing may be in the future, and no
-     two versions of a row may exist at the same time.
+     two versions of a row may exist at the same time.  With the option
+     <literal>ON DELETE ADD EXTRA ROW</literal>, an extra row for a deletion is
+     the one that starts and ends at the same time.  Exactly these rows must
+     have the operation <literal>D</literal>, and no version of the row may go
+     on at that time.
     </para>
 
     <para>

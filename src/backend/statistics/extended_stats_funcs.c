@@ -18,6 +18,7 @@
 
 #include "access/heapam.h"
 #include "access/relation.h"
+#include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_collation_d.h"
@@ -397,6 +398,7 @@ extended_statistics_update(FunctionCallInfo fcinfo)
 	relid = RangeVarGetRelidExtended(makeRangeVar(relnspname, relname, -1),
 									 ShareUpdateExclusiveLock, 0,
 									 RangeVarCallbackForStats, &locked_table);
+	LockStatistics(OidIsValid(locked_table) ? locked_table : relid, false);
 
 	/*
 	 * Parsing the MCV and expression inputs below can run user-defined code
@@ -1815,6 +1817,7 @@ pg_clear_extended_stats(PG_FUNCTION_ARGS)
 	relid = RangeVarGetRelidExtended(makeRangeVar(relnspname, relname, -1),
 									 ShareUpdateExclusiveLock, 0,
 									 RangeVarCallbackForStats, &locked_table);
+	LockStatistics(OidIsValid(locked_table) ? locked_table : relid, false);
 
 	/* Now check if the namespace of the stats object exists. */
 	nspoid = get_namespace_oid(nspname, true);

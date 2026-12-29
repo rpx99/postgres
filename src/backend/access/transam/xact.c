@@ -42,6 +42,7 @@
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
 #include "executor/executor.h"
+#include "executor/execVersioning.h"
 #include "common/pg_prng.h"
 #include "executor/spi.h"
 #include "libpq/be-fsstubs.h"
@@ -2540,6 +2541,7 @@ CommitTransaction(void)
 	AtEOXact_ComboCid();
 	AtEOXact_SystemTime();
 	AtEOXact_HistoryChanges();
+	AtEOXact_Versioning(true);
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	AtEOXact_PgStat(true, is_parallel_worker);
@@ -2845,6 +2847,7 @@ PrepareTransaction(void)
 	AtEOXact_ComboCid();
 	AtEOXact_SystemTime();
 	AtEOXact_HistoryChanges();
+	AtEOXact_Versioning(true);
 	AtEOXact_HashTables(true);
 	AtEOXact_RI(true);
 	/* don't call AtEOXact_PgStat here; we fixed pgstat state above */
@@ -3078,6 +3081,7 @@ AbortTransaction(void)
 		AtEOXact_ComboCid();
 		AtEOXact_SystemTime();
 		AtEOXact_HistoryChanges();
+		AtEOXact_Versioning(false);
 		AtEOXact_HashTables(false);
 		AtEOXact_RI(false);
 		AtEOXact_PgStat(false, is_parallel_worker);
@@ -4816,6 +4820,9 @@ BeginInternalSubTransaction(const char *name)
 	TransactionState s = CurrentTransactionState;
 	bool		save_ExitOnAnyError = ExitOnAnyError;
 
+	/* A rollback must not affect old rows of commands that go on */
+	ExecVersioningFlushPending();
+
 	/*
 	 * Errors within this function are improbable, but if one does happen we
 	 * force a FATAL exit.  Callers generally aren't prepared to handle losing
@@ -5245,6 +5252,7 @@ CommitSubTransaction(void)
 	AtEOSubXact_Parallel(true, s->subTransactionId);
 	AtEOSubXact_OverlapChecks(true, s->subTransactionId,
 							  s->parent->subTransactionId);
+	AtEOSubXact_Versioning(true, s->nestingLevel);
 	if (s->parallelModeLevel != 0)
 	{
 		elog(WARNING, "parallelModeLevel is %d not 0 at end of subtransaction",
@@ -5437,6 +5445,7 @@ AbortSubTransaction(void)
 	AtEOSubXact_Parallel(false, s->subTransactionId);
 	AtEOSubXact_OverlapChecks(false, s->subTransactionId,
 							  s->parent->subTransactionId);
+	AtEOSubXact_Versioning(false, s->nestingLevel);
 	s->parallelModeLevel = 0;
 
 	/*

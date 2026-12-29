@@ -44,6 +44,7 @@
 #include "commands/comment.h"
 #include "commands/defrem.h"
 #include "commands/event_trigger.h"
+#include "commands/historycmds.h"
 #include "commands/progress.h"
 #include "commands/tablecmds.h"
 #include "commands/tablespace.h"
@@ -122,6 +123,8 @@ static bool ReindexRelationConcurrently(const ReindexStmt *stmt,
 										Oid relationOid,
 										const ReindexParams *params);
 static void update_relispartition(Oid relationId, bool newval);
+static void ReindexOneIndex(const ReindexStmt *stmt, Oid indexId,
+							char persistence, const ReindexParams *params);
 static inline void set_indexsafe_procflags(void);
 
 /*
@@ -1254,9 +1257,13 @@ DefineIndex(ParseState *pstate,
 		}
 	}
 
-	/* Is index safe for others to ignore?  See set_indexsafe_procflags() */
+	/*
+	 * Is index safe for others to ignore?  See set_indexsafe_procflags().  Not
+	 * if we have to look at the history at the end.
+	 */
 	safe_index = indexInfo->ii_Expressions == NIL &&
-		indexInfo->ii_Predicate == NIL;
+		indexInfo->ii_Predicate == NIL &&
+		!(stmt->unique && rel->rd_rel->relversioning == RELVERSIONING_CURRENT);
 
 	/*
 	 * Report index creation if appropriate (delay this till after most of the
@@ -1408,13 +1415,16 @@ DefineIndex(ParseState *pstate,
 	 * The keys of a system-versioned table are looked for in its history,
 	 * too, which takes an index there.  ALTER TABLE does that on its own,
 	 * since it can have pending changes for the history table.  Note that a
-	 * concurrent build is concurrent only for the table itself.
+	 * concurrent build is concurrent only for the table itself.  As long as
+	 * the unique index isn't valid, the old versions don't matter.
 	 */
 	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
 		stmt->unique && !is_alter_table && !OidIsValid(parentIndexId))
 	{
 		CommandCounterIncrement();
-		(void) AddHistoryKeyIndex(rel, indexRelationId, false, false);
+		(void) AddHistoryKeyIndex(rel, indexRelationId, false,
+								  concurrent ||
+								  (flags & INDEX_CREATE_INVALID) != 0);
 	}
 
 	if (partitioned)
@@ -1952,6 +1962,13 @@ DefineIndex(ParseState *pstate,
 	 * Index can now be marked valid -- update its pg_index entry
 	 */
 	index_set_state_flags(indexRelationId, INDEX_CREATE_SET_VALID);
+
+	/*
+	 * Everybody who writes to the table has been looking for conflicts with
+	 * the history since we waited for the last time.  Now check what is there.
+	 */
+	CommandCounterIncrement();
+	CheckNewHistoryKey(indexRelationId);
 
 	PopActiveSnapshot();
 
@@ -3208,7 +3225,36 @@ ReindexIndex(const ReindexStmt *stmt, const ReindexParams *params, bool isTopLev
 		ReindexParams newparams = *params;
 
 		newparams.options |= REINDEXOPT_REPORT_PROGRESS;
-		reindex_index(stmt, indOid, false, persistence, &newparams);
+		ReindexOneIndex(stmt, indOid, persistence, &newparams);
+	}
+}
+
+/*
+ * ReindexOneIndex
+ *		Rebuild a single index, not concurrently.
+ *
+ * If it's a unique index that a failed CREATE INDEX CONCURRENTLY has left
+ * behind, it becomes valid, so the history of the table comes into play.
+ */
+static void
+ReindexOneIndex(const ReindexStmt *stmt, Oid indexId, char persistence,
+				const ReindexParams *params)
+{
+	HeapTuple	tuple = SearchSysCache1(INDEXRELID, ObjectIdGetDatum(indexId));
+	bool		wasvalid = true;
+
+	if (HeapTupleIsValid(tuple))
+	{
+		wasvalid = ((Form_pg_index) GETSTRUCT(tuple))->indisvalid;
+		ReleaseSysCache(tuple);
+	}
+
+	reindex_index(stmt, indexId, false, persistence, params);
+
+	if (!wasvalid)
+	{
+		CommandCounterIncrement();
+		CheckNewHistoryKey(indexId);
 	}
 }
 
@@ -3757,9 +3803,9 @@ ReindexMultipleInternal(const ReindexStmt *stmt, const List *relids, const Reind
 
 			newparams.options |=
 				REINDEXOPT_REPORT_PROGRESS | REINDEXOPT_MISSING_OK;
-			reindex_index(stmt, relid, false, relpersistence, &newparams);
+			ReindexOneIndex(stmt, relid, relpersistence, &newparams);
 			PopActiveSnapshot();
-			/* reindex_index() does the verbose output */
+			/* ReindexOneIndex() does the verbose output */
 		}
 		else
 		{
@@ -3862,10 +3908,12 @@ ReindexRelationConcurrently(const ReindexStmt *stmt, Oid relationOid, const Rein
 		Oid			tableId;
 		Oid			amId;
 		bool		safe;		/* for set_indexsafe_procflags */
+		bool		checkhistory;	/* call CheckNewHistoryKey()? */
 	} ReindexIndexInfo;
 	List	   *heapRelationIds = NIL;
 	List	   *indexIds = NIL;
 	List	   *newIndexIds = NIL;
+	bool		check_history = false;
 	List	   *relationLocks = NIL;
 	List	   *phase1Rels = NIL;
 	List	   *lockTags = NIL;
@@ -4222,6 +4270,13 @@ ReindexRelationConcurrently(const ReindexStmt *stmt, Oid relationOid, const Rein
 		idx->safe = (RelationGetIndexExpressions(indexRel) == NIL &&
 					 RelationGetIndexPredicate(indexRel) == NIL);
 
+		/* If a key wasn't enforced until now, look at the history at the end */
+		idx->checkhistory = !indexRel->rd_index->indisvalid &&
+			heapRel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+			IndexHasHistoryKey(indexRel);
+		if (idx->checkhistory)
+			idx->safe = false;
+
 #ifdef USE_INJECTION_POINTS
 		if (idx->safe)
 			INJECTION_POINT("reindex-conc-index-safe", NULL);
@@ -4281,6 +4336,8 @@ ReindexRelationConcurrently(const ReindexStmt *stmt, Oid relationOid, const Rein
 		newidx = palloc_object(ReindexIndexInfo);
 		newidx->indexId = newIndexId;
 		newidx->safe = idx->safe;
+		newidx->checkhistory = idx->checkhistory;
+		check_history |= idx->checkhistory;
 		newidx->tableId = idx->tableId;
 		newidx->amId = idx->amId;
 
@@ -4565,10 +4622,11 @@ ReindexRelationConcurrently(const ReindexStmt *stmt, Oid relationOid, const Rein
 
 	/*
 	 * Because this transaction only does catalog manipulations and doesn't do
-	 * any index operations, we can set the PROC_IN_SAFE_IC flag here
-	 * unconditionally.
+	 * any index operations, we can set the PROC_IN_SAFE_IC flag here, unless we
+	 * have to look at the history.
 	 */
-	set_indexsafe_procflags();
+	if (!check_history)
+		set_indexsafe_procflags();
 
 	forboth(lc, indexIds, lc2, newIndexIds)
 	{
@@ -4601,6 +4659,12 @@ ReindexRelationConcurrently(const ReindexStmt *stmt, Oid relationOid, const Rein
 		 * valid and the old one as not valid.
 		 */
 		index_concurrently_swap(newidx->indexId, oldidx->indexId, oldName);
+
+		if (newidx->checkhistory)
+		{
+			CommandCounterIncrement();
+			CheckNewHistoryKey(newidx->indexId);
+		}
 
 		PopActiveSnapshot();
 

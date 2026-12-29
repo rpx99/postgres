@@ -173,6 +173,9 @@ standard_ExecutorStart(QueryDesc *queryDesc, int eflags)
 	/* caller must ensure the query's snapshot is active */
 	Assert(GetActiveSnapshot() == queryDesc->snapshot);
 
+	/* If we are called from another command, let us see its old rows */
+	ExecVersioningFlushPending();
+
 	/*
 	 * If the transaction is read-only, we need to check if any writes are
 	 * planned to non-temporary tables.  EXPLAIN is considered read-only.
@@ -1263,6 +1266,11 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 
 	estate->es_plannedstmt = plannedstmt;
 	estate->es_part_prune_infos = plannedstmt->partPruneInfos;
+
+	/* The plan can be a cached one, see transformHistoryStmt() */
+	if (plannedstmt->historyChange &&
+		plannedstmt->historyChange->command == HISTORY_CMD_REDACT)
+		LockCurrentPartitions(plannedstmt->historyChange->relid);
 
 	/*
 	 * DELETE HISTORY can empty whole partitions of the history table.  This

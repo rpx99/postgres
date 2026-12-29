@@ -55,6 +55,7 @@
 #include "catalog/storage.h"
 #include "catalog/storage_xlog.h"
 #include "commands/event_trigger.h"
+#include "commands/historycmds.h"
 #include "commands/progress.h"
 #include "commands/tablecmds.h"
 #include "commands/trigger.h"
@@ -1841,6 +1842,7 @@ index_concurrently_swap(Oid newIndexId, Oid oldIndexId, const char *oldName)
 	pgstat_copy_relation_stats(newClassRel, oldClassRel);
 
 	/* Copy data of pg_statistic from the old index to the new one */
+	LockStatistics(IndexGetRelation(newIndexId, false), false);
 	CopyStatistics(oldIndexId, newIndexId);
 
 	/* Close relations */
@@ -4141,6 +4143,7 @@ reindex_relation(const ReindexStmt *stmt, Oid relid, int flags,
 	Relation	rel;
 	Oid			toast_relid;
 	List	   *indexIds;
+	List	   *newkeys = NIL;
 	char		persistence;
 	bool		result = false;
 	ListCell   *indexId;
@@ -4229,6 +4232,14 @@ reindex_relation(const ReindexStmt *stmt, Oid relid, int flags,
 	else
 		persistence = rel->rd_rel->relpersistence;
 
+	/*
+	 * Keys that weren't enforced until now are going to be compared with the
+	 * history.  If the table was rewritten, the caller has to do that.
+	 */
+	if ((flags & REINDEX_REL_CHECK_CONSTRAINTS) &&
+		!(flags & REINDEX_REL_SUPPRESS_INDEX_USE))
+		newkeys = InvalidHistoryKeys(rel);
+
 	/* Reindex all the indexes. */
 	i = 1;
 	foreach(indexId, indexIds)
@@ -4273,6 +4284,9 @@ reindex_relation(const ReindexStmt *stmt, Oid relid, int flags,
 									 i);
 		i++;
 	}
+
+	foreach_oid(indexOid, newkeys)
+		CheckNewHistoryKey(indexOid);
 
 	/*
 	 * Close rel, but continue to hold the lock.

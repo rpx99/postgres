@@ -237,6 +237,10 @@ static void ExecInitOnOverlap(ModifyTableState *mtstate, EState *estate);
 static TimestampTz ExecPrepareReplace(ModifyTableContext *context,
 									  ResultRelInfo *resultRelInfo,
 									  TupleTableSlot *slot, List **tids);
+static TM_Result ExecLockBeforeAdjust(ModifyTableContext *context,
+									  ResultRelInfo *resultRelInfo,
+									  ItemPointer tupleid, TimestampTz start,
+									  LockTupleMode lockmode);
 static void ExecReplaceOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot, List *tids);
@@ -710,6 +714,7 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	bool	   *nulls;
 	int			rowstart = -1;
 	int			rowend = -1;
+	bool		current = false;
 	bool		recorded = false;
 	SystemTimeSource timesource = ExecSystemTimeSource(resultRelInfo);
 	NullableDatum givenstart = {0};
@@ -785,7 +790,12 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 		}
 		else if (i == rowend)
 		{
-			/* It's infinity, or we wouldn't be here, and that isn't stored */
+			/*
+			 * It isn't stored.  If it isn't infinity, the row belongs into
+			 * the history, and the caller has taken care of the end.
+			 */
+			current = nulls[i] ||
+				TIMESTAMP_IS_NOEND(DatumGetTimestampTz(slot->tts_values[i]));
 			values[i] = (Datum) 0;
 			nulls[i] = true;
 		}
@@ -829,6 +839,8 @@ ExecComputeStoredGenerated(ResultRelInfo *resultRelInfo,
 	}
 	if (recorded && timesource == SYSTEM_TIME_GENERATED)
 		ExecVersioningRecordChange(resultRelInfo, estate, slot, cmdtype);
+	else if (recorded && timesource == SYSTEM_TIME_IMPORTED && current)
+		ExecVersioningCheckGivenOperation(resultRelInfo, slot, false);
 	ExecMaterializeSlot(slot);
 
 	MemoryContextSwitchTo(oldContext);
@@ -1521,10 +1533,6 @@ ExecInsert(ModifyTableContext *context,
 				}
 			}
 
-			/* ExecReplaceOverlaps() has done that already */
-			if (onconflict != ONCONFLICT_OVERLAP_REPLACE)
-				ExecVersioningAcceptRow(resultRelInfo, estate, slot);
-
 			/*
 			 * Before we start insertion proper, acquire our "speculative
 			 * insertion lock".  Others can use that to wait for us to decide
@@ -1572,7 +1580,13 @@ ExecInsert(ModifyTableContext *context,
 				goto vlock;
 			}
 
-			/* Since there was no insertion conflict, we're done */
+			/*
+			 * Since there was no insertion conflict, we're done.  Only now
+			 * move on to the system time of the row, because we can't take
+			 * that back.  ExecReplaceOverlaps() has done that already.
+			 */
+			if (onconflict != ONCONFLICT_OVERLAP_REPLACE)
+				ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 			estate->es_changed = true;
 			list_free_deep(overlaps);
 		}
@@ -2242,13 +2256,48 @@ ExecReplaceOverlaps(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 	}
 
 	/*
+	 * The rows we are going to delete end when the new one starts.  Before we
+	 * move on to that system time, make sure that we can really delete them,
+	 * see ExecLockBeforeAdjust().
+	 */
+	if (ExecVersioningAdjusts(resultRelInfo, estate))
+	{
+		TimestampTz start = ExecVersioningGetRowStart(resultRelInfo, estate,
+													  slot);
+
+		foreach_ptr(ItemPointerData, tid, tids)
+		{
+			ChangedRowKey key;
+			TM_Result	result;
+
+			InitChangedRowKey(&key, resultRelInfo, tid);
+			if (hash_search(overlap->oo_replacedHash, &key, HASH_FIND, NULL))
+				continue;		/* already gone */
+
+			result = ExecLockBeforeAdjust(context, resultRelInfo, tid, start,
+										  LockTupleExclusive);
+			if (result == TM_Updated || result == TM_Deleted)
+			{
+				if (ExecRequestRestart(estate))
+					return;
+				ereport(ERROR,
+						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+						 result == TM_Updated ?
+						 errmsg("could not serialize access due to concurrent update") :
+						 errmsg("could not serialize access due to concurrent delete")));
+			}
+
+			/* ExecDelete() deals with everything else */
+		}
+	}
+
+	/*
 	 * After deleting one of the rows, we can still run into a concurrent
 	 * change of the others, or into a new row.
 	 */
 	if (tids != NIL)
 		ExecProtectRestart(estate);
 
-	/* The rows we are going to delete end when the new one starts */
 	ExecVersioningAcceptRow(resultRelInfo, estate, slot);
 
 	foreach_ptr(ItemPointerData, tid, tids)
@@ -2790,7 +2839,8 @@ ExecDeletePrologue(ModifyTableContext *context, ResultRelInfo *resultRelInfo,
 }
 
 /*
- * ExecLockBeforeAdjust -- subroutine for ExecDeleteAct and ExecUpdateAct
+ * ExecLockBeforeAdjust -- subroutine for ExecDeleteAct, ExecUpdateAct and
+ * ExecReplaceOverlaps
  *
  * With TIME CONFLICT ADJUST, a change can need a later system time ("start")
  * than the current one.  Before we adjust it, make sure that we can really

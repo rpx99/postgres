@@ -19,6 +19,7 @@
 
 #include "access/heapam.h"
 #include "access/relation.h"
+#include "catalog/heap.h"
 #include "catalog/indexing.h"
 #include "catalog/namespace.h"
 #include "catalog/pg_operator.h"
@@ -158,6 +159,7 @@ attribute_statistics_update(FunctionCallInfo fcinfo)
 	reloid = RangeVarGetRelidExtended(makeRangeVar(nspname, relname, -1),
 									  ShareUpdateExclusiveLock, 0,
 									  RangeVarCallbackForStats, &locked_table);
+	LockStatistics(OidIsValid(locked_table) ? locked_table : reloid, false);
 
 	/* user can specify either attname or attnum, but not both */
 	if (!PG_ARGISNULL(ATTNAME_ARG))
@@ -668,6 +670,7 @@ pg_clear_attribute_stats(PG_FUNCTION_ARGS)
 	reloid = RangeVarGetRelidExtended(makeRangeVar(nspname, relname, -1),
 									  ShareUpdateExclusiveLock, 0,
 									  RangeVarCallbackForStats, &locked_table);
+	LockStatistics(OidIsValid(locked_table) ? locked_table : reloid, false);
 
 	attname = TextDatumGetCString(PG_GETARG_DATUM(C_ATTNAME_ARG));
 	attnum = get_attnum(reloid, attname);

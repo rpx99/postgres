@@ -6543,6 +6543,12 @@ ATRewriteTables(AlterTableStmt *parsetree, List **wqueue, LOCKMODE lockmode,
 			OIDNewHeap = make_new_heap(tab->relid, NewTableSpace, NewAccessMethod,
 									   persistence, lockmode);
 
+			/* finish_heap_swap() makes all indexes valid */
+			OldHeap = table_open(tab->relid, NoLock);
+			if (InvalidHistoryKeys(OldHeap) != NIL)
+				tab->verify_history = true;
+			table_close(OldHeap, NoLock);
+
 			/*
 			 * Copy the heap data into the new table with the desired
 			 * modifications, and test the current data within the table
@@ -12503,13 +12509,16 @@ CreateHistoryKeyIndex(Relation rel, Oid histrelid, Oid indexoid, bool valid,
  * There can be old versions already that don't satisfy the constraint.  That
  * has to be possible, since they can't be changed; but we take a note.
  *
- * If one of the tables is going to be rewritten ("rewrite" is true), we can't
- * look at the rows now.  Then this returns true, and the caller has to call
- * CheckHistoryKeys() later on.  If it's the history table, there is no point
- * in building the index now, either ("skip_build" is true).
+ * If one of the tables is going to be rewritten, or if the unique index isn't
+ * valid yet ("defer_check" is true), we don't look at the rows now.  Then this
+ * returns true, and the caller has to call CheckHistoryKeys() or
+ * CheckNewHistoryKey() later on.  If the history table is going to be
+ * rewritten, there is no point in building the index now, either ("skip_build"
+ * is true).
  */
 bool
-AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
+AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build,
+				   bool defer_check)
 {
 	FormData_pg_system_versioning versioning;
 	bool		valid = false;
@@ -12519,7 +12528,7 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 			 RelationGetRelid(rel));
 
 	valid = versioning.svvalid;
-	if (valid && !rewrite &&
+	if (valid && !defer_check &&
 		!HistoryMatchesKey(rel, versioning.svhistrelid, indexoid))
 	{
 		valid = false;
@@ -12537,7 +12546,7 @@ AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build, bool rewrite)
 	if (valid && !rel->rd_rel->relispartition && IsPrimaryKeyIndex(indexoid))
 		(void) SetHistoryReplicaIdentity(versioning.svrelid, versioning.svhistrelid, false);
 
-	return valid && rewrite;
+	return valid && defer_check;
 }
 
 /*
@@ -12558,15 +12567,7 @@ CheckHistoryKeys(Oid relid)
 	{
 		Relation	childrel = table_open(childrelid, NoLock);
 
-		foreach_oid(indexoid, RelationGetIndexList(childrel))
-		{
-			/* It's enough to check an index of the partitioned table once */
-			if (childrelid != relid && get_rel_relispartition(indexoid))
-				continue;
-			valid = HistoryMatchesKey(childrel, versioning.svhistrelid, indexoid);
-			if (!valid)
-				break;
-		}
+		valid = HistorySatisfiesKeys(childrel, versioning.svhistrelid);
 		table_close(childrel, NoLock);
 		if (!valid)
 		{
@@ -13424,10 +13425,11 @@ MoveHistoryRowsFrom(Relation from, List *targets, EState *estate, List *qual)
 	ExprContext *econtext = GetPerTupleExprContext(estate);
 	ExprState  *qualstate = NULL;
 	TupleTableSlot *fromslot = table_slot_create(from, NULL);
-	CommandId	cid = GetCurrentCommandId(true);
-	Snapshot	snapshot = RegisterSnapshot(GetLatestSnapshot());
+	CommandId	cid;
+	Snapshot	snapshot;
 	TableScanDesc scan;
 	bool		moved = false;
+	bool		again;
 
 	endattno = InvalidAttrNumber;
 	foreach_ptr(HistoryMoveTarget, target, targets)
@@ -13481,6 +13483,15 @@ MoveHistoryRowsFrom(Relation from, List *targets, EState *estate, List *qual)
 		qualstate = ExecPrepareCheck(qual, estate);
 	}
 
+	/*
+	 * If we take only some of the rows, others can change the rest, and with
+	 * REDACT HISTORY or DELETE HISTORY ours, too.  Then wait for them, and look
+	 * again for what they have left.
+	 */
+rescan:
+	again = false;
+	cid = GetCurrentCommandId(true);
+	snapshot = RegisterSnapshot(GetLatestSnapshot());
 	scan = table_beginscan(from, snapshot, 0, NULL, SO_NONE);
 	while (table_scan_getnextslot(scan, ForwardScanDirection, fromslot))
 	{
@@ -13495,6 +13506,23 @@ MoveHistoryRowsFrom(Relation from, List *targets, EState *estate, List *qual)
 		econtext->ecxt_scantuple = fromslot;
 		if (qualstate && !ExecCheck(qualstate, econtext))
 			continue;
+
+		if (qual != NIL)
+		{
+			TM_FailureData tmfd;
+			TM_Result	result;
+
+			result = table_tuple_delete(from, &fromslot->tts_tid, cid, 0,
+										snapshot, InvalidSnapshot,
+										true /* wait for commit */ , &tmfd);
+			if (result == TM_Updated || result == TM_Deleted)
+			{
+				again = true;
+				continue;
+			}
+			if (result != TM_Ok)
+				elog(ERROR, "unexpected table_tuple_delete status: %u", result);
+		}
 
 		slot_getallattrs(fromslot);
 		if (endattno != InvalidAttrNumber)
@@ -13529,12 +13557,14 @@ MoveHistoryRowsFrom(Relation from, List *targets, EState *estate, List *qual)
 		(void) ExecInsertIndexTuples(target->resultRelInfo, estate, 0, toslot,
 									 NIL, NULL);
 		MemoryContextSwitchTo(oldcontext);
-
-		if (qual != NIL)
-			simple_table_tuple_delete(from, &fromslot->tts_tid, snapshot);
 	}
 	table_endscan(scan);
 	UnregisterSnapshot(snapshot);
+	if (again)
+	{
+		CommandCounterIncrement();
+		goto rescan;
+	}
 	ExecDropSingleTupleTableSlot(fromslot);
 
 	return moved;
@@ -13678,7 +13708,13 @@ AttachPartitionHistory(List **wqueue, Relation partrel, List *partitions,
 
 	histrel = table_open(versioning->svhistrelid, AccessExclusiveLock);
 	CheckAlterTableIsSafe(histrel);
-	roothistrel = table_open(rootversioning.svhistrelid, RowExclusiveLock);
+
+	/*
+	 * Others can write to the other partitions, but wait until they are done
+	 * with the history.  They don't know our rows, and we have to know theirs
+	 * when we compare the keys.
+	 */
+	roothistrel = table_open(rootversioning.svhistrelid, ShareRowExclusiveLock);
 
 	/*
 	 * If the partition had rows already when it got system versioning, their
@@ -27432,6 +27468,7 @@ validatePartitionedIndex(Relation partedIdx, Relation partedTbl)
 		Relation	idxRel;
 		HeapTuple	indTup;
 		Form_pg_index indexForm;
+		bool		wasvalid;
 
 		idxRel = table_open(IndexRelationId, RowExclusiveLock);
 		indTup = SearchSysCacheCopy1(INDEXRELID,
@@ -27441,6 +27478,7 @@ validatePartitionedIndex(Relation partedIdx, Relation partedTbl)
 				 RelationGetRelid(partedIdx));
 		indexForm = (Form_pg_index) GETSTRUCT(indTup);
 
+		wasvalid = indexForm->indisvalid;
 		indexForm->indisvalid = true;
 		updated = true;
 
@@ -27448,6 +27486,13 @@ validatePartitionedIndex(Relation partedIdx, Relation partedTbl)
 
 		table_close(idxRel, RowExclusiveLock);
 		heap_freetuple(indTup);
+
+		if (!wasvalid &&
+			partedTbl->rd_rel->relversioning == RELVERSIONING_CURRENT)
+		{
+			CommandCounterIncrement();
+			CheckNewHistoryKey(RelationGetRelid(partedIdx));
+		}
 	}
 
 	/*

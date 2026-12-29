@@ -649,7 +649,8 @@ vacuum(List *relations, const VacuumParams *params, BufferAccessStrategy bstrate
 				}
 
 				analyze_rel(vrel->oid, vrel->relation, params,
-							vrel->va_cols, in_outer_xact, bstrategy);
+							vrel->va_cols, in_outer_xact, bstrategy,
+							ShareUpdateExclusiveLock);
 
 				if (use_own_xacts)
 				{

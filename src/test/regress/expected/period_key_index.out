@@ -662,6 +662,20 @@ EXPLAIN (COSTS OFF) SELECT x FROM pk8
    Filter: ((p && '[2020-01-01,2022-01-01)'::daterange) AND (p @> '2021-05-15'::date))
 (4 rows)
 
+-- one that needs the same row of the other table as the scalar key is as good
+EXPLAIN (COSTS OFF) SELECT x FROM (VALUES (5, date '2021-05-15'), (6, '2021-05-16')) AS o (n, d)
+  JOIN LATERAL (SELECT x FROM pk8 WHERE id = o.n AND p && daterange('2020-01-01', '2022-01-01')
+    AND p @> o.d) s ON true;
+                                         QUERY PLAN                                          
+---------------------------------------------------------------------------------------------
+ Nested Loop
+   ->  Values Scan on "*VALUES*"
+   ->  Index Scan Backward using pk8_pkey on pk8
+         Index Cond: (id = "*VALUES*".column1)
+         Overlap Cond: (p @> "*VALUES*".column2)
+         Filter: ((p && '[2020-01-01,2022-01-01)'::daterange) AND (p @> "*VALUES*".column2))
+(6 rows)
+
 -- No row overlaps a null
 SELECT * FROM (VALUES (1, NULL::daterange), (2, '[2020-01-15,2020-01-16)'), (3, NULL)) AS o (n, r)
   LEFT JOIN LATERAL (SELECT x FROM pk8 WHERE id = 1 AND p && o.r OFFSET 0) s ON true;

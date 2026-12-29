@@ -1,0 +1,31 @@
+Parsed test spec with 2 sessions
+
+starting permutation: fkdel2 b1 touch1 upd2 upd1 del1 c1 detach2 ins2 b1 deltwo1 fkdeltwo2 deltwo2 upd1 c1 orphans2
+step fkdel2: DELETE FROM fk WHERE id = 10;
+step b1: BEGIN;
+step touch1: INSERT INTO pk1 VALUES (90);
+step upd2: SELECT FROM pg_sleep(0.01); UPDATE pk1 SET x = 's2' WHERE id = 3;
+step upd1: UPDATE pk1 SET x = 's1' WHERE id = 3;
+step del1: DELETE FROM pk1 WHERE id = 1;
+step c1: COMMIT;
+step detach2: 
+  ALTER TABLE pk DETACH PARTITION pk1;
+  CREATE TABLE pk1new PARTITION OF pk FOR VALUES FROM (1) TO (100);
+
+step ins2: INSERT INTO pk VALUES (2, 'new');
+step b1: BEGIN;
+step deltwo1: DELETE FROM pk1 WHERE id = 2;
+step fkdeltwo2: SELECT FROM pg_sleep(0.01); DELETE FROM fk WHERE id = 20;
+step deltwo2: SELECT FROM pg_sleep(0.01); UPDATE pk1 SET x = 's2' WHERE id = 3; DELETE FROM pk WHERE id = 2;
+step upd1: UPDATE pk1 SET x = 's1' WHERE id = 3;
+step c1: COMMIT;
+ERROR:  could not serialize access due to a later change in system time
+step orphans2: 
+  SELECT count(*) FROM fk_history f JOIN pk1_history p ON f.pid = p.id
+    WHERE f.sys_end > p.sys_end;
+
+count
+-----
+    0
+(1 row)
+

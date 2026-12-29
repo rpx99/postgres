@@ -199,6 +199,8 @@ typedef struct RI_QueryKey
 {
 	Oid			constr_id;		/* OID of pg_constraint entry */
 	int32		constr_queryno; /* query type ID, see RI_PLAN_XXX above */
+	Oid			hist_relid;		/* history table that the query looks at, or
+								 * InvalidOid if none */
 } RI_QueryKey;
 
 /*
@@ -868,7 +870,13 @@ ri_CheckLaterFk(TriggerData *trigdata)
 		nulls[nargs++] = ' ';
 	}
 
+	/*
+	 * A table gets another history table when it is attached or detached as a
+	 * partition.  The constraint stays the same then, and the old history table
+	 * can live on as the one of another table.
+	 */
 	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_LATER_FK);
+	qkey.hist_relid = RelationGetRelid(hist_rel);
 
 	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
 	{
@@ -978,7 +986,9 @@ ri_RemovalTime(const RI_ConstraintInfo *riinfo, Relation pk_rel,
 		elog(ERROR, "cache lookup failed for system-time period");
 	hist_rel = table_open(versioning.svhistrelid, AccessShareLock);
 
+	/* The history table isn't always the same, see ri_CheckLaterFk() */
 	ri_BuildQueryKey(&qkey, riinfo, RI_PLAN_REMOVED_PK);
+	qkey.hist_relid = RelationGetRelid(hist_rel);
 
 	if ((qplan = ri_FetchPreparedPlan(&qkey)) == NULL)
 	{
@@ -3485,6 +3495,9 @@ ri_BuildQueryKey(RI_QueryKey *key, const RI_ConstraintInfo *riinfo,
 	else
 		key->constr_id = riinfo->constraint_id;
 	key->constr_queryno = constr_queryno;
+
+	/* The caller has to fill it in if it applies */
+	key->hist_relid = InvalidOid;
 }
 
 /*

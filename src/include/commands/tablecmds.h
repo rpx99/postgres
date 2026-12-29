@@ -91,7 +91,7 @@ extern void find_composite_type_dependencies(Oid typeOid,
 extern const char *GetGeneratedKindName(char attgenerated);
 
 extern bool AddHistoryKeyIndex(Relation rel, Oid indexoid, bool skip_build,
-							   bool rewrite);
+							   bool defer_check);
 
 extern void CopyHistoryReplicaIdentity(Oid histrelid, Oid partrelid);
 

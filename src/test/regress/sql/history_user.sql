@@ -226,7 +226,8 @@ SELECT clear_history();
 INSERT INTO ord VALUES (1, 'a'), (2, 'a');
 DELETE FROM ord WHERE id = 1;
 ERASE FROM ord WHERE id = 2;
-REDACT HISTORY ord (status, usr, op) WHERE id = 1;
+REDACT HISTORY ord (status, usr, op) WHERE id = 1;	-- error
+REDACT HISTORY ord (status, usr) WHERE id = 1;
 SELECT id, status, usr, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
 SELECT * FROM pg_check_versioning('ord');
 
@@ -254,6 +255,43 @@ INSERT INTO ord (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (5, '2020-02-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
 INSERT INTO ord (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (1, '2020-02-10 00:00:00+00', '2020-02-11 00:00:00+00');	-- error
+-- the operation has to fit the system time
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'I', '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, NULL, '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'D', '2020-01-01 00:00:00+00', '2020-02-01 00:00:00+00');	-- error
+INSERT INTO ord (id, op, sys_start) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'D', '2020-01-01 00:00:00+00');	-- error
+-- a row can't be deleted while a version of it goes on
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'D', '2020-02-10 00:00:00+00', '2020-02-10 00:00:00+00');	-- error
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (5, 'D', '2020-01-10 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-01 00:00:00+00', '2020-01-20 00:00:00+00');	-- error
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (5, 'D', '2020-01-10 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-01 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-10 00:00:00+00', '2020-01-20 00:00:00+00');
+SELECT * FROM pg_check_versioning('ord');
+-- without the import, only a check can find that
+CREATE TABLE opchk (id int PRIMARY KEY, op text GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+ALTER TABLE opchk DROP SYSTEM VERSIONING KEEP HISTORY;
+INSERT INTO opchk_history (id, op, sys_start, sys_end)
+  VALUES (6, 'I', '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+UPDATE opchk_history SET op = 'D';
+INSERT INTO opchk_history (id, op, sys_start, sys_end)
+  VALUES (6, 'D', '2020-01-01 00:00:00+00', '2020-02-01 00:00:00+00');
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+UPDATE opchk_history SET op = 'I', sys_start = '2019-12-01 00:00:00+00' WHERE sys_start < sys_end;
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+UPDATE opchk_history SET sys_start = '2020-01-01 00:00:00+00' WHERE op = 'I';
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);
+SELECT * FROM pg_check_versioning('opchk');
+DROP TABLE opchk;
 
 --
 -- Definition

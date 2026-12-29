@@ -431,7 +431,8 @@ extern void parallel_vacuum_main(dsm_segment *seg, shm_toc *toc);
 /* in commands/analyze.c */
 extern void analyze_rel(Oid relid, RangeVar *relation,
 						const VacuumParams *params, List *va_cols, bool in_outer_xact,
-						BufferAccessStrategy bstrategy);
+						BufferAccessStrategy bstrategy,
+						LOCKMODE lockmode);
 extern bool attribute_is_analyzable(Relation onerel, int attnum, Form_pg_attribute attr,
 									int *p_attstattarget);
 extern HeapTuple build_statistic_tuple(Oid relid, int attnum, bool inh,
