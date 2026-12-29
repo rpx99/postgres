@@ -195,7 +195,7 @@ Die beiden Neuerungen entstanden getrennt und wurden dann zusammengeführt. Füh
    PATH="$INST/bin:$PATH" bash befunde/runde-7/last.sh 5588
    ```
 
-4. Suche danach in `/tmp/review7.log` nach `TRAP`, `PANIC`, `WARNING`, `terminated by signal` und `XX000`.
+4. Suche danach in `/tmp/review7.log` nach `TRAP`, `PANIC`, `WARNING`, `terminated by signal` und `XX000`. Die Warnung `system time adjusted to` gehört zu `TIME CONFLICT ADJUST` und ist normal.
 
 ## Bekannt: kein Befund
 
