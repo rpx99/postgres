@@ -31,6 +31,7 @@
 #include "catalog/pg_system_versioning.h"
 #include "catalog/pg_versioning_gap.h"
 #include "miscadmin.h"
+#include "storage/lmgr.h"
 #include "utils/builtins.h"
 #include "utils/fmgroids.h"
 #include "utils/inval.h"
@@ -291,16 +292,24 @@ SetSystemVersioningNotValid(Oid relid)
 {
 	Relation	pg_system_versioning;
 	HeapTuple	tuple;
+	Form_pg_system_versioning form;
 
 	pg_system_versioning = table_open(SystemVersioningRelationId,
 									  RowExclusiveLock);
+
+	/* Somebody else can do the same because of another partition */
+	LockDatabaseObject(SystemVersioningRelationId, relid, 0, ExclusiveLock);
 
 	tuple = SearchSysCacheCopy1(SYSVERRELID, ObjectIdGetDatum(relid));
 	if (!HeapTupleIsValid(tuple))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
 			 relid);
-	((Form_pg_system_versioning) GETSTRUCT(tuple))->svvalid = false;
-	CatalogTupleUpdate(pg_system_versioning, &tuple->t_self, tuple);
+	form = (Form_pg_system_versioning) GETSTRUCT(tuple);
+	if (form->svvalid)
+	{
+		form->svvalid = false;
+		CatalogTupleUpdate(pg_system_versioning, &tuple->t_self, tuple);
+	}
 
 	heap_freetuple(tuple);
 	table_close(pg_system_versioning, RowExclusiveLock);

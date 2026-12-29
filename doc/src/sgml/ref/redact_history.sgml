@@ -77,11 +77,13 @@ COMMIT;
     <term><replaceable class="parameter">column_name</replaceable></term>
     <listitem>
      <para>
-      The name of a column to be set to null.  That can be a column that was
-      dropped from the table with <literal>KEEP HISTORY</literal>, too.  It can't
+      The name of a column to be set to null. That can be a column that was
+      dropped from the table with <literal>KEEP HISTORY</literal>, too. It can't
       be a column of the primary key or of a period, because without them an old
-      version would be meaningless.  Virtual generated columns follow the
-      columns that they are computed from.  Stored generated columns must be
+      version would be meaningless. The same goes for the operation column if
+      the table has the option <literal>ON DELETE ADD EXTRA ROW</literal>, since
+      it marks the extra rows for deletions. Virtual generated columns follow
+      the columns that they are computed from. Stored generated columns must be
       listed if they are computed from another column in the list.
      </para>
     </listitem>

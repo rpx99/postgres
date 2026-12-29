@@ -32,7 +32,9 @@
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "access/tableam.h"
+#include "catalog/index.h"
 #include "catalog/namespace.h"
+#include "catalog/partition.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_period.h"
 #include "catalog/pg_system_versioning.h"
@@ -84,6 +86,7 @@ typedef struct OpenVersion
 {
 	Oid			relid;
 	ItemPointerData tid;
+	TimestampTz start;
 	TimestampTz end;
 	Datum		range;
 } OpenVersion;
@@ -92,6 +95,7 @@ static void StartChecks(HistoryCheck *check);
 static void FinishChecks(HistoryCheck *check);
 static void RunChecks(HistoryCheck *check, bool keys);
 static bool IsHistoryEmpty(Relation histrel);
+static bool NeedsKeyCheck(Relation index);
 static void CheckRows(HistoryCheck *check, const char *problem,
 					  const char *relname, const char *condition);
 static void CheckKey(HistoryCheck *check, Relation rel, Relation index);
@@ -157,6 +161,107 @@ HistoryMatchesKey(Relation rel, Oid histrelid, Oid indexoid)
 	index_close(index, NoLock);
 
 	return !check.found;
+}
+
+/*
+ * InvalidHistoryKeys
+ *		Return the unique indexes of a table that don't enforce their keys, but
+ *		would have to look at the history if they did.
+ *
+ * They are left behind by a failed CREATE INDEX CONCURRENTLY.  Whoever makes
+ * them valid must call CheckNewHistoryKey() then.
+ */
+List *
+InvalidHistoryKeys(Relation rel)
+{
+	List	   *result = NIL;
+
+	if (rel->rd_rel->relversioning != RELVERSIONING_CURRENT)
+		return NIL;
+
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		Relation	index;
+
+		if (get_index_isvalid(indexoid))
+			continue;
+		index = index_open(indexoid, AccessShareLock);
+		if (IndexHasHistoryKey(index))
+			result = lappend_oid(result, indexoid);
+		index_close(index, NoLock);
+	}
+
+	return result;
+}
+
+/*
+ * CheckNewHistoryKey
+ *		Check the old versions of rows when a unique index becomes valid.
+ *
+ * Those who write to the table must have started to use the index before, with
+ * all of their transactions, so that they look for conflicts with the history
+ * on their own.  We find what was there earlier.
+ */
+void
+CheckNewHistoryKey(Oid indexoid)
+{
+	Oid			relid = IndexGetRelation(indexoid, true);
+	Relation	rel;
+	FormData_pg_system_versioning versioning;
+
+	if (!OidIsValid(relid))
+		return;					/* there was nothing to reindex */
+	rel = table_open(relid, AccessShareLock);
+
+	if (rel->rd_rel->relversioning == RELVERSIONING_CURRENT &&
+		GetSystemVersioning(relid, &versioning) &&
+		versioning.svvalid &&
+		!HistoryMatchesKey(rel, versioning.svhistrelid, indexoid))
+		SetSystemVersioningNotValid(versioning.svrelid);
+	table_close(rel, NoLock);
+}
+
+/*
+ * NeedsKeyCheck
+ *		Does the history have to satisfy the constraint of this index?
+ *
+ * An invalid one doesn't enforce anything.  It's enough to check an index of a
+ * partitioned table once, not again for each partition.
+ */
+static bool
+NeedsKeyCheck(Relation index)
+{
+	if (!index->rd_index->indisvalid || !IndexHasHistoryKey(index))
+		return false;
+
+	return !index->rd_rel->relispartition ||
+		!get_index_isvalid(get_partition_parent(RelationGetRelid(index), false));
+}
+
+/*
+ * HistorySatisfiesKeys
+ *		Do the versions of all rows of a table satisfy all constraints that the
+ *		indexes of this table enforce?
+ */
+bool
+HistorySatisfiesKeys(Relation rel, Oid histrelid)
+{
+	bool		result = true;
+
+	foreach_oid(indexoid, RelationGetIndexList(rel))
+	{
+		Relation	index = index_open(indexoid, AccessShareLock);
+		bool		needed = NeedsKeyCheck(index);
+
+		index_close(index, NoLock);
+		if (needed && !HistoryMatchesKey(rel, histrelid, indexoid))
+		{
+			result = false;
+			break;
+		}
+	}
+
+	return result;
 }
 
 /*
@@ -312,6 +417,29 @@ RunChecks(HistoryCheck *check, bool keys)
 	CheckRows(check, "start of system time is not less than its end",
 			  check->histname, cond.data);
 
+	/* Only such a row has the operation for a deletion */
+	for (int i = 0; i < RelationGetDescr(rel)->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(RelationGetDescr(rel), i);
+		const char *name = quote_identifier(NameStr(att->attname));
+
+		if (att->attisdropped ||
+			att->attgenerated != ATTRIBUTE_GENERATED_OPERATION)
+			continue;
+		resetStringInfo(&cond);
+		appendStringInfo(&cond, "(%s = %s) <> "
+						 "(%s IS NOT NULL AND %s::pg_catalog.text OPERATOR(pg_catalog.=) '%c' COLLATE pg_catalog.\"C\")",
+						 check->startcol, check->endcol,
+						 name, name, CHANGE_OPERATION_DELETE);
+		CheckRows(check, "operation does not match system time",
+				  check->histname, cond.data);
+		resetStringInfo(&cond);
+		appendStringInfo(&cond, "%s::pg_catalog.text OPERATOR(pg_catalog.=) '%c' COLLATE pg_catalog.\"C\"",
+						 name, CHANGE_OPERATION_DELETE);
+		CheckRows(check, "operation does not match system time",
+				  check->relname, cond.data);
+	}
+
 	resetStringInfo(&cond);
 	appendStringInfo(&cond, "%s > (SELECT pg_catalog.clock_timestamp())",
 					 check->endcol);
@@ -347,7 +475,7 @@ RunChecks(HistoryCheck *check, bool keys)
 	{
 		Relation	index = index_open(indexoid, AccessShareLock);
 
-		if (IndexHasHistoryKey(index))
+		if (NeedsKeyCheck(index))
 			CheckKey(check, rel, index);
 		index_close(index, NoLock);
 	}
@@ -366,7 +494,7 @@ RunChecks(HistoryCheck *check, bool keys)
 		{
 			Relation	index = index_open(indexoid, AccessShareLock);
 
-			if (!index->rd_rel->relispartition && IndexHasHistoryKey(index))
+			if (NeedsKeyCheck(index))
 				CheckKey(check, partrel, index);
 			index_close(index, NoLock);
 		}
@@ -485,10 +613,6 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 		relname = psprintf("ONLY %s", relname);
 	initStringInfo(&histcond);
 	appendStringInfoString(&histcond, cond.data);
-	if (check->extrarow)
-		appendStringInfo(&histcond, "%s %s <> %s",
-						 histcond.len > 0 ? " AND" : " WHERE",
-						 check->startcol, check->endcol);
 	if (rel->rd_rel->relispartition)
 	{
 		Expr	   *partqual = get_partition_qual_relid(RelationGetRelid(rel));
@@ -534,6 +658,7 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 			Datum		values[6];
 			bool		nulls[6];
 			TimestampTz start;
+			bool		isextra;
 			MemoryContext oldcontext;
 			OpenVersion *version;
 
@@ -546,6 +671,9 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 			}
 
 			start = DatumGetTimestampTz(values[2]);
+
+			/* The extra row for a deletion isn't a version */
+			isextra = !nulls[3] && DatumGetTimestampTz(values[3]) == start;
 			foreach_ptr(OpenVersion, other, open)
 			{
 				if (other->end <= start)
@@ -556,6 +684,8 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 					pfree(other);
 					continue;
 				}
+				if (isextra && other->start == start)
+					continue;
 				if (rangeattno == InvalidAttrNumber ||
 					DatumGetBool(FunctionCall2(&overlaps, values[4],
 											   other->range)))
@@ -565,10 +695,14 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 								  other->relid, &other->tid);
 			}
 
+			if (isextra)
+				continue;
+
 			oldcontext = MemoryContextSwitchTo(keycontext);
 			version = palloc0_object(OpenVersion);
 			version->relid = DatumGetObjectId(values[0]);
 			version->tid = *DatumGetItemPointer(values[1]);
+			version->start = start;
 			version->end = DatumGetTimestampTz(values[3]);
 			if (rangeattno != InvalidAttrNumber)
 				version->range = datumCopy(values[4], typbyval, typlen);

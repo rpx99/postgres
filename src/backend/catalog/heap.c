@@ -3915,6 +3915,40 @@ CopyStatistics(Oid fromrelid, Oid torelid)
 }
 
 /*
+ * LockStatistics --- lock the statistics of a table and its indexes
+ *
+ * For most tables, whoever changes statistics holds ShareUpdateExclusiveLock
+ * on the table, and that's enough.  But a change of the history of a
+ * system-versioned table also replaces statistics, at the end of a transaction
+ * that has a weaker lock and can't get that one without the risk of deadlocks.
+ * So these tables have a separate lock, which is held until the end of the
+ * transaction.
+ *
+ * Returns false if "nowait" is true and somebody else holds the lock.
+ */
+bool
+LockStatistics(Oid relid, bool nowait)
+{
+	HeapTuple	tuple;
+	char		relversioning;
+
+	tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	if (!HeapTupleIsValid(tuple))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+	relversioning = ((Form_pg_class) GETSTRUCT(tuple))->relversioning;
+	ReleaseSysCache(tuple);
+
+	if (relversioning == RELVERSIONING_NONE)
+		return true;
+
+	if (nowait)
+		return ConditionalLockDatabaseObject(StatisticRelationId, relid, 0,
+											 ExclusiveLock);
+	LockDatabaseObject(StatisticRelationId, relid, 0, ExclusiveLock);
+	return true;
+}
+
+/*
  * RemoveStatistics --- remove entries in pg_statistic for a rel or column
  *
  * If attnum is zero, remove all entries for rel; else remove only the one(s)

@@ -93,6 +93,12 @@ extern void ExecVersioningRecheckKey(Relation rel, Relation index,
 extern void ExecVersioningCountChange(ResultRelInfo *resultRelInfo,
 									  EState *estate, ItemPointer tupleid);
 extern void ExecVersioningFlush(EState *estate);
+extern void ExecVersioningFlushPending(void);
+extern void AtEOXact_Versioning(bool isCommit);
+extern void AtEOSubXact_Versioning(bool isCommit, int nestlevel);
+extern void ExecVersioningCheckGivenOperation(ResultRelInfo *resultRelInfo,
+											  TupleTableSlot *slot,
+											  bool extrarow);
 extern void ExecVersioningClose(EState *estate);
 
 #endif							/* EXECVERSIONING_H */

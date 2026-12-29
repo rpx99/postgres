@@ -839,6 +839,7 @@ RemoveStatisticsById(Oid statsOid)
 	 * DROP STATISTICS) from removing the row concurrently.
 	 */
 	rel = table_open(relid, ShareUpdateExclusiveLock);
+	LockStatistics(relid, false);
 
 	RemoveStatisticsDataById(statsOid, true);
 	RemoveStatisticsDataById(statsOid, false);

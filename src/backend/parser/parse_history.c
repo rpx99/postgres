@@ -110,6 +110,8 @@ transformHistoryStmt(ParseState *pstate, HistoryStmt *stmt)
 
 	rel = openVersionedTable(pstate, stmt);
 	histrelid = GetHistoryTable(RelationGetRelid(rel));
+	if (stmt->command == HISTORY_CMD_REDACT)
+		LockCurrentPartitions(RelationGetRelid(rel));
 
 	change = makeNode(HistoryChange);
 	change->command = stmt->command;
@@ -521,6 +523,20 @@ checkRedactedColumn(ParseState *pstate, Relation rel, AttrNumber attnum,
 				 errmsg("cannot redact virtual generated column \"%s\"",
 						NameStr(att->attname)),
 				 errhint("Redact the columns it is computed from.")));
+
+	/* The mark of these rows tells that they aren't versions */
+	if (att->attgenerated == ATTRIBUTE_GENERATED_OPERATION)
+	{
+		FormData_pg_system_versioning versioning;
+
+		if (GetSystemVersioning(RelationGetRelid(rel), &versioning) &&
+			versioning.svextrarow)
+			ereport(ERROR,
+					(errcode(ERRCODE_INVALID_COLUMN_REFERENCE),
+					 errmsg("cannot redact column \"%s\" because it marks the extra rows for deletions",
+							NameStr(att->attname)),
+					 parser_errposition(pstate, location)));
+	}
 
 	pkindex = RelationGetPrimaryKeyIndex(rel, true);
 	if (OidIsValid(pkindex))

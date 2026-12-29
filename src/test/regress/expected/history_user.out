@@ -447,12 +447,16 @@ SELECT clear_history();
 INSERT INTO ord VALUES (1, 'a'), (2, 'a');
 DELETE FROM ord WHERE id = 1;
 ERASE FROM ord WHERE id = 2;
-REDACT HISTORY ord (status, usr, op) WHERE id = 1;
+REDACT HISTORY ord (status, usr, op) WHERE id = 1;	-- error
+ERROR:  cannot redact column "op" because it marks the extra rows for deletions
+LINE 1: REDACT HISTORY ord (status, usr, op) WHERE id = 1;
+                                         ^
+REDACT HISTORY ord (status, usr) WHERE id = 1;
 SELECT id, status, usr, op, version FROM ord_all ORDER BY id, sys_end, sys_start;
  id | status | usr | op | version 
 ----+--------+-----+----+---------
-  1 |        |     |    | old
-  1 |        |     |    | deleted
+  1 |        |     | I  | old
+  1 |        |     | D  | deleted
 (2 rows)
 
 SELECT * FROM pg_check_versioning('ord');
@@ -506,6 +510,65 @@ INSERT INTO ord (id, sys_start, sys_end) OVERRIDING SYSTEM VALUE
   VALUES (1, '2020-02-10 00:00:00+00', '2020-02-11 00:00:00+00');	-- error
 ERROR:  system time of a row for table "ord" overlaps that of another version with the same key
 DETAIL:  The row has a system time from 2020-02-09 16:00:00-08 to 2020-02-10 16:00:00-08, and the other version one from 2020-01-31 16:00:00-08 to 2020-02-29 16:00:00-08.
+-- the operation has to fit the system time
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'I', '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
+ERROR:  row that starts and ends at the same system time must have operation "D" in column "op"
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, NULL, '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');	-- error
+ERROR:  row that starts and ends at the same system time must have operation "D" in column "op"
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'D', '2020-01-01 00:00:00+00', '2020-02-01 00:00:00+00');	-- error
+ERROR:  operation "D" in column "op" is only possible for a row that starts and ends at the same system time
+INSERT INTO ord (id, op, sys_start) OVERRIDING SYSTEM VALUE
+  VALUES (5, 'D', '2020-01-01 00:00:00+00');	-- error
+ERROR:  operation "D" in column "op" is only possible for a row that starts and ends at the same system time
+-- a row can't be deleted while a version of it goes on
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE
+  VALUES (1, 'D', '2020-02-10 00:00:00+00', '2020-02-10 00:00:00+00');	-- error
+ERROR:  system time of a row for table "ord" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-02-09 16:00:00-08 to 2020-02-09 16:00:00-08, and the other version one from 2020-01-31 16:00:00-08 to 2020-02-29 16:00:00-08.
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (5, 'D', '2020-01-10 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-01 00:00:00+00', '2020-01-20 00:00:00+00');	-- error
+ERROR:  system time of a row for table "ord" overlaps that of another version with the same key
+DETAIL:  The row has a system time from 2020-01-09 16:00:00-08 to 2020-01-09 16:00:00-08, and the other version one from 2019-12-31 16:00:00-08 to 2020-01-19 16:00:00-08.
+INSERT INTO ord (id, op, sys_start, sys_end) OVERRIDING SYSTEM VALUE VALUES
+  (5, 'D', '2020-01-10 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-01 00:00:00+00', '2020-01-10 00:00:00+00'),
+  (5, 'I', '2020-01-10 00:00:00+00', '2020-01-20 00:00:00+00');
+SELECT * FROM pg_check_versioning('ord');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+-- without the import, only a check can find that
+CREATE TABLE opchk (id int PRIMARY KEY, op text GENERATED ALWAYS AS (DATA CHANGE OPERATION))
+  WITH SYSTEM VERSIONING (ON DELETE ADD EXTRA ROW);
+ALTER TABLE opchk DROP SYSTEM VERSIONING KEEP HISTORY;
+INSERT INTO opchk_history (id, op, sys_start, sys_end)
+  VALUES (6, 'I', '2020-01-01 00:00:00+00', '2020-01-01 00:00:00+00');
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  history table "opchk_history" cannot be the history of table "opchk"
+DETAIL:  Row (0,1) of table "opchk_history": operation does not match system time.
+UPDATE opchk_history SET op = 'D';
+INSERT INTO opchk_history (id, op, sys_start, sys_end)
+  VALUES (6, 'D', '2020-01-01 00:00:00+00', '2020-02-01 00:00:00+00');
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  history table "opchk_history" cannot be the history of table "opchk"
+DETAIL:  Row (0,3) of table "opchk_history": operation does not match system time.
+UPDATE opchk_history SET op = 'I', sys_start = '2019-12-01 00:00:00+00' WHERE sys_start < sys_end;
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  history table "opchk_history" cannot be the history of table "opchk"
+DETAIL:  Row (0,2) of table "opchk_history" and row (0,4) of table "opchk_history": same key at the same system time.
+UPDATE opchk_history SET sys_start = '2020-01-01 00:00:00+00' WHERE op = 'I';
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);
+SELECT * FROM pg_check_versioning('opchk');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+DROP TABLE opchk;
 --
 -- Definition
 --

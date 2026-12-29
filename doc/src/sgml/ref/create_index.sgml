@@ -702,7 +702,10 @@ Indexes:
     If the table has <link linkend="ddl-system-versioning">system
     versioning</link>, a unique index comes with an index of the history table.
     That one is not built concurrently, so changes of rows have to wait
-    while the history table is scanned.
+    while the history table is scanned.  At the end, the command checks whether
+    the old versions of the rows satisfy the constraint, too.  If they don't,
+    that is not an error, see <structfield>svvalid</structfield> in <xref
+    linkend="catalog-pg-system-versioning"/>.
    </para>
 
    <para>

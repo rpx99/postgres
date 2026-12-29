@@ -1,4 +1,4 @@
-Parsed test spec with 2 sessions
+Parsed test spec with 3 sessions
 
 starting permutation: s1b s1del s2b s2none s1c s1b s1lock s2time s1upd s1c s2c show
 set_config
@@ -348,3 +348,77 @@ step s1part: DELETE FROM part WHERE id = 1;
 step s2move: UPDATE part SET id = 99; <waiting ...>
 step s1c: COMMIT;
 step s2move: <... completed>
+
+starting permutation: s2b s2fix s1rep s1b s1repdel s2rep s1c s2adjusted s2c
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1rep: UPDATE rep SET x = 20 WHERE id = 1;
+step s1b: BEGIN;
+step s1repdel: DELETE FROM rep; DELETE FROM repsrc;
+step s2rep: INSERT INTO rep SELECT id, '2020-01-01', '2021-01-01', x FROM repsrc ON OVERLAP REPLACE; <waiting ...>
+step s1c: COMMIT;
+step s2rep: <... completed>
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+f       
+(1 row)
+
+step s2c: COMMIT;
+
+starting permutation: s2b s2fix s1rep s2rep s2adjusted s2c
+set_config
+----------
+          
+(1 row)
+
+step s2b: BEGIN;
+step s2fix: INSERT INTO uniq VALUES (99, 'Z');
+step s1rep: UPDATE rep SET x = 20 WHERE id = 1;
+step s2rep: INSERT INTO rep SELECT id, '2020-01-01', '2021-01-01', x FROM repsrc ON OVERLAP REPLACE;
+step s2adjusted: SELECT pg_system_time() > sys_start AS adjusted FROM uniq WHERE id = 99;
+adjusted
+--------
+t       
+(1 row)
+
+step s2c: COMMIT;
+
+starting permutation: s1b s1late2 s3b s3gate s2gate s1c s1late1 s3c s2late
+set_config
+----------
+          
+(1 row)
+
+step s1b: BEGIN;
+step s1late2: DELETE FROM late WHERE id = 2;
+step s3b: BEGIN;
+step s3gate: SELECT * FROM gate FOR UPDATE;
+id
+--
+ 1
+(1 row)
+
+step s2gate: 
+  DO $$
+  BEGIN
+    UPDATE late SET x = x + 1 WHERE id = 2;
+    PERFORM FROM gate FOR UPDATE;
+    INSERT INTO late VALUES (1, '2020-01-01', '2021-01-01', 99);
+  END $$;
+ <waiting ...>
+step s1c: COMMIT;
+step s1late1: DELETE FROM late WHERE id = 1;
+step s3c: COMMIT;
+step s2gate: <... completed>
+step s2late: SELECT id, x FROM late ORDER BY id;
+id| x
+--+--
+ 1|99
+(1 row)
+

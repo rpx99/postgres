@@ -3258,13 +3258,15 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
        <para>
         Checks the rows of a table with system versioning and its history, and
         returns a row for each problem: a row whose system time doesn't start
-        before it ends, or is in the future, and two versions with the same
-        primary key or unique key at the same time.  Rows are identified by
-        table and <structfield>ctid</structfield>.  No result means that
-        everything is fine.  Versions that are older than a constraint can
+        before it ends, or is in the future, one whose <link
+        linkend="ddl-system-versioning-user">operation</link> doesn't fit its
+        system time, and two versions with the same primary key or unique key at
+        the same time. Unique indexes that aren't valid don't count. Rows are
+        identified by table and <structfield>ctid</structfield>. No result means
+        that everything is fine. Versions that are older than a constraint can
         contradict it, and time conflicts that aren't detected can lead to that
-        as well, see <xref linkend="ddl-system-versioning-limitations"/>.  The
-        function sorts all versions once per key, so it can take a while.  It
+        as well, see <xref linkend="ddl-system-versioning-limitations"/>. The
+        function sorts all versions once per key, so it can take a while. It
         needs the <literal>MAINTAIN</literal> privilege on the table.
        </para></entry>
       </row>

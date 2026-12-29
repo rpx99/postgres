@@ -1345,6 +1345,266 @@ CREATE TEMP TABLE sv_like10 (LIKE sv_like5 INCLUDING VERSIONING) ON COMMIT DELET
 ERROR:  system versioning is not supported for tables with ON COMMIT DELETE ROWS
 DROP TABLE sv_like, sv_like2, sv_like3, sv_like4, sv_like5, sv_like6, sv_like7, sv_like8;
 --
+-- Functions that are called while the command is running see the old versions
+-- of the rows it has changed so far
+--
+CREATE TABLE sv_nest (id int PRIMARY KEY, x text) WITH SYSTEM VERSIONING;
+INSERT INTO sv_nest SELECT i, 'a' FROM generate_series(1, 4) i;
+CREATE FUNCTION sv_nest_count() RETURNS bigint LANGUAGE sql VOLATILE AS
+  $$ SELECT count(*) FROM sv_nest FOR SYSTEM_TIME ALL $$;
+UPDATE sv_nest SET x = sv_nest_count();
+SELECT id, x FROM sv_nest ORDER BY id;
+ id | x 
+----+---
+  1 | 4
+  2 | 5
+  3 | 6
+  4 | 7
+(4 rows)
+
+UPDATE sv_nest SET x = 'b' WHERE sv_nest_count() % 2 = 0;
+SELECT id, x FROM sv_nest ORDER BY id;
+ id | x 
+----+---
+  1 | b
+  2 | 5
+  3 | 6
+  4 | 7
+(4 rows)
+
+-- the history is written with the resources of the outer command
+CREATE FUNCTION sv_nest_cursor() RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  n int := 0;
+  c CURSOR FOR SELECT * FROM sv_nest FOR SYSTEM_TIME ALL;
+BEGIN
+  FOR r IN c LOOP n := n + 1; END LOOP;
+  RETURN n;
+END $$;
+UPDATE sv_nest SET x = sv_nest_cursor();
+SELECT id, x FROM sv_nest ORDER BY id;
+ id | x  
+----+----
+  1 | 12
+  2 | 9
+  3 | 10
+  4 | 11
+(4 rows)
+
+-- and it isn't rolled back with an inner block
+CREATE FUNCTION sv_nest_block(fail boolean) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  UPDATE sv_nest SET x = x || '+' WHERE id = 4;
+  IF fail THEN RAISE division_by_zero; END IF;
+  RETURN 'done';
+EXCEPTION WHEN division_by_zero THEN RETURN 'failed';
+END $$;
+SELECT sv_nest_count();
+ sv_nest_count 
+---------------
+            13
+(1 row)
+
+UPDATE sv_nest SET x = sv_nest_block(true) WHERE id < 4;
+SELECT sv_nest_count();
+ sv_nest_count 
+---------------
+            16
+(1 row)
+
+UPDATE sv_nest SET x = sv_nest_block(false) WHERE id < 4;
+SELECT sv_nest_count();
+ sv_nest_count 
+---------------
+            20
+(1 row)
+
+SELECT id, x FROM sv_nest ORDER BY id;
+ id |   x   
+----+-------
+  1 | done
+  2 | done
+  3 | done
+  4 | 11+++
+(4 rows)
+
+-- a command that fails takes along what it has collected
+BEGIN;
+SAVEPOINT s;
+UPDATE sv_nest SET x = 1 / (id - 3);
+ERROR:  division by zero
+ROLLBACK TO s;
+UPDATE sv_nest SET x = 'c' WHERE id = 1;
+COMMIT;
+SELECT sv_nest_count();
+ sv_nest_count 
+---------------
+            21
+(1 row)
+
+-- erase a row that the command has just changed
+CREATE FUNCTION sv_nest_erase(int) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  IF $1 = 2 THEN ERASE FROM sv_nest WHERE id = 1; END IF;
+  RETURN 'd';
+END $$;
+UPDATE sv_nest SET x = sv_nest_erase(id) WHERE id < 3;
+SELECT count(*) FROM sv_nest FOR SYSTEM_TIME ALL WHERE id = 1;
+ count 
+-------
+     0
+(1 row)
+
+SELECT * FROM pg_check_versioning('sv_nest');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+DROP FUNCTION sv_nest_count, sv_nest_cursor, sv_nest_block, sv_nest_erase;
+DROP TABLE sv_nest;
+--
+-- A unique index that isn't valid doesn't say anything about the history
+--
+CREATE TABLE sv_inv (id int PRIMARY KEY, x int, y int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_inv VALUES (1, 1, 1), (2, 1, 2);
+DELETE FROM sv_inv WHERE id = 1;
+INSERT INTO sv_inv VALUES (3, 1, 3);
+CREATE UNIQUE INDEX CONCURRENTLY sv_inv_x ON sv_inv (x);	-- error
+ERROR:  could not create unique index "sv_inv_x"
+DETAIL:  Key (x)=(1) is duplicated.
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ t
+(1 row)
+
+SELECT * FROM pg_check_versioning('sv_inv');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+UPDATE sv_inv SET x = 2 WHERE id = 3;
+ALTER TABLE sv_inv ALTER y TYPE bigint;
+SELECT indisvalid, svvalid FROM pg_index, pg_system_versioning
+  WHERE indexrelid = 'sv_inv_x'::regclass AND svrelid = 'sv_inv'::regclass;
+ indisvalid | svvalid 
+------------+---------
+ t          | f
+(1 row)
+
+SELECT problem FROM pg_check_versioning('sv_inv');
+             problem              
+----------------------------------
+ same key at the same system time
+ same key at the same system time
+(2 rows)
+
+DROP TABLE sv_inv;
+-- each way to make it valid leads to a check
+CREATE TABLE sv_inv (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_inv VALUES (1, 1), (2, 1);
+CREATE UNIQUE INDEX CONCURRENTLY sv_inv_x ON sv_inv (x);	-- error
+ERROR:  could not create unique index "sv_inv_x"
+DETAIL:  Key (x)=(1) is duplicated.
+DELETE FROM sv_inv WHERE id = 1;
+REINDEX INDEX sv_inv_x;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ f
+(1 row)
+
+DROP TABLE sv_inv;
+CREATE TABLE sv_inv (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_inv VALUES (1, 1), (2, 1);
+CREATE UNIQUE INDEX CONCURRENTLY sv_inv_x ON sv_inv (x);	-- error
+ERROR:  could not create unique index "sv_inv_x"
+DETAIL:  Key (x)=(1) is duplicated.
+DELETE FROM sv_inv WHERE id = 1;
+REINDEX TABLE sv_inv;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ f
+(1 row)
+
+DROP TABLE sv_inv;
+CREATE TABLE sv_inv (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_inv VALUES (1, 1), (2, 1);
+CREATE UNIQUE INDEX CONCURRENTLY sv_inv_x ON sv_inv (x);	-- error
+ERROR:  could not create unique index "sv_inv_x"
+DETAIL:  Key (x)=(1) is duplicated.
+DELETE FROM sv_inv WHERE id = 1;
+REINDEX INDEX CONCURRENTLY sv_inv_x;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ f
+(1 row)
+
+DROP TABLE sv_inv;
+-- it's fine if the history fits
+CREATE TABLE sv_inv (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_inv VALUES (1, 1), (2, 2);
+UPDATE sv_inv SET x = x + 1;
+CREATE UNIQUE INDEX CONCURRENTLY sv_inv_x ON sv_inv (x);
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ t
+(1 row)
+
+DELETE FROM sv_inv WHERE id = 1;
+REINDEX INDEX CONCURRENTLY sv_inv_x;
+REINDEX TABLE sv_inv;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ t
+(1 row)
+
+DROP TABLE sv_inv;
+-- the index of a partitioned table becomes valid with the last partition
+CREATE TABLE sv_inv (id int, x int) PARTITION BY RANGE (id) WITH SYSTEM VERSIONING;
+CREATE TABLE sv_inv1 PARTITION OF sv_inv FOR VALUES FROM (1) TO (10);
+INSERT INTO sv_inv VALUES (1, 1);
+CREATE UNIQUE INDEX sv_inv_id ON ONLY sv_inv (id);
+INSERT INTO sv_inv VALUES (1, 2);
+DELETE FROM sv_inv WHERE x = 1;
+SELECT svvalid FROM pg_system_versioning WHERE svrelid = 'sv_inv'::regclass;
+ svvalid 
+---------
+ t
+(1 row)
+
+SELECT * FROM pg_check_versioning('sv_inv');
+ problem | relation | row_id | other_relation | other_row_id 
+---------+----------+--------+----------------+--------------
+(0 rows)
+
+CREATE UNIQUE INDEX sv_inv1_id ON sv_inv1 (id);
+SELECT problem FROM pg_check_versioning('sv_inv');
+             problem              
+----------------------------------
+ same key at the same system time
+(1 row)
+
+ALTER INDEX sv_inv_id ATTACH PARTITION sv_inv1_id;
+SELECT indisvalid, svvalid FROM pg_index, pg_system_versioning
+  WHERE indexrelid = 'sv_inv_id'::regclass AND svrelid = 'sv_inv'::regclass;
+ indisvalid | svvalid 
+------------+---------
+ t          | f
+(1 row)
+
+SELECT problem FROM pg_check_versioning('sv_inv');
+             problem              
+----------------------------------
+ same key at the same system time
+(1 row)
+
+DROP TABLE sv_inv;
+--
 -- Dependent objects go away with the table
 --
 DROP TABLE sv_short, sv_full, sv_opts;

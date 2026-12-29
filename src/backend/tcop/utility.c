@@ -57,6 +57,7 @@
 #include "commands/vacuum.h"
 #include "commands/view.h"
 #include "commands/wait.h"
+#include "executor/execVersioning.h"
 #include "miscadmin.h"
 #include "parser/parse_utilcmd.h"
 #include "postmaster/bgwriter.h"
@@ -559,6 +560,9 @@ standard_ProcessUtility(PlannedStmt *pstmt,
 
 	/* This can recurse, so check for excessive recursion */
 	check_stack_depth();
+
+	/* If we are called from another command, let us see its old rows */
+	ExecVersioningFlushPending();
 
 	/*
 	 * If the given node tree is read-only, make a copy to ensure that parse

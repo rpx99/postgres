@@ -153,17 +153,17 @@ RenewSystemTime(TimestampTz last)
 
 /*
  * SystemTimeIsStale
- *		Was the system time assigned by an earlier statement, but not used?
+ *		Was the system time assigned already, but not used?
  *
  * If so, it's worthwhile to look for conflicts before using it, because they
- * can be avoided with RenewSystemTime().
+ * can be avoided with RenewSystemTime().  It doesn't matter whether the current
+ * statement has assigned it.  It can have been waiting for a lock since then.
  */
 bool
 SystemTimeIsStale(void)
 {
 	return XactSystemTimeUses == 0 && !XactSystemTimeTold &&
-		XactSystemTime != 0 &&
-		XactSystemTime < GetCurrentStatementStartTimestamp();
+		XactSystemTime != 0;
 }
 
 /*

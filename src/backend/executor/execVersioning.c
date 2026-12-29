@@ -18,6 +18,7 @@
  *		ExecVersioningCheckKey		check a new row against the history
  *		ExecVersioningCountChange	count rows of DELETE HISTORY and the like
  *		ExecVersioningFlush			write the old rows to the history table
+ *		ExecVersioningFlushPending	likewise, for all commands that are running
  *
  * NOTES
  *
@@ -73,6 +74,9 @@
  * the latest at the end of the statement before AFTER triggers are fired.  If
  * there are BEFORE ROW triggers or volatile functions in RETURNING, these can
  * look at the history or delete from it, so it is written before each call.
+ * Functions can be called from anywhere else, too, such as SET or WHERE.  So
+ * all backend-local rows are also written before a nested command starts, and
+ * before a subtransaction, whose rollback must not take them along.
  * The history table has neither constraints nor triggers, and the privileges
  * of the user on it don't matter.  From the point of view of transactions, it
  * is a normal table: the history goes away if the change is rolled back.
@@ -112,6 +116,7 @@
 #include "executor/executor.h"
 #include "executor/execVersioning.h"
 #include "executor/nodeModifyTable.h"
+#include "lib/ilist.h"
 #include "miscadmin.h"
 #include "storage/latch.h"
 #include "storage/lmgr.h"
@@ -122,6 +127,7 @@
 #include "utils/memutils.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
+#include "utils/resowner.h"
 #include "utils/rls.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
@@ -222,6 +228,14 @@ typedef struct ResultRelVersioning
 	HistoryTargets *history;
 	bool		has_unversioned;	/* any columns WITHOUT SYSTEM VERSIONING? */
 
+	/* for ExecVersioningFlushPending() */
+	EState	   *estate;
+	bool		pending;		/* in pending_versionings? */
+	bool		flushing;		/* is FlushHistory() at work? */
+	int			nestlevel;		/* transaction nesting level of the command */
+	ResourceOwner owner;		/* resource owner of the command */
+	dlist_node	pendingnode;
+
 	/* the row that is being changed */
 	TupleTableSlot *oldslot;
 	TimestampTz oldstart;		/* its start of system time */
@@ -243,6 +257,9 @@ typedef struct HistoryRowTimes
 	AttrNumber	startattno;
 	AttrNumber	endattno;		/* 0 for a current row */
 } HistoryRowTimes;
+
+/* All result relations of running commands that have collected rows */
+static dlist_head pending_versionings = DLIST_STATIC_INIT(pending_versionings);
 
 static ResultRelVersioning *GetVersioning(ResultRelInfo *resultRelInfo,
 										  EState *estate);
@@ -310,6 +327,7 @@ GetVersioning(ResultRelInfo *resultRelInfo, EState *estate)
 
 	versioning = palloc0_object(ResultRelVersioning);
 	versioning->resultRelInfo = resultRelInfo;
+	versioning->estate = estate;
 
 	if (!GetSystemVersioning(RelationGetRelid(rel), &form))
 		elog(ERROR, "cache lookup failed for system versioning of relation %u",
@@ -402,7 +420,14 @@ OpenHistory(Relation rel, Oid histrelid, Oid onlyindex, LOCKMODE lockmode)
 		if (OidIsValid(onlyindex) && indexoid != onlyindex)
 			continue;
 		index = index_open(indexoid, AccessShareLock);
-		if (IndexHasHistoryKey(index))
+
+		/*
+		 * While CREATE INDEX CONCURRENTLY is at work, or if it has failed, the
+		 * key isn't enforced for the current rows, either.  Once it is, all
+		 * writers have to look at the history, although the index isn't valid
+		 * yet, see CheckNewHistoryKey().
+		 */
+		if (index->rd_index->indisready && IndexHasHistoryKey(index))
 		{
 			HistoryKey *key = MakeHistoryKey(rel, index);
 
@@ -578,6 +603,8 @@ GetHistoryTarget(HistoryTargets *history, TimestampTz end)
  *
  * There is a corresponding index of the history table for each of them, see
  * CreateHistoryKeyIndex().
+ *
+ * This doesn't tell whether the index is ready or valid.
  */
 bool
 IndexHasHistoryKey(Relation index)
@@ -1323,6 +1350,13 @@ AddHistoryRow(ResultRelVersioning *versioning, EState *estate,
 	ExecStoreVirtualTuple(slot);
 	ExecMaterializeSlot(slot);
 	target->nslots++;
+	if (!versioning->pending)
+	{
+		versioning->pending = true;
+		versioning->nestlevel = GetCurrentTransactionNestLevel();
+		versioning->owner = CurrentResourceOwner;
+		dlist_push_tail(&pending_versionings, &versioning->pendingnode);
+	}
 
 	for (int i = 0; i < tupdesc->natts; i++)
 	{
@@ -1678,6 +1712,53 @@ WaitForSystemTime(Relation rel, TimestampTz start)
 }
 
 /*
+ * ExecVersioningCheckGivenOperation
+ *		Check the operation of a row that comes with its system time.
+ *
+ * Only the extra row for a deletion has CHANGE_OPERATION_DELETE.
+ */
+void
+ExecVersioningCheckGivenOperation(ResultRelInfo *resultRelInfo,
+								  TupleTableSlot *slot, bool extrarow)
+{
+	Relation	rel = resultRelInfo->ri_RelationDesc;
+	TupleDesc	tupdesc = RelationGetDescr(rel);
+
+	for (int i = 0; i < tupdesc->natts; i++)
+	{
+		Form_pg_attribute att = TupleDescAttr(tupdesc, i);
+		Datum		value;
+		bool		isnull;
+		bool		isdeletion = false;
+
+		if (att->attisdropped ||
+			att->attgenerated != ATTRIBUTE_GENERATED_OPERATION)
+			continue;
+
+		value = slot_getattr(slot, i + 1, &isnull);
+		if (!isnull)
+		{
+			text	   *str = DatumGetTextPP(value);
+			int			len = VARSIZE_ANY_EXHDR(str);
+
+			if (att->atttypid == BPCHAROID)
+				len = bpchartruelen(VARDATA_ANY(str), len);
+			isdeletion = (len == 1 && *VARDATA_ANY(str) == CHANGE_OPERATION_DELETE);
+		}
+		if (isdeletion == extrarow)
+			continue;
+		ereport(ERROR,
+				(errcode(ERRCODE_DATA_EXCEPTION),
+				 extrarow ?
+				 errmsg("row that starts and ends at the same system time must have operation \"%c\" in column \"%s\"",
+						CHANGE_OPERATION_DELETE, NameStr(att->attname)) :
+				 errmsg("operation \"%c\" in column \"%s\" is only possible for a row that starts and ends at the same system time",
+						CHANGE_OPERATION_DELETE, NameStr(att->attname)),
+				 errtable(rel)));
+	}
+}
+
+/*
  * ExecVersioningImportOldVersion
  *		If the row is an old version, write it to the history.
  *
@@ -1732,6 +1813,7 @@ ExecVersioningImportOldVersion(ResultRelInfo *resultRelInfo, EState *estate,
 				(errcode(ERRCODE_DATA_EXCEPTION),
 				 errmsg("system time %s is in the future",
 						timestamptz_to_str(end))));
+	ExecVersioningCheckGivenOperation(resultRelInfo, slot, start == end);
 
 	/*
 	 * Old versions don't have to meet the constraints of today, but the rows
@@ -1786,10 +1868,10 @@ CheckImportedRow(ResultRelVersioning *versioning, HistoryTarget *target,
 	end = DatumGetTimestampTz(slot_getattr(histslot, target->endattno,
 										   &isnull));
 
-	/* The extra row for a deletion isn't a version */
-	if (start == end)
-		return;
-
+	/*
+	 * The extra row for a deletion isn't a version, but there can't be one
+	 * whose system time continues after that.
+	 */
 	foreach_ptr(HistoryKey, key, versioning->history->keys)
 	{
 		TimestampTz otherstart;
@@ -1882,7 +1964,7 @@ FindOverlappingRow(ResultRelVersioning *versioning, HistoryKey *key,
 			*otherend = DatumGetTimestampTz(slot_getattr(slot,
 														 target->endattno,
 														 &isnull));
-			if (*otherstart >= end || *otherstart == *otherend)
+			if (*otherstart >= end)
 				continue;
 			if (key->rangeattno != 0)
 			{
@@ -2340,6 +2422,20 @@ ExecVersioningDeletePartitions(EState *estate, HistoryChange *change)
 static void
 FlushHistory(ResultRelVersioning *versioning, EState *estate)
 {
+	ExprContext *econtext;
+	TupleTableSlot *scantuple;
+
+	if (!versioning->pending)
+		return;
+
+	/*
+	 * We can be called by a function that is part of an expression.  Inserting
+	 * into indexes uses the same context, so put the row back afterwards.
+	 */
+	econtext = GetPerTupleExprContext(estate);
+	scantuple = econtext->ecxt_scantuple;
+	versioning->flushing = true;
+
 	foreach_ptr(HistoryTarget, target, versioning->history->targets)
 		FlushHistoryTarget(target, estate);
 
@@ -2360,6 +2456,11 @@ FlushHistory(ResultRelVersioning *versioning, EState *estate)
 		target->nslots = 0;
 		target->nbytes = 0;
 	}
+
+	econtext->ecxt_scantuple = scantuple;
+	versioning->flushing = false;
+	versioning->pending = false;
+	dlist_delete(&versioning->pendingnode);
 }
 
 /*
@@ -2409,6 +2510,83 @@ ExecVersioningFlush(EState *estate)
 	foreach_ptr(ResultRelVersioning, versioning,
 				estate->es_versioned_result_relations)
 		FlushHistory(versioning, estate);
+}
+
+/*
+ * ExecVersioningFlushPending
+ *		Write everything that any running command has collected.
+ *
+ * Call this before a command starts that is nested in another one, since it
+ * must see the old versions of all rows whose changes it sees.  Also call it
+ * before a subtransaction starts.  Therefore, all rows that are left belong to
+ * the current one.
+ */
+void
+ExecVersioningFlushPending(void)
+{
+	ResourceOwner save_owner = CurrentResourceOwner;
+	bool		found;
+
+	/* The index of a history table can call functions, so start from scratch */
+	do
+	{
+		dlist_iter	iter;
+
+		found = false;
+		dlist_foreach(iter, &pending_versionings)
+		{
+			ResultRelVersioning *versioning =
+				dlist_container(ResultRelVersioning, pendingnode, iter.cur);
+
+			if (versioning->flushing)
+				continue;
+			Assert(versioning->nestlevel == GetCurrentTransactionNestLevel());
+
+
+			/* The history stays open longer than the nested command may last */
+			CurrentResourceOwner = versioning->owner;
+			FlushHistory(versioning, versioning->estate);
+			CurrentResourceOwner = save_owner;
+			found = true;
+			break;
+		}
+	} while (found);
+}
+
+/*
+ * AtEOXact_Versioning
+ *		Forget about collected rows at the end of a transaction.
+ *
+ * There are none unless it was rolled back.
+ */
+void
+AtEOXact_Versioning(bool isCommit)
+{
+	Assert(!isCommit || dlist_is_empty(&pending_versionings));
+	dlist_init(&pending_versionings);
+}
+
+/*
+ * AtEOSubXact_Versioning
+ *		Likewise, at the end of a subtransaction.
+ *
+ * The commands that ran in it are gone, together with their memory.
+ */
+void
+AtEOSubXact_Versioning(bool isCommit, int nestlevel)
+{
+	/* The latest ones are at the end */
+	while (!dlist_is_empty(&pending_versionings))
+	{
+		ResultRelVersioning *versioning =
+			dlist_tail_element(ResultRelVersioning, pendingnode,
+							   &pending_versionings);
+
+		if (versioning->nestlevel < nestlevel)
+			break;
+		Assert(!isCommit);
+		dlist_delete(&versioning->pendingnode);
+	}
 }
 
 /*

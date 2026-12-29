@@ -149,6 +149,8 @@ test: system-versioning-keys
 test: system-versioning-overlap
 test: system-time-use
 test: system-versioning-detach
+test: system-versioning-detach-fk
+test: system-versioning-concurrent-ddl
 test: system-versioning-import
 test: system-versioning-columns
 test: system-versioning-suspend

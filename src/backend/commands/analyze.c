@@ -26,6 +26,7 @@
 #include "access/tupconvert.h"
 #include "access/visibilitymap.h"
 #include "access/xact.h"
+#include "catalog/heap.h"
 #include "catalog/index.h"
 #include "catalog/indexing.h"
 #include "catalog/pg_inherits.h"
@@ -44,6 +45,7 @@
 #include "statistics/extended_stats_internal.h"
 #include "statistics/statistics.h"
 #include "storage/bufmgr.h"
+#include "storage/lmgr.h"
 #include "storage/procarray.h"
 #include "utils/attoptcache.h"
 #include "utils/datum.h"
@@ -105,11 +107,14 @@ static Datum ind_fetch_func(VacAttrStatsP stats, int rownum, bool *isNull);
  * relid identifies the relation to analyze.  If relation is supplied, use
  * the name therein for reporting any failure to open/lock the rel; do not
  * use it once we've successfully opened the rel, since it might be stale.
+ *
+ * lockmode is ShareUpdateExclusiveLock, except that the caller can use a weaker
+ * one if it has called LockStatistics() for the table.
  */
 void
 analyze_rel(Oid relid, RangeVar *relation,
 			const VacuumParams *params, List *va_cols, bool in_outer_xact,
-			BufferAccessStrategy bstrategy)
+			BufferAccessStrategy bstrategy, LOCKMODE lockmode)
 {
 	Relation	onerel;
 	int			elevel;
@@ -142,7 +147,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 	 */
 	onerel = vacuum_open_relation(relid, relation, params->options & ~(VACOPT_VACUUM),
 								  params->log_analyze_min_duration >= 0,
-								  ShareUpdateExclusiveLock);
+								  lockmode);
 
 	/* leave if relation could not be opened or locked */
 	if (!onerel)
@@ -159,7 +164,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 										  onerel->rd_rel,
 										  params->options & ~VACOPT_VACUUM))
 	{
-		relation_close(onerel, ShareUpdateExclusiveLock);
+		relation_close(onerel, lockmode);
 		return;
 	}
 
@@ -171,7 +176,20 @@ analyze_rel(Oid relid, RangeVar *relation,
 	 */
 	if (RELATION_IS_OTHER_TEMP(onerel))
 	{
-		relation_close(onerel, ShareUpdateExclusiveLock);
+		relation_close(onerel, lockmode);
+		return;
+	}
+
+	/* Changes of the history also renew the statistics, with a weaker lock */
+	if (!LockStatistics(RelationGetRelid(onerel),
+						(params->options & VACOPT_SKIP_LOCKED) != 0))
+	{
+		if (relation != NULL && params->log_analyze_min_duration >= 0)
+			ereport(WARNING,
+					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+					 errmsg("skipping analyze of \"%s\" --- lock not available",
+							relation->relname)));
+		relation_close(onerel, lockmode);
 		return;
 	}
 
@@ -180,7 +198,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 	 */
 	if (RelationGetRelid(onerel) == StatisticRelationId)
 	{
-		relation_close(onerel, ShareUpdateExclusiveLock);
+		relation_close(onerel, lockmode);
 		return;
 	}
 
@@ -266,7 +284,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 				ereport(WARNING,
 						errmsg("skipping \"%s\" --- cannot analyze this foreign table",
 							   RelationGetRelationName(onerel)));
-				relation_close(onerel, ShareUpdateExclusiveLock);
+				relation_close(onerel, lockmode);
 				goto out;
 			}
 		}
@@ -284,7 +302,7 @@ analyze_rel(Oid relid, RangeVar *relation,
 			ereport(WARNING,
 					(errmsg("skipping \"%s\" --- cannot analyze non-tables or special system tables",
 							RelationGetRelationName(onerel))));
-		relation_close(onerel, ShareUpdateExclusiveLock);
+		relation_close(onerel, lockmode);
 		goto out;
 	}
 
@@ -338,7 +356,8 @@ do_analyze_rel(Relation onerel, const VacuumParams *params,
 	int			nindexes;
 	bool		verbose,
 				instrument,
-				hasindex;
+				hasindex,
+				update_relstats;
 	VacAttrStats **vacattrstats;
 	AnlIndexData *indexdata;
 	int			targrows,
@@ -660,7 +679,12 @@ do_analyze_rel(Relation onerel, const VacuumParams *params,
 	 * never update pg_class entries for index relations.  It's also possible
 	 * that an individual index's pg_class entry won't be updated during
 	 * VACUUM if the index AM returns NULL from its amvacuumcleanup() routine.
+	 *
+	 * Without ShareUpdateExclusiveLock, somebody else can be about to update
+	 * these entries, and we would lose one of the changes, so leave them.
 	 */
+	update_relstats = CheckRelationLockedByMe(onerel, ShareUpdateExclusiveLock,
+											  true);
 	if (!inh)
 	{
 		BlockNumber relallvisible = 0;
@@ -674,19 +698,20 @@ do_analyze_rel(Relation onerel, const VacuumParams *params,
 		 * updated pg_class.
 		 */
 		CommandCounterIncrement();
-		vac_update_relstats(onerel,
-							relpages,
-							totalrows,
-							relallvisible,
-							relallfrozen,
-							hasindex,
-							InvalidTransactionId,
-							InvalidMultiXactId,
-							NULL, NULL,
-							in_outer_xact);
+		if (update_relstats)
+			vac_update_relstats(onerel,
+								relpages,
+								totalrows,
+								relallvisible,
+								relallfrozen,
+								hasindex,
+								InvalidTransactionId,
+								InvalidMultiXactId,
+								NULL, NULL,
+								in_outer_xact);
 
 		/* Same for indexes */
-		for (ind = 0; ind < nindexes; ind++)
+		for (ind = 0; update_relstats && ind < nindexes; ind++)
 		{
 			AnlIndexData *thisdata = &indexdata[ind];
 			double		totalindexrows;
@@ -710,11 +735,12 @@ do_analyze_rel(Relation onerel, const VacuumParams *params,
 		 * in their pg_class entries except for reltuples and relhasindex.
 		 */
 		CommandCounterIncrement();
-		vac_update_relstats(onerel, -1, totalrows,
-							0, 0, hasindex, InvalidTransactionId,
-							InvalidMultiXactId,
-							NULL, NULL,
-							in_outer_xact);
+		if (update_relstats)
+			vac_update_relstats(onerel, -1, totalrows,
+								0, 0, hasindex, InvalidTransactionId,
+								InvalidMultiXactId,
+								NULL, NULL,
+								in_outer_xact);
 	}
 
 	/*
