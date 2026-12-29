@@ -87,6 +87,7 @@ ExecutorEnd_hook_type ExecutorEnd_hook = NULL;
 ExecutorCheckPerms_hook_type ExecutorCheckPerms_hook = NULL;
 
 /* decls for local routines only used within this module */
+static void CheckInheritanceSets(PlannedStmt *plannedstmt, bool onlynew);
 static void InitPlan(QueryDesc *queryDesc, int eflags);
 static void CheckValidRowMarkRel(Relation rel, RowMarkType markType);
 static void ExecPostprocessPlan(EState *estate);
@@ -796,6 +797,19 @@ ExecuteRestartablePlan(QueryDesc *queryDesc,
 void
 ExecCheckRestartPlan(PlannedStmt *plannedstmt)
 {
+	CheckInheritanceSets(plannedstmt, false);
+}
+
+/*
+ * CheckInheritanceSets
+ *		Raise an error if the tables in a plan have other partitions or children
+ *		now than when it was made.
+ *
+ * If "onlynew" is true, those that aren't there any more don't matter.
+ */
+static void
+CheckInheritanceSets(PlannedStmt *plannedstmt, bool onlynew)
+{
 	AcceptInvalidationMessages();
 
 	foreach_ptr(List, planned, plannedstmt->inheritanceSets)
@@ -817,7 +831,8 @@ ExecCheckRestartPlan(PlannedStmt *plannedstmt)
 		else
 			current = list_make1_oid(relid);
 
-		if (!equal(planned, current))
+		if (onlynew ? list_difference_oid(current, planned) != NIL :
+			!equal(planned, current))
 			ereport(ERROR,
 					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 					 rel->rd_rel->relkind == RELKIND_PARTITIONED_TABLE ?
@@ -1410,6 +1425,26 @@ InitPlan(QueryDesc *queryDesc, int eflags)
 	 * processing tuples.
 	 */
 	planstate = ExecInitNode(plan, estate, eflags);
+
+	/*
+	 * In READ COMMITTED mode, the snapshot is newer than the plan.  If a
+	 * partition was attached in between, and a row has moved there, we would
+	 * miss it.  Like concurrent changes in general, that's an error for tables
+	 * with a period.
+	 */
+	if (plannedstmt->inheritanceSets != NIL &&
+		!IsolationUsesXactSnapshot() &&
+		!(eflags & EXEC_FLAG_EXPLAIN_ONLY))
+	{
+		foreach_ptr(ResultRelInfo, resultRelInfo, estate->es_opened_result_relations)
+		{
+			if (ExecFailOnConcurrentChange(resultRelInfo))
+			{
+				CheckInheritanceSets(plannedstmt, true);
+				break;
+			}
+		}
+	}
 
 	/*
 	 * Get the tuple descriptor describing the type of tuples to return.
