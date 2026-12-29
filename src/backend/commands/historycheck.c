@@ -569,6 +569,7 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 	Portal		portal;
 	List	   *open = NIL;
 	MemoryContext keycontext;
+	MemoryContext rowcontext;
 	uint64		nrows;
 
 	if (form->indisexclusion)
@@ -654,6 +655,9 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 	keycontext = AllocSetContextCreate(CurrentMemoryContext,
 									   "versions with the same key",
 									   ALLOCSET_DEFAULT_SIZES);
+	rowcontext = AllocSetContextCreate(CurrentMemoryContext,
+									   "comparison of versions",
+									   ALLOCSET_DEFAULT_SIZES);
 	portal = SPI_cursor_open_with_args(NULL, query.data, 0, NULL, NULL, NULL,
 									   true, CURSOR_OPT_NO_SCROLL);
 	do
@@ -683,8 +687,11 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 
 			/* The extra row for a deletion isn't a version */
 			isextra = !nulls[3] && DatumGetTimestampTz(values[3]) == start;
+			MemoryContextReset(rowcontext);
 			foreach_ptr(OpenVersion, other, open)
 			{
+				bool		same_key = true;
+
 				if (other->end <= start)
 				{
 					open = foreach_delete_current(open, other);
@@ -695,9 +702,15 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 				}
 				if (isextra && other->start == start)
 					continue;
-				if (rangeattno == InvalidAttrNumber ||
-					DatumGetBool(FunctionCall2(&overlaps, values[4],
-											   other->range)))
+				if (rangeattno != InvalidAttrNumber)
+				{
+					/* This can detoast its arguments, and there can be many */
+					oldcontext = MemoryContextSwitchTo(rowcontext);
+					same_key = DatumGetBool(FunctionCall2(&overlaps, values[4],
+														  other->range));
+					MemoryContextSwitchTo(oldcontext);
+				}
+				if (same_key)
 					ReportProblem(check, "same key at the same system time",
 								  DatumGetObjectId(values[0]),
 								  DatumGetItemPointer(values[1]),
@@ -721,6 +734,7 @@ CheckKey(HistoryCheck *check, Relation rel, Relation index)
 		SPI_freetuptable(SPI_tuptable);
 	} while (nrows > 0 && !(check->quiet && check->found));
 	SPI_cursor_close(portal);
+	MemoryContextDelete(rowcontext);
 	MemoryContextDelete(keycontext);
 }
 
