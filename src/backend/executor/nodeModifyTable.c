@@ -53,6 +53,7 @@
 
 #include "postgres.h"
 
+#include "access/genam.h"
 #include "access/htup_details.h"
 #include "access/sysattr.h"
 #include "access/systime.h"
@@ -88,6 +89,7 @@
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/timestamp.h"
+#include "utils/typcache.h"
 
 
 typedef struct MTTargetRelLookup
@@ -258,6 +260,8 @@ static void ExecCheckNoOverlaps(ModifyTableContext *context,
 								ResultRelInfo *resultRelInfo,
 								TupleTableSlot *slot);
 static void ExecLockTargetRows(ModifyTableState *node);
+static bool ExecUndoBeforeWait(EState *estate, ResultRelInfo *resultRelInfo,
+							   ItemPointer tupleid, CmdType operation);
 static bool HasBeforeStatementTriggers(ModifyTableState *node);
 static bool HasVolatileChecks(ResultRelInfo *resultRelInfo);
 static void ExecOverlapConflict(ModifyTableContext *context,
@@ -5034,6 +5038,10 @@ lmerge_matched:
 								 context->mtstate->ps.state);
 		}
 
+		if (tupleid != NULL && commandType != CMD_NOTHING &&
+			ExecUndoBeforeWait(estate, resultRelInfo, tupleid, commandType))
+			goto out;
+
 		/* Perform stated action */
 		switch (commandType)
 		{
@@ -6328,12 +6336,108 @@ ExecFetchSourceRow(ModifyTableState *node)
 }
 
 /*
+ * How to sort the rows of a table for ExecLockTargetRows()
+ */
+typedef struct TargetRowOrder
+{
+	Oid			relid;
+	int			nkeys;			/* columns of the primary key, or 0 */
+	AttrNumber	attnums[INDEX_MAX_KEYS];
+	Oid			collations[INDEX_MAX_KEYS];
+	TypeCacheEntry *types[INDEX_MAX_KEYS];
+} TargetRowOrder;
+
+/*
+ * A row to be locked by ExecLockTargetRows()
+ */
+typedef struct TargetRow
+{
+	ItemPointerData tid;
+	ResultRelInfo *resultRelInfo;
+	TargetRowOrder *order;
+	Datum	   *keys;
+} TargetRow;
+
+/*
+ * GetTargetRowOrder
+ *		Look up the primary key of a table.
+ */
+static TargetRowOrder *
+GetTargetRowOrder(Relation relation)
+{
+	TargetRowOrder *order = palloc0_object(TargetRowOrder);
+	Oid			indexoid = RelationGetPrimaryKeyIndex(relation, true);
+	Relation	index;
+
+	order->relid = RelationGetRelid(relation);
+	if (!OidIsValid(indexoid))
+		return order;
+
+	index = index_open(indexoid, AccessShareLock);
+	for (int i = 0; i < IndexRelationGetNumberOfKeyAttributes(index); i++)
+	{
+		AttrNumber	attnum = index->rd_index->indkey.values[i];
+		TypeCacheEntry *type;
+
+		if (attnum <= 0)
+			continue;
+		type = lookup_type_cache(TupleDescAttr(RelationGetDescr(relation),
+											   attnum - 1)->atttypid,
+								 TYPECACHE_CMP_PROC_FINFO);
+		if (!OidIsValid(type->cmp_proc_finfo.fn_oid))
+			continue;
+		order->attnums[order->nkeys] = attnum;
+		order->collations[order->nkeys] =
+			TupleDescAttr(RelationGetDescr(relation), attnum - 1)->attcollation;
+		order->types[order->nkeys] = type;
+		order->nkeys++;
+	}
+	index_close(index, NoLock);
+
+	return order;
+}
+
+static int
+target_row_cmp(const void *a, const void *b)
+{
+	const TargetRow *ra = (const TargetRow *) a;
+	const TargetRow *rb = (const TargetRow *) b;
+	TargetRowOrder *order = ra->order;
+
+	if (ra->resultRelInfo != rb->resultRelInfo)
+		return pg_cmp_u32(order->relid, rb->order->relid);
+
+	for (int i = 0; i < order->nkeys; i++)
+	{
+		int32		cmp;
+
+		cmp = DatumGetInt32(FunctionCall2Coll(&order->types[i]->cmp_proc_finfo,
+											  order->collations[i],
+											  ra->keys[i], rb->keys[i]));
+		if (cmp != 0)
+			return cmp;
+	}
+
+	return ItemPointerCompare(unconstify(ItemPointerData *, &ra->tid),
+							  unconstify(ItemPointerData *, &rb->tid));
+}
+
+/*
  * ExecLockTargetRows
  *		Lock all rows that the command is going to change.
  *
  * This is done if the command was started over after it had to undo changes,
  * see ExecPrepareNextAttempt().  If any of the rows was concurrently changed,
  * the command has to start over once more.
+ *
+ * The rows are locked in the order of the primary key, no matter in which order
+ * the plan returns them.  Otherwise commands with different plans would often
+ * wait for each other.  Their physical order wouldn't do, because we keep the
+ * locks if we have to start over, and by then the rows that others have changed
+ * are somewhere else.  Without a primary key, it's the best that we have.
+ *
+ * Avoiding deadlocks is just an optimization, so it's good enough to sort as
+ * many rows at a time as fit into work_mem.
  */
 static void
 ExecLockTargetRows(ModifyTableState *node)
@@ -6341,6 +6445,10 @@ ExecLockTargetRows(ModifyTableState *node)
 	EState	   *estate = node->ps.state;
 	PlanState  *subplanstate = outerPlanState(node);
 	CommandId	cid = GetCurrentCommandId(false);
+	MemoryContext ordercxt;
+	MemoryContext rowcxt;
+	TargetRowOrder **orders;
+	bool		done = false;
 
 	/*
 	 * INSERT ... ON OVERLAP finds the rows to be changed only after firing
@@ -6349,76 +6457,149 @@ ExecLockTargetRows(ModifyTableState *node)
 	if (node->operation == CMD_INSERT)
 		return;
 
-	for (;;)
+	ordercxt = AllocSetContextCreate(CurrentMemoryContext, "target row order",
+									 ALLOCSET_SMALL_SIZES);
+	rowcxt = AllocSetContextCreate(ordercxt, "target rows",
+								   ALLOCSET_DEFAULT_SIZES);
+	orders = MemoryContextAllocZero(ordercxt,
+									node->mt_nrels * sizeof(TargetRowOrder *));
+
+	while (!done)
 	{
-		TupleTableSlot *slot;
-		ResultRelInfo *resultRelInfo = node->resultRelInfo;
-		Relation	relation;
-		LockTupleMode lockmode;
-		TM_FailureData tmfd;
-		Datum		datum;
-		bool		isnull;
+		int			nrows = 0;
+		int			allocated = 64;
+		TargetRow  *rows;
 
-		CHECK_FOR_INTERRUPTS();
+		MemoryContextReset(rowcxt);
+		rows = MemoryContextAlloc(rowcxt, allocated * sizeof(TargetRow));
 
-		ResetPerTupleExprContext(estate);
-
-		slot = ExecNextSourceRow(node);
-		if (TupIsNull(slot))
-			break;
-
-		if (AttributeNumberIsValid(node->mt_resultOidAttno))
+		/* Collect rows */
+		while (nrows < MaxAllocSize / sizeof(TargetRow) / 2 &&
+			   MemoryContextMemAllocated(rowcxt, false) < work_mem * (Size) 1024)
 		{
-			datum = ExecGetJunkAttribute(slot, node->mt_resultOidAttno,
-										 &isnull);
+			TupleTableSlot *slot;
+			TupleTableSlot *oldslot;
+			ResultRelInfo *resultRelInfo = node->resultRelInfo;
+			TargetRowOrder *order;
+			TargetRow  *row;
+			Datum		datum;
+			bool		isnull;
+			MemoryContext oldcxt;
 
-			/* This is a row for MERGE ... WHEN NOT MATCHED */
+			CHECK_FOR_INTERRUPTS();
+
+			ResetPerTupleExprContext(estate);
+
+			slot = ExecNextSourceRow(node);
+			if (TupIsNull(slot))
+			{
+				done = true;
+				break;
+			}
+
+			if (AttributeNumberIsValid(node->mt_resultOidAttno))
+			{
+				datum = ExecGetJunkAttribute(slot, node->mt_resultOidAttno,
+											 &isnull);
+
+				/* This is a row for MERGE ... WHEN NOT MATCHED */
+				if (isnull)
+					continue;
+				resultRelInfo = ExecLookupResultRelByOid(node,
+														 DatumGetObjectId(datum),
+														 false, false);
+			}
+
+			if (resultRelInfo->ri_RelationDesc->rd_rel->relkind != RELKIND_RELATION)
+				continue;
+
+			datum = ExecGetJunkAttribute(slot, resultRelInfo->ri_RowIdAttNo,
+										 &isnull);
 			if (isnull)
 				continue;
-			resultRelInfo = ExecLookupResultRelByOid(node,
-													 DatumGetObjectId(datum),
-													 false, false);
+
+			if (nrows >= allocated)
+			{
+				allocated *= 2;
+				rows = repalloc_array(rows, TargetRow, allocated);
+			}
+			row = &rows[nrows++];
+			ItemPointerCopy((ItemPointer) DatumGetPointer(datum), &row->tid);
+			row->resultRelInfo = resultRelInfo;
+
+			order = orders[resultRelInfo - node->resultRelInfo];
+			if (order == NULL)
+			{
+				oldcxt = MemoryContextSwitchTo(ordercxt);
+				order = GetTargetRowOrder(resultRelInfo->ri_RelationDesc);
+				MemoryContextSwitchTo(oldcxt);
+				orders[resultRelInfo - node->resultRelInfo] = order;
+			}
+			row->order = order;
+			if (order->nkeys == 0)
+				continue;
+
+			oldslot = ExecGetReturningSlot(estate, resultRelInfo);
+			if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc,
+											   &row->tid, SnapshotAny, oldslot))
+				elog(ERROR, "failed to fetch tuple to be locked");
+			oldcxt = MemoryContextSwitchTo(rowcxt);
+			row->keys = palloc_array(Datum, order->nkeys);
+			for (int i = 0; i < order->nkeys; i++)
+			{
+				datum = slot_getattr(oldslot, order->attnums[i], &isnull);
+				if (isnull)
+					elog(ERROR, "null value in primary key");
+				row->keys[i] = datumCopy(datum, order->types[i]->typbyval,
+										 order->types[i]->typlen);
+			}
+			MemoryContextSwitchTo(oldcxt);
+			ExecClearTuple(oldslot);
 		}
 
-		relation = resultRelInfo->ri_RelationDesc;
-		if (relation->rd_rel->relkind != RELKIND_RELATION)
-			continue;
+		qsort(rows, nrows, sizeof(TargetRow), target_row_cmp);
 
-		datum = ExecGetJunkAttribute(slot, resultRelInfo->ri_RowIdAttNo,
-									 &isnull);
-		if (isnull)
-			continue;
-
-		/* What MERGE is going to do depends on the row */
-		if (node->operation == CMD_UPDATE)
-			lockmode = ExecUpdateLockMode(estate, resultRelInfo);
-		else
-			lockmode = LockTupleExclusive;
-
-		switch (table_tuple_lock(relation, (ItemPointer) DatumGetPointer(datum),
-								 estate->es_snapshot,
-								 ExecGetReturningSlot(estate, resultRelInfo),
-								 estate->es_output_cid, lockmode,
-								 LockWaitBlock, 0, &tmfd))
+		/* Lock them */
+		for (int i = 0; i < nrows; i++)
 		{
-			case TM_Updated:
-			case TM_Deleted:
+			ResultRelInfo *resultRelInfo = rows[i].resultRelInfo;
+			TupleTableSlot *slot = ExecGetReturningSlot(estate, resultRelInfo);
+			LockTupleMode lockmode;
+			TM_FailureData tmfd;
+			TM_Result	result;
+
+			CHECK_FOR_INTERRUPTS();
+
+			ResetPerTupleExprContext(estate);
+
+			/* What MERGE is going to do depends on the row */
+			if (node->operation == CMD_UPDATE)
+				lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+			else
+				lockmode = LockTupleExclusive;
+
+			result = table_tuple_lock(resultRelInfo->ri_RelationDesc,
+									  &rows[i].tid, estate->es_snapshot, slot,
+									  estate->es_output_cid, lockmode,
+									  LockWaitBlock, 0, &tmfd);
+			ExecClearTuple(slot);
+
+			/*
+			 * Otherwise we've either got the lock, or there's something wrong
+			 * that will be noticed again when we want to change the row.
+			 */
+			if (result == TM_Updated || result == TM_Deleted)
+			{
 				if (!ExecRequestRestart(estate))
 					ereport(ERROR,
 							(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 							 errmsg("could not serialize access due to concurrent update")));
+				MemoryContextDelete(ordercxt);
 				return;
-
-			default:
-
-				/*
-				 * Either we've got the lock, or there's something wrong that
-				 * will be noticed again when we want to change the row.
-				 */
-				break;
+			}
 		}
-		ExecClearTuple(ExecGetReturningSlot(estate, resultRelInfo));
 	}
+	MemoryContextDelete(ordercxt);
 
 	/*
 	 * If the plan has run commands this time, we can't execute it again,
@@ -6433,6 +6614,65 @@ ExecLockTargetRows(ModifyTableState *node)
 
 	/* We've waited for others, who can have written a later system time */
 	RefreshSystemTime();
+}
+
+/*
+ * ExecUndoBeforeWait
+ *		Start over if we would have to wait for a row after own changes.
+ *
+ * While we wait, others can't get at the rows that we have changed, and if they
+ * need them, that's a deadlock.  Most of the time, the row will have changed
+ * when we get it, and then all of our work has to be undone anyway.  So do that
+ * right now.  The next attempt will wait in ExecLockTargetRows(), where
+ * everybody uses the same order.
+ *
+ * "operation" is what we are going to do with the row, CMD_UPDATE or
+ * CMD_DELETE.  Returns true if the caller must not do it.
+ */
+static bool
+ExecUndoBeforeWait(EState *estate, ResultRelInfo *resultRelInfo,
+				   ItemPointer tupleid, CmdType operation)
+{
+	LockTupleMode lockmode = LockTupleExclusive;
+	TupleTableSlot *slot;
+	TM_FailureData tmfd;
+	TM_Result	result;
+	Datum		xmax;
+	bool		isnull;
+
+	/* If we can't lock the rows in advance, we would get here again */
+	if (!estate->es_protected || !estate->es_changed ||
+		(estate->es_top_eflags & EXEC_FLAG_LOCK_FIRST) != 0 ||
+		estate->es_no_undo || estate->es_subplan_commands ||
+		!ExecFailOnConcurrentChange(resultRelInfo))
+		return false;
+
+	if (operation == CMD_UPDATE)
+		lockmode = ExecUpdateLockMode(estate, resultRelInfo);
+
+	slot = ExecGetReturningSlot(estate, resultRelInfo);
+
+	/*
+	 * Usually nobody has locked the row, and then we don't need to do so,
+	 * either.  If somebody does right now, we'll just wait.
+	 */
+	if (!table_tuple_fetch_row_version(resultRelInfo->ri_RelationDesc, tupleid,
+									   SnapshotAny, slot))
+		return false;
+	xmax = slot_getsysattr(slot, MaxTransactionIdAttributeNumber, &isnull);
+	if (!isnull && !TransactionIdIsValid(DatumGetTransactionId(xmax)))
+	{
+		ExecClearTuple(slot);
+		return false;
+	}
+
+	result = table_tuple_lock(resultRelInfo->ri_RelationDesc, tupleid,
+							  estate->es_snapshot, slot,
+							  estate->es_output_cid, lockmode,
+							  LockWaitSkip, 0, &tmfd);
+	ExecClearTuple(slot);
+
+	return result == TM_WouldBlock && ExecRequestRestart(estate);
 }
 
 /* ----------------------------------------------------------------
@@ -6821,6 +7061,11 @@ ExecModifyTable(PlanState *pstate)
 				Assert(relkind == RELKIND_FOREIGN_TABLE);
 			}
 		}
+
+		/* MERGE does this when it knows what to do with the row */
+		if (tupleid != NULL && operation != CMD_MERGE &&
+			ExecUndoBeforeWait(estate, resultRelInfo, tupleid, operation))
+			return NULL;
 
 		switch (operation)
 		{
