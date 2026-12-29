@@ -16,6 +16,9 @@ setup
   CREATE TABLE lookup1 (f int);
   INSERT INTO lookup VALUES (1);
   INSERT INTO lookup1 VALUES (100);
+  CREATE TABLE empty (f int) PARTITION BY RANGE (f);
+  CREATE TABLE empty1 (f int);
+  INSERT INTO empty1 VALUES (1);
   CREATE FUNCTION add_one() RETURNS void LANGUAGE plpgsql AS $$ BEGIN UPDATE pt SET x = x + 1; END $$;
 }
 teardown
@@ -23,6 +26,7 @@ teardown
   DROP FUNCTION add_one;
   DROP TABLE IF EXISTS pt, pt2, pt3;
   DROP TABLE lookup, lookup1 CASCADE;
+  DROP TABLE IF EXISTS empty, empty1;
 }
 
 session s1
@@ -37,6 +41,7 @@ step s2upd	{ UPDATE pt SET x = x + 1; }
 step s2one	{ UPDATE pt SET x = x + 1 WHERE id = 1; }
 step s2func	{ SELECT add_one(); }
 step s2look	{ UPDATE pt SET x = x + (SELECT sum(f) FROM lookup) WHERE id = 1; }
+step s2empty	{ UPDATE pt SET x = (SELECT count(*) FROM empty) WHERE id = 1; }
 step s2prep	{ PREPARE p AS UPDATE pt SET x = x + 1; EXECUTE p; }
 step s2exec	{ EXECUTE p; }
 
@@ -44,6 +49,7 @@ session s3
 step s3attach	{ ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30); }
 step s3detach	{ ALTER TABLE pt DETACH PARTITION pt2 CONCURRENTLY; }
 step s3inherit	{ ALTER TABLE lookup1 INHERIT lookup; }
+step s3empty	{ ALTER TABLE empty ATTACH PARTITION empty1 FOR VALUES FROM (1) TO (10); }
 step show	{ SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id; }
 
 # Nothing has changed
@@ -63,3 +69,6 @@ permutation s1b s1upd s2upd s3detach(s2upd) s1c show s2upd show
 
 # A new child of a table that is only read
 permutation s1b s1upd s2look s3inherit s1c show s2look show
+
+# A partitioned table without any partitions gets its first one
+permutation s1b s1upd s2empty s3empty s1c show s2empty show

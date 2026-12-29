@@ -488,8 +488,9 @@ preprocess_relation_rtes(PlannerInfo *root)
 		if (rte->inh)
 		{
 			rte->inh = relation->rd_rel->relhassubclass;
-			if (!rte->inh && root->glob->wantInheritanceSets &&
-				rte->relkind != RELKIND_PARTITIONED_TABLE)
+
+			/* It won't be expanded then, so nothing else takes a note of it */
+			if (!rte->inh && root->glob->wantInheritanceSets)
 				root->glob->inheritanceSets =
 					lappend(root->glob->inheritanceSets,
 							list_make1_oid(rte->relid));
