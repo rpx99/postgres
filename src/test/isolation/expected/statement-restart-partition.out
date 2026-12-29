@@ -223,3 +223,35 @@ pt2|15|20
 pt3|25|30
 (4 rows)
 
+
+starting permutation: s1gate s2plan s3attach s3move s1open show s2plan show
+step s1gate: SELECT FROM pg_advisory_lock(4711);
+step s2plan: UPDATE pt SET x = x + 1 WHERE x >= wait_a_bit(); <waiting ...>
+step s3attach: ALTER TABLE pt ATTACH PARTITION pt3 FOR VALUES FROM (20) TO (30);
+step s3move: UPDATE pt SET id = 22 WHERE id = 1;
+step s1open: SELECT FROM pg_advisory_unlock(4711);
+step s2plan: <... completed>
+ERROR:  could not serialize access due to a concurrent change of the partitions of table "pt"
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt |15|20
+pt |22|10
+pt |25|30
+pt2|15|20
+pt3|22|10
+pt3|25|30
+(6 rows)
+
+step s2plan: UPDATE pt SET x = x + 1 WHERE x >= wait_a_bit();
+step show: SELECT 'pt' AS t, id, x FROM pt UNION ALL SELECT 'pt2', id, x FROM pt2 UNION ALL SELECT 'pt3', id, x FROM pt3 ORDER BY t, id;
+t  |id| x
+---+--+--
+pt |15|21
+pt |22|11
+pt |25|31
+pt2|15|21
+pt3|22|11
+pt3|25|31
+(6 rows)
+
