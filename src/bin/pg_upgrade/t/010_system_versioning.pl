@@ -131,6 +131,9 @@ SELECT svrelid::regclass, c.* FROM pg_system_versioning, pg_check_versioning(svr
 
 my $before = state($old);
 $old->stop;
+
+# pg_upgrade writes into the current directory
+chdir ${PostgreSQL::Test::Utils::tmp_check};
 command_ok(
 	[
 		'pg_upgrade', '--no-sync',
