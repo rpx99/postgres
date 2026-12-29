@@ -95,7 +95,7 @@ step s2c	{ COMMIT; }
 
 session s3
 step s3b	{ BEGIN; }
-step s3upd	{ UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 1; }
+step s3upd	{ UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 2; }
 step s3c	{ COMMIT; }
 
 session s4
@@ -108,8 +108,8 @@ step check	{ SELECT * FROM pg_check_versioning('prices'); }
 permutation s1b s1upd s2ret s1c show check
 permutation s1b s1upd s2plpgsql s1c show
 permutation s1b s1upd s2prep s2exec s1c show
-# more than once in a row
-permutation s1b s1upd s3b s3upd s2ret s1c s3c show check
+# more than once in a row, each time because of another row
+permutation s1b s1upd s3b s3upd s2both s1c s3c show check
 # AFTER STATEMENT triggers fire only once
 permutation s1after s1b s1upd s2ret s1c show audit
 # Another row was already changed, so that is undone

@@ -72,32 +72,28 @@ id|price|         a|         b
 (5 rows)
 
 
-starting permutation: s1b s1upd s3b s3upd s2ret s1c s3c show check
+starting permutation: s1b s1upd s3b s3upd s2both s1c s3c show check
 step s1b: BEGIN;
 step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 1;
 step s3b: BEGIN;
-step s3upd: UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 1; <waiting ...>
-step s2ret: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10 WHERE id = 1 RETURNING id, price, a, b; <waiting ...>
+step s3upd: UPDATE prices FOR PORTION OF valid_at FROM '2028-01-01' TO '2029-01-01' SET price = price + 100 WHERE id = 2;
+step s2both: UPDATE prices FOR PORTION OF valid_at FROM '2026-01-01' TO '2027-01-01' SET price = price + 10; <waiting ...>
 step s1c: COMMIT;
-step s3upd: <... completed>
 step s3c: COMMIT;
-step s2ret: <... completed>
-id|price|         a|         b
---+-----+----------+----------
- 1|   15|01-01-2026|01-01-2027
-(1 row)
-
+step s2both: <... completed>
 step show: SELECT id, price, a, b FROM prices ORDER BY id, a;
 id|price|         a|         b
 --+-----+----------+----------
  1|    5|01-01-2020|01-01-2025
  1|    8|01-01-2025|01-01-2026
  1|   15|01-01-2026|01-01-2027
- 1|    5|01-01-2027|01-01-2028
- 1|  105|01-01-2028|01-01-2029
- 1|    5|01-01-2029|01-01-2030
- 2|    5|01-01-2020|01-01-2030
-(7 rows)
+ 1|    5|01-01-2027|01-01-2030
+ 2|    5|01-01-2020|01-01-2026
+ 2|   15|01-01-2026|01-01-2027
+ 2|    5|01-01-2027|01-01-2028
+ 2|  105|01-01-2028|01-01-2029
+ 2|    5|01-01-2029|01-01-2030
+(9 rows)
 
 step check: SELECT * FROM pg_check_versioning('prices');
 problem|relation|row_id|other_relation|other_row_id
