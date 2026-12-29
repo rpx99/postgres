@@ -248,6 +248,9 @@ DoCopy(ParseState *pstate, const CopyStmt *stmt,
 		}
 		ExecCheckPermissions(pstate->p_rtable, list_make1(perminfo), true);
 
+		/* The policies of a history table are those of its table, too */
+		LockTableOfHistory(relid);
+
 		/*
 		 * Permission check for row security policies.
 		 *

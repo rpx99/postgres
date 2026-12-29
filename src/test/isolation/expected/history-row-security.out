@@ -1,0 +1,77 @@
+Parsed test spec with 2 sessions
+
+starting permutation: s1rls s1b s1upd s1role s1secret s2bypass s2upd s1c s2sel
+step s1rls: ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
+step s1b: BEGIN;
+step s1upd: UPDATE target FOR PORTION OF p FROM '2026-04-01' TO '2026-07-01' SET x = 25 WHERE id = 2;
+step s1role: ALTER ROLE regress_hrs_bypass NOBYPASSRLS;
+step s1secret: UPDATE secrets SET secret = 200;
+step s2bypass: SET ROLE regress_hrs_bypass;
+step s2upd: UPDATE target SET x = COALESCE((SELECT max(secret) FROM secrets_history), -1) RETURNING id, x; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+ERROR:  could not serialize access due to a concurrent change of roles
+step s2sel: SELECT count(*) FROM secrets_history;
+count
+-----
+    0
+(1 row)
+
+
+starting permutation: s1b s1upd s1rls s1secret s2user s2upd s1c s2sel
+step s1b: BEGIN;
+step s1upd: UPDATE target FOR PORTION OF p FROM '2026-04-01' TO '2026-07-01' SET x = 25 WHERE id = 2;
+step s1rls: ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
+step s1secret: UPDATE secrets SET secret = 200;
+step s2user: SET ROLE regress_hrs_user;
+step s2upd: UPDATE target SET x = COALESCE((SELECT max(secret) FROM secrets_history), -1) RETURNING id, x; <waiting ...>
+step s1c: COMMIT;
+step s2upd: <... completed>
+id| x
+--+--
+ 1|-1
+ 2|-1
+ 2|-1
+ 2|-1
+(4 rows)
+
+step s2sel: SELECT count(*) FROM secrets_history;
+count
+-----
+    0
+(1 row)
+
+
+starting permutation: s1b s1rls s1secret s2user s2sel s1c
+step s1b: BEGIN;
+step s1rls: ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
+step s1secret: UPDATE secrets SET secret = 200;
+step s2user: SET ROLE regress_hrs_user;
+step s2sel: SELECT count(*) FROM secrets_history; <waiting ...>
+step s1c: COMMIT;
+step s2sel: <... completed>
+count
+-----
+    0
+(1 row)
+
+
+starting permutation: s2user s2exec s1b s1rls s1secret s2exec s1c
+step s2user: SET ROLE regress_hrs_user;
+step s2exec: EXECUTE q;
+count
+-----
+    0
+(1 row)
+
+step s1b: BEGIN;
+step s1rls: ALTER TABLE secrets ENABLE ROW LEVEL SECURITY;
+step s1secret: UPDATE secrets SET secret = 200;
+step s2exec: EXECUTE q; <waiting ...>
+step s1c: COMMIT;
+step s2exec: <... completed>
+count
+-----
+    0
+(1 row)
+

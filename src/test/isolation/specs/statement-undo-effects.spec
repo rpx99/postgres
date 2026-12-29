@@ -39,6 +39,9 @@ setup
     BEGIN INSERT INTO audit VALUES (NEW.id || ': ' || NEW.x); RETURN NEW; END $$;
   CREATE FUNCTION check_audit(int) RETURNS bool LANGUAGE plpgsql VOLATILE AS $$
     BEGIN PERFORM count(*) FROM audit; RETURN $1 > 0; END $$;
+  CREATE FUNCTION domain_audit(int) RETURNS bool LANGUAGE plpgsql VOLATILE AS $$
+    BEGIN INSERT INTO audit VALUES ('domain ' || $1); RETURN true; END $$;
+  CREATE DOMAIN audited AS int CHECK (domain_audit(VALUE));
   CREATE FUNCTION inlined(int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT $1 + 1';
 
   CREATE TABLE adj (LIKE p INCLUDING ALL) WITH SYSTEM VERSIONING (TIME CONFLICT ADJUST);
@@ -54,7 +57,8 @@ setup
 teardown
 {
   DROP TABLE p, flag, audit, adj, other, parts;
-  DROP FUNCTION set_setting, take_locks, write_audit, check_audit, inlined;
+  DROP DOMAIN audited;
+  DROP FUNCTION domain_audit, set_setting, take_locks, write_audit, check_audit, inlined;
   DROP ROLE regress_undo_owner, regress_undo_user;
 }
 
@@ -74,6 +78,7 @@ step s1locks	{ CREATE TRIGGER t BEFORE UPDATE ON p FOR EACH ROW EXECUTE FUNCTION
 step s1rls	{ ALTER TABLE p ENABLE ROW LEVEL SECURITY; }
 step s1ptrig	{ CREATE TRIGGER t BEFORE INSERT ON parts1 FOR EACH ROW EXECUTE FUNCTION write_audit(); }
 step s1check	{ ALTER TABLE parts ADD CHECK (check_audit(x)); }
+step s1domain	{ ALTER TABLE parts ALTER x TYPE audited; TRUNCATE audit; }
 
 session s2
 step s2b	{ BEGIN; }
@@ -119,3 +124,4 @@ permutation s1ptrig s1b s1part s2repl s1c parts audit
 permutation s1ptrig s1b s1gap s2fill s1c parts audit
 permutation s1check s1b s1part s2repl s1c parts
 permutation s1check s1b s1gap s2fill s1c parts
+permutation s1domain s1b s1part s2repl s1c parts audit

@@ -138,6 +138,7 @@ extern bool GetSystemVersioning(Oid relid,
 extern Oid	GetHistoryTable(Oid relid);
 extern bool HistoryHasGapAfter(Oid relid, TimestampTz t);
 extern void InvalidateHistoryRelcache(Oid relid);
+extern void LockTableOfHistory(Oid histrelid);
 extern Oid	GetSystemVersionedTable(Oid histrelid);
 
 #endif							/* PG_SYSTEM_VERSIONING_H */
