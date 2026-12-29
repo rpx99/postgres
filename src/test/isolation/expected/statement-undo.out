@@ -577,6 +577,26 @@ problem|relation|row_id|other_relation|other_row_id
 (0 rows)
 
 
+starting permutation: s1b s1share s2moves s1move3 s1c
+step s1b: BEGIN;
+step s1share: SELECT id FROM moves WHERE id = 2 FOR KEY SHARE;
+id
+--
+ 2
+(1 row)
+
+step s2moves: UPDATE moves SET k = 2, x = x + 10 WHERE k = 1 RETURNING id, x; <waiting ...>
+step s1move3: UPDATE moves SET x = 1 WHERE id = 3;
+step s1c: COMMIT;
+step s2moves: <... completed>
+id| x
+--+--
+ 2|10
+ 1|10
+ 3|11
+(3 rows)
+
+
 starting permutation: s1b s1upd s2none s1c show
 step s1b: BEGIN;
 step s1upd: UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-01-01' SET price = 8 WHERE id = 2;

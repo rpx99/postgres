@@ -52,11 +52,16 @@ setup
   CREATE TABLE parts1 PARTITION OF parts FOR VALUES FROM (0) TO (10);
   CREATE TABLE parts2 PARTITION OF parts FOR VALUES FROM (10) TO (20);
   INSERT INTO parts VALUES (1, 0, '2020-01-01', '2030-01-01'), (12, 0, '2020-01-01', '2030-01-01');
+
+  CREATE TABLE moves (k int, id int, x int, a date, b date, PERIOD FOR valid_at (a, b)) PARTITION BY LIST (k);
+  CREATE TABLE moves1 PARTITION OF moves (PRIMARY KEY (id, valid_at WITHOUT OVERLAPS)) FOR VALUES IN (1);
+  CREATE TABLE moves2 PARTITION OF moves FOR VALUES IN (2);
+  INSERT INTO moves SELECT 1, id, 0, '2020-01-01', '2030-01-01' FROM generate_series(3, 1, -1) id;
 }
 
 teardown
 {
-  DROP TABLE prices, audit, parts;
+  DROP TABLE prices, audit, parts, moves;
   DROP FUNCTION row_trig, stmt_trig, change_all, change_loop, change_catch;
 }
 
@@ -70,6 +75,8 @@ step s1split	{ UPDATE prices FOR PORTION OF valid_at FROM '2025-01-01' TO '2026-
 step s1second	{ UPDATE prices SET price = 9 WHERE id = 1 AND a = '2025-01-01'; }
 step s1third	{ UPDATE prices SET price = 6 WHERE id = 3; }
 step s1move	{ UPDATE prices SET price = 5 WHERE id = 2; }
+step s1share	{ SELECT id FROM moves WHERE id = 2 FOR KEY SHARE; }
+step s1move3	{ UPDATE moves SET x = 1 WHERE id = 3; }
 step s1c	{ COMMIT; }
 step s1r	{ ROLLBACK; }
 step s1trig	{ CREATE TRIGGER r1 BEFORE UPDATE ON prices FOR EACH ROW EXECUTE FUNCTION row_trig();
@@ -89,6 +96,7 @@ step s2merge	{ MERGE INTO prices p USING (VALUES (1), (2), (7)) v(i) ON id = i
 		    WHEN MATCHED AND price = 8 THEN DELETE
 		    WHEN MATCHED THEN UPDATE SET price = price + 10
 		    WHEN NOT MATCHED THEN INSERT VALUES (i, 0, '2020-01-01', '2021-01-01'); }
+step s2moves	{ UPDATE moves SET k = 2, x = x + 10 WHERE k = 1 RETURNING id, x; }
 step s2none	{ MERGE INTO prices p USING (VALUES (1), (2)) v(i) ON id = i
 		    WHEN MATCHED AND id = 2 THEN DO NOTHING
 		    WHEN MATCHED THEN UPDATE SET price = price + 10; }
@@ -161,6 +169,10 @@ permutation s1b s1upd s3b s3upd s2all locked s1c waits locked s3c show old check
 # for the second one.  Otherwise this would be a deadlock.
 permutation s1move s1b s1upd s2all free s1third s1c show old check
 permutation s1move s1b s1upd s2del free s1third s1c show old check
+
+# The same if s2 needs a stronger lock because it moves rows to another
+# partition, although it doesn't change a key
+permutation s1b s1share s2moves s1move3 s1c
 
 # MERGE doesn't wait for a row that it isn't going to change
 permutation s1b s1upd s2none s1c show

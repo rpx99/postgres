@@ -467,7 +467,9 @@ DELETE FROM products
    one, it undoes its changes at once, and waits only after that.  So two
    commands that change the same rows in a different order usually don't run
    into a deadlock.  That can still happen if their transactions have locked
-   other rows before, if the table has no primary key, or in the cases where a
+   other rows before, if the table has no primary key, if a trigger changes a
+   key column, if rows with a smaller key get to match the condition while a
+   command waits, or in the cases where a
    command can't be started over or can't lock the rows in advance, see
    <xref linkend="locking-deadlocks"/>.
   </para>

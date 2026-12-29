@@ -6367,6 +6367,7 @@ ExecFetchSourceRow(ModifyTableState *node)
 typedef struct TargetRowOrder
 {
 	Oid			relid;
+	LockTupleMode lockmode;		/* how to lock them */
 	int			nkeys;			/* columns of the primary key, or 0 */
 	AttrNumber	attnums[INDEX_MAX_KEYS];
 	Oid			collations[INDEX_MAX_KEYS];
@@ -6385,17 +6386,40 @@ typedef struct TargetRow
 } TargetRow;
 
 /*
+ * TargetRowLockMode
+ *		Which lock on a row do we need for UPDATE or DELETE?
+ *
+ * An UPDATE that moves the row to another partition deletes it here.  Only if a
+ * trigger changes a key or moves the row, we can't know that yet, and have to
+ * get the stronger lock later.
+ */
+static LockTupleMode
+TargetRowLockMode(EState *estate, ResultRelInfo *resultRelInfo,
+				  CmdType operation)
+{
+	if (operation != CMD_UPDATE ||
+		MayMoveToOtherPartition(estate, resultRelInfo))
+		return LockTupleExclusive;
+
+	return ExecUpdateLockMode(estate, resultRelInfo);
+}
+
+/*
  * GetTargetRowOrder
  *		Look up the primary key of a table.
  */
 static TargetRowOrder *
-GetTargetRowOrder(Relation relation)
+GetTargetRowOrder(EState *estate, ResultRelInfo *resultRelInfo,
+				  CmdType operation)
 {
+	Relation	relation = resultRelInfo->ri_RelationDesc;
 	TargetRowOrder *order = palloc0_object(TargetRowOrder);
 	Oid			indexoid = RelationGetPrimaryKeyIndex(relation, true);
 	Relation	index;
 
 	order->relid = RelationGetRelid(relation);
+	/* What MERGE is going to do depends on the row */
+	order->lockmode = TargetRowLockMode(estate, resultRelInfo, operation);
 	if (!OidIsValid(indexoid))
 		return order;
 
@@ -6461,6 +6485,10 @@ target_row_cmp(const void *a, const void *b)
  * wait for each other.  Their physical order wouldn't do, because we keep the
  * locks if we have to start over, and by then the rows that others have changed
  * are somewhere else.  Without a primary key, it's the best that we have.
+ *
+ * The order is violated if a row that sorts before a locked one gets to match
+ * only when we start over.  That can be a deadlock, too.  Releasing the locks
+ * would avoid it, but then others could get in our way again and again.
  *
  * Avoiding deadlocks is just an optimization, so it's good enough to sort as
  * many rows at a time as fit into work_mem.
@@ -6557,7 +6585,8 @@ ExecLockTargetRows(ModifyTableState *node)
 			if (order == NULL)
 			{
 				oldcxt = MemoryContextSwitchTo(ordercxt);
-				order = GetTargetRowOrder(resultRelInfo->ri_RelationDesc);
+				order = GetTargetRowOrder(estate, resultRelInfo,
+										  node->operation);
 				MemoryContextSwitchTo(oldcxt);
 				orders[resultRelInfo - node->resultRelInfo] = order;
 			}
@@ -6590,7 +6619,6 @@ ExecLockTargetRows(ModifyTableState *node)
 		{
 			ResultRelInfo *resultRelInfo = rows[i].resultRelInfo;
 			TupleTableSlot *slot = ExecGetReturningSlot(estate, resultRelInfo);
-			LockTupleMode lockmode;
 			TM_FailureData tmfd;
 			TM_Result	result;
 
@@ -6598,15 +6626,10 @@ ExecLockTargetRows(ModifyTableState *node)
 
 			ResetPerTupleExprContext(estate);
 
-			/* What MERGE is going to do depends on the row */
-			if (node->operation == CMD_UPDATE)
-				lockmode = ExecUpdateLockMode(estate, resultRelInfo);
-			else
-				lockmode = LockTupleExclusive;
-
 			result = table_tuple_lock(resultRelInfo->ri_RelationDesc,
 									  &rows[i].tid, estate->es_snapshot, slot,
-									  estate->es_output_cid, lockmode,
+									  estate->es_output_cid,
+									  rows[i].order->lockmode,
 									  LockWaitBlock, 0, &tmfd);
 			ExecClearTuple(slot);
 
@@ -6659,7 +6682,6 @@ static bool
 ExecUndoBeforeWait(EState *estate, ResultRelInfo *resultRelInfo,
 				   ItemPointer tupleid, CmdType operation)
 {
-	LockTupleMode lockmode = LockTupleExclusive;
 	TupleTableSlot *slot;
 	TM_FailureData tmfd;
 	TM_Result	result;
@@ -6672,9 +6694,6 @@ ExecUndoBeforeWait(EState *estate, ResultRelInfo *resultRelInfo,
 		estate->es_no_undo || estate->es_subplan_commands ||
 		!ExecFailOnConcurrentChange(resultRelInfo))
 		return false;
-
-	if (operation == CMD_UPDATE)
-		lockmode = ExecUpdateLockMode(estate, resultRelInfo);
 
 	slot = ExecGetReturningSlot(estate, resultRelInfo);
 
@@ -6694,7 +6713,8 @@ ExecUndoBeforeWait(EState *estate, ResultRelInfo *resultRelInfo,
 
 	result = table_tuple_lock(resultRelInfo->ri_RelationDesc, tupleid,
 							  estate->es_snapshot, slot,
-							  estate->es_output_cid, lockmode,
+							  estate->es_output_cid,
+							  TargetRowLockMode(estate, resultRelInfo, operation),
 							  LockWaitSkip, 0, &tmfd);
 	ExecClearTuple(slot);
 
