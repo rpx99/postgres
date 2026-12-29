@@ -313,6 +313,10 @@ DROP TABLE pk9;
 -- Of several conditions, search for the most selective one
 EXPLAIN (COSTS OFF) SELECT x FROM pk8
   WHERE id = 5 AND p && daterange('2020-01-01', '2022-01-01') AND p @> date '2021-05-15';
+-- one that needs the same row of the other table as the scalar key is as good
+EXPLAIN (COSTS OFF) SELECT x FROM (VALUES (5, date '2021-05-15'), (6, '2021-05-16')) AS o (n, d)
+  JOIN LATERAL (SELECT x FROM pk8 WHERE id = o.n AND p && daterange('2020-01-01', '2022-01-01')
+    AND p @> o.d) s ON true;
 
 -- No row overlaps a null
 SELECT * FROM (VALUES (1, NULL::daterange), (2, '[2020-01-15,2020-01-16)'), (3, NULL)) AS o (n, r)
