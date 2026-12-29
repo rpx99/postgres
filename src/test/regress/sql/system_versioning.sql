@@ -660,6 +660,35 @@ SELECT problem FROM pg_check_versioning('sv_inv');
 DROP TABLE sv_inv;
 
 --
+-- A cursor that was opened before a row was changed sees the old version, even
+-- if it is still waiting to be written to the history
+--
+CREATE TABLE sv_cur (id int PRIMARY KEY, x int) WITH SYSTEM VERSIONING;
+INSERT INTO sv_cur VALUES (1, 10), (2, 20);
+CREATE FUNCTION sv_cur_read(int, timestamptz) RETURNS int LANGUAGE plpgsql AS $$
+DECLARE
+  c refcursor := 'sv_cur_c';
+  r record;
+BEGIN
+  IF $1 = 1 THEN
+    OPEN c FOR SELECT id, x FROM sv_cur FOR SYSTEM_TIME AS OF $2 WHERE id = 1;
+  ELSE
+    FETCH c INTO r;
+    CLOSE c;
+    RAISE NOTICE 'old version: %', r;
+  END IF;
+  RETURN 100;
+END $$;
+DO $$
+DECLARE t timestamptz := clock_timestamp();
+BEGIN
+  PERFORM pg_sleep(0.01);
+  UPDATE sv_cur SET x = sv_cur_read(id, t);
+END $$;
+DROP TABLE sv_cur;
+DROP FUNCTION sv_cur_read;
+
+--
 -- Dependent objects go away with the table
 --
 DROP TABLE sv_short, sv_full, sv_opts;

@@ -372,6 +372,13 @@ standard_ExecutorRun(QueryDesc *queryDesc,
 	Assert(GetActiveSnapshot() == estate->es_snapshot);
 
 	/*
+	 * Like ExecutorStart(), let us see the old rows of the command that has
+	 * called us.  This can be the next FETCH from a cursor that was opened
+	 * before these rows were changed.
+	 */
+	ExecVersioningFlushPending();
+
+	/*
 	 * Switch into per-query memory context
 	 */
 	oldcontext = MemoryContextSwitchTo(estate->es_query_cxt);

@@ -438,6 +438,15 @@ RunChecks(HistoryCheck *check, bool keys)
 						 name, CHANGE_OPERATION_DELETE);
 		CheckRows(check, "operation does not match system time",
 				  check->relname, cond.data);
+
+		/* There are no others.  Null is possible if the column was added later */
+		resetStringInfo(&cond);
+		appendStringInfo(&cond, "%s::pg_catalog.text COLLATE pg_catalog.\"C\" OPERATOR(pg_catalog.<>) ALL "
+						 "(ARRAY['%c', '%c', '%c']::pg_catalog.text[])",
+						 name, CHANGE_OPERATION_INSERT, CHANGE_OPERATION_UPDATE,
+						 CHANGE_OPERATION_DELETE);
+		CheckRows(check, "invalid operation", check->histname, cond.data);
+		CheckRows(check, "invalid operation", check->relname, cond.data);
 	}
 
 	resetStringInfo(&cond);

@@ -561,7 +561,11 @@ UPDATE opchk_history SET op = 'I', sys_start = '2019-12-01 00:00:00+00' WHERE sy
 ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
 ERROR:  history table "opchk_history" cannot be the history of table "opchk"
 DETAIL:  Row (0,2) of table "opchk_history" and row (0,4) of table "opchk_history": same key at the same system time.
-UPDATE opchk_history SET sys_start = '2020-01-01 00:00:00+00' WHERE op = 'I';
+UPDATE opchk_history SET op = 'X' WHERE op = 'I';
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+ERROR:  history table "opchk_history" cannot be the history of table "opchk"
+DETAIL:  Row (0,5) of table "opchk_history": invalid operation.
+UPDATE opchk_history SET op = 'I', sys_start = '2020-01-01 00:00:00+00' WHERE op = 'X';
 ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);
 SELECT * FROM pg_check_versioning('opchk');
  problem | relation | row_id | other_relation | other_row_id 

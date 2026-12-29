@@ -288,7 +288,9 @@ INSERT INTO opchk_history (id, op, sys_start, sys_end)
 ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
 UPDATE opchk_history SET op = 'I', sys_start = '2019-12-01 00:00:00+00' WHERE sys_start < sys_end;
 ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
-UPDATE opchk_history SET sys_start = '2020-01-01 00:00:00+00' WHERE op = 'I';
+UPDATE opchk_history SET op = 'X' WHERE op = 'I';
+ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);	-- error
+UPDATE opchk_history SET op = 'I', sys_start = '2020-01-01 00:00:00+00' WHERE op = 'X';
 ALTER TABLE opchk SET SYSTEM VERSIONING (HISTORY TABLE opchk_history, ON DELETE ADD EXTRA ROW);
 SELECT * FROM pg_check_versioning('opchk');
 DROP TABLE opchk;

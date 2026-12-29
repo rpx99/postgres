@@ -1731,6 +1731,7 @@ ExecVersioningCheckGivenOperation(ResultRelInfo *resultRelInfo,
 		Datum		value;
 		bool		isnull;
 		bool		isdeletion = false;
+		bool		valid = true;
 
 		if (att->attisdropped ||
 			att->attgenerated != ATTRIBUTE_GENERATED_OPERATION)
@@ -1745,7 +1746,19 @@ ExecVersioningCheckGivenOperation(ResultRelInfo *resultRelInfo,
 			if (att->atttypid == BPCHAROID)
 				len = bpchartruelen(VARDATA_ANY(str), len);
 			isdeletion = (len == 1 && *VARDATA_ANY(str) == CHANGE_OPERATION_DELETE);
+			valid = isdeletion ||
+				(len == 1 && (*VARDATA_ANY(str) == CHANGE_OPERATION_INSERT ||
+							  *VARDATA_ANY(str) == CHANGE_OPERATION_UPDATE));
 		}
+		if (!valid)
+			ereport(ERROR,
+					(errcode(ERRCODE_DATA_EXCEPTION),
+					 errmsg("invalid operation in column \"%s\"",
+							NameStr(att->attname)),
+					 errdetail("The operation must be \"%c\", \"%c\" or \"%c\".",
+							   CHANGE_OPERATION_INSERT, CHANGE_OPERATION_UPDATE,
+							   CHANGE_OPERATION_DELETE),
+					 errtable(rel)));
 		if (isdeletion == extrarow)
 			continue;
 		ereport(ERROR,

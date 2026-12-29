@@ -3259,7 +3259,7 @@ acl      | {postgres=arwdDxtm/postgres,foo=r/postgres}
         Checks the rows of a table with system versioning and its history, and
         returns a row for each problem: a row whose system time doesn't start
         before it ends, or is in the future, one whose <link
-        linkend="ddl-system-versioning-user">operation</link> doesn't fit its
+        linkend="ddl-system-versioning-user">operation</link> is invalid or doesn't fit its
         system time, and two versions with the same primary key or unique key at
         the same time. Unique indexes that aren't valid don't count. Rows are
         identified by table and <structfield>ctid</structfield>. No result means
