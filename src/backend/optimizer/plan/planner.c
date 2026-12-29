@@ -61,6 +61,7 @@
 #include "rewrite/rewriteManip.h"
 #include "utils/acl.h"
 #include "utils/backend_status.h"
+#include "utils/fmgroids.h"
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
@@ -369,6 +370,53 @@ planner(Query *parse, const char *query_string, int cursorOptions,
 }
 
 /*
+ * contain_changing_functions
+ *		Does a command call functions whose results can change while it runs?
+ *
+ * Not all functions that are only stable count.  In particular, the start of
+ * the transaction stays the same whatever a trigger does, and it's often used
+ * to record the time of a change.  The caller has looked for volatile functions
+ * already.
+ */
+static bool
+changing_function_checker(Oid funcid, void *context)
+{
+	return funcid != F_NOW &&
+		funcid != F_TRANSACTION_TIMESTAMP &&
+		funcid != F_STATEMENT_TIMESTAMP &&
+		func_volatile(funcid) != PROVOLATILE_IMMUTABLE;
+}
+
+static bool
+contain_changing_functions(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (check_functions_in_node(node, changing_function_checker, context))
+		return true;
+	if (IsA(node, SQLValueFunction))
+	{
+		switch (((SQLValueFunction *) node)->op)
+		{
+			case SVFOP_CURRENT_TIMESTAMP:
+			case SVFOP_CURRENT_TIMESTAMP_N:
+				return false;
+			default:
+				/* The others depend on settings such as the time zone */
+				return true;
+		}
+	}
+	/* Some variants of these depend on settings, too */
+	if (IsA(node, JsonExpr) || IsA(node, XmlExpr))
+		return true;
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, contain_changing_functions,
+								 context, 0);
+
+	return expression_tree_walker(node, contain_changing_functions, context);
+}
+
+/*
  * command_may_restart
  *		Can the command run into a concurrent change that makes it necessary to
  *		start it over?
@@ -454,7 +502,7 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 		volatility = PROVOLATILE_IMMUTABLE;
 	else if (contain_volatile_functions((Node *) parse))
 		volatility = PROVOLATILE_VOLATILE;
-	else if (contain_mutable_functions((Node *) parse))
+	else if (contain_changing_functions((Node *) parse, NULL))
 		volatility = PROVOLATILE_STABLE;
 	else
 		volatility = PROVOLATILE_IMMUTABLE;
