@@ -657,6 +657,28 @@ InvalidateHistoryRelcache(Oid relid)
 }
 
 /*
+ * LockTableOfHistory
+ *		Lock the table that a history table belongs to, if it is one.
+ *
+ * Whoever reads a history table directly has to do this before looking at the
+ * policies for row-level security, which are those of the table, and keep the
+ * lock.  Otherwise these could change after that, but before the snapshot is
+ * taken that decides which rows are visible.
+ */
+void
+LockTableOfHistory(Oid histrelid)
+{
+	Oid			relid;
+
+	if (get_rel_versioning(histrelid) != RELVERSIONING_HISTORY)
+		return;
+
+	relid = GetSystemVersionedTable(histrelid);
+	if (OidIsValid(relid))
+		LockRelationOid(relid, AccessShareLock);
+}
+
+/*
  * GetSystemVersionedTable
  *		Return the system-versioned table that a history table belongs to, or
  *		InvalidOid if there is none.

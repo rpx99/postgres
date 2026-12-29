@@ -65,6 +65,7 @@
 #include "utils/lsyscache.h"
 #include "utils/rel.h"
 #include "utils/selfuncs.h"
+#include "utils/typcache.h"
 
 /* GUC parameters */
 double		cursor_tuple_fraction = DEFAULT_CURSOR_TUPLE_FRACTION;
@@ -406,6 +407,10 @@ contain_changing_functions(Node *node, void *context)
 				return true;
 		}
 	}
+	/* Any check of a domain can call such a function */
+	if (IsA(node, CoerceToDomain) &&
+		DomainHasConstraints(((CoerceToDomain *) node)->resulttype, NULL))
+		return true;
 	/* Some variants of these depend on settings, too */
 	if (IsA(node, JsonExpr) || IsA(node, XmlExpr))
 		return true;
@@ -414,6 +419,36 @@ contain_changing_functions(Node *node, void *context)
 								 context, 0);
 
 	return expression_tree_walker(node, contain_changing_functions, context);
+}
+
+/*
+ * contain_volatile_domain_checks
+ *		Does a command check values against domains with volatile constraints?
+ *
+ * contain_volatile_functions() doesn't look into these.
+ */
+static bool
+contain_volatile_domain_checks(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, CoerceToDomain))
+	{
+		bool		has_volatile;
+
+		if (DomainHasConstraints(((CoerceToDomain *) node)->resulttype,
+								 &has_volatile) && has_volatile)
+			return true;
+	}
+	/* The input function of a row type checks the domains of its columns */
+	if (IsA(node, CoerceViaIO) &&
+		type_is_rowtype(((CoerceViaIO *) node)->resulttype))
+		return true;
+	if (IsA(node, Query))
+		return query_tree_walker((Query *) node, contain_volatile_domain_checks,
+								 context, 0);
+
+	return expression_tree_walker(node, contain_volatile_domain_checks, context);
 }
 
 /*
@@ -500,7 +535,8 @@ standard_planner(Query *parse, const char *query_string, int cursorOptions,
 	 */
 	if (parse->commandType == CMD_SELECT || parse->commandType == CMD_UTILITY)
 		volatility = PROVOLATILE_IMMUTABLE;
-	else if (contain_volatile_functions((Node *) parse))
+	else if (contain_volatile_functions((Node *) parse) ||
+			 contain_volatile_domain_checks((Node *) parse, NULL))
 		volatility = PROVOLATILE_VOLATILE;
 	else if (contain_changing_functions((Node *) parse, NULL))
 		volatility = PROVOLATILE_STABLE;

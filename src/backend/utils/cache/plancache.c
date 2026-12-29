@@ -61,6 +61,7 @@
 
 #include "access/transam.h"
 #include "catalog/namespace.h"
+#include "catalog/pg_system_versioning.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
 #include "nodes/nodeFuncs.h"
@@ -1978,7 +1979,12 @@ AcquireExecutorLocks(List *stmt_list, bool acquire)
 			 * acquire a non-conflicting lock.
 			 */
 			if (acquire)
+			{
+				/* This lock is kept even if the plan turns out to be invalid */
+				if (rte->rtekind == RTE_RELATION)
+					LockTableOfHistory(rte->relid);
 				LockRelationOid(rte->relid, rte->rellockmode);
+			}
 			else
 				UnlockRelationOid(rte->relid, rte->rellockmode);
 		}
@@ -2038,7 +2044,10 @@ ScanQueryForLocks(Query *parsetree, bool acquire)
 			case RTE_RELATION:
 				/* Acquire or release the appropriate type of lock */
 				if (acquire)
+				{
+					LockTableOfHistory(rte->relid);
 					LockRelationOid(rte->relid, rte->rellockmode);
+				}
 				else
 					UnlockRelationOid(rte->relid, rte->rellockmode);
 				break;

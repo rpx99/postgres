@@ -142,8 +142,11 @@ get_row_security_policies(Query *root, RangeTblEntry *rte, int rt_index,
 	relid = rte->relid;
 	history = (get_rel_versioning(relid) == RELVERSIONING_HISTORY);
 	if (history)
+	{
+		LockTableOfHistory(relid);
 		relid = OidIsValid(rte->historyOf) ? rte->historyOf :
 			GetSystemVersionedTable(relid);
+	}
 
 	/* Determine the state of RLS for this, pass checkAsUser explicitly */
 	rls_status = check_enable_rls(relid, perminfo->checkAsUser, false);

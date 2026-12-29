@@ -84,6 +84,7 @@
 #include "utils/hsearch.h"
 #include "utils/injection_point.h"
 #include "utils/lsyscache.h"
+#include "utils/partcache.h"
 #include "utils/rangetypes.h"
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
@@ -6168,6 +6169,26 @@ HasVolatileChecks(ResultRelInfo *resultRelInfo)
 }
 
 /*
+ * MayMoveToOtherPartition
+ *		Does UPDATE assign to columns that decide about the partition?
+ *
+ * This doesn't consider what triggers do.
+ */
+static bool
+MayMoveToOtherPartition(EState *estate, ResultRelInfo *resultRelInfo)
+{
+	Relation	relation = resultRelInfo->ri_RelationDesc;
+	Bitmapset  *attnums = NULL;
+
+	if (!relation->rd_rel->relispartition)
+		return false;
+
+	pull_varattnos((Node *) RelationGetPartitionQual(relation), 1, &attnums);
+
+	return bms_overlap(attnums, ExecGetAllUpdatedCols(resultRelInfo, estate));
+}
+
+/*
  * ExecPrepareRestart
  *		Find out if it can be necessary to start the command over, and prepare
  *		for that.
@@ -6222,30 +6243,35 @@ ExecPrepareRestart(ModifyTableState *node)
 	 * of others, the first row must be processed before the second one is
 	 * fetched.  Then we can't find out whether there is only one, see
 	 * ExecFetchSourceRow().  The same goes for functions that can see changes
-	 * of settings made by a trigger.  Such functions can run commands, too, so
+	 * of settings made by a trigger or a CHECK constraint.  Such functions can run commands, too, so
 	 * this has to come before the first one is called.
 	 */
 	if (volatility == PROVOLATILE_VOLATILE)
 		ExecProtectRestart(estate);
 	else if (volatility == PROVOLATILE_STABLE)
 	{
-		/* We don't know yet which partitions INSERT will need */
-		if (node->operation == CMD_INSERT &&
-			node->rootResultRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE)
+		bool		partitioned =
+			node->rootResultRelInfo->ri_RelationDesc->rd_rel->relkind == RELKIND_PARTITIONED_TABLE;
+
+		/* We don't know yet which partitions new rows will need */
+		if (partitioned &&
+			(node->operation == CMD_INSERT || node->operation == CMD_MERGE))
 			ExecProtectRestart(estate);
 
-		for (int i = 0; i < node->mt_nrels; i++)
+		for (int i = 0; i < node->mt_nrels && !estate->es_protected; i++)
 		{
-			TriggerDesc *trigdesc = node->resultRelInfo[i].ri_TrigDesc;
+			ResultRelInfo *resultRelInfo = &node->resultRelInfo[i];
+			TriggerDesc *trigdesc = resultRelInfo->ri_TrigDesc;
 
-			if (trigdesc != NULL &&
-				(trigdesc->trig_insert_before_row ||
-				 trigdesc->trig_update_before_row ||
-				 trigdesc->trig_delete_before_row))
-			{
+			if ((trigdesc != NULL &&
+				 (trigdesc->trig_insert_before_row ||
+				  trigdesc->trig_update_before_row ||
+				  trigdesc->trig_delete_before_row)) ||
+				(node->operation != CMD_DELETE &&
+				 HasVolatileChecks(resultRelInfo)) ||
+				(partitioned && node->operation == CMD_UPDATE &&
+				 MayMoveToOtherPartition(estate, resultRelInfo)))
 				ExecProtectRestart(estate);
-				break;
-			}
 		}
 	}
 

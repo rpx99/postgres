@@ -215,3 +215,26 @@ id| x|         a|         b
  2|77|07-01-2026|12-01-2026
 (5 rows)
 
+
+starting permutation: s1domain s1b s1part s2repl s1c parts audit
+step s1domain: ALTER TABLE parts ALTER x TYPE audited; TRUNCATE audit;
+step s1b: BEGIN;
+step s1part: UPDATE parts SET x = 99 WHERE id = 1 AND a = '2026-06-01';
+step s2repl: INSERT INTO parts VALUES (1, '2026-03-01', '2026-09-01', 50) ON OVERLAP REPLACE; <waiting ...>
+step s1c: COMMIT;
+step s2repl: <... completed>
+step parts: SELECT id, x, a, b FROM parts ORDER BY id, a;
+id| x|         a|         b
+--+--+----------+----------
+ 1|10|01-01-2026|03-01-2026
+ 1|50|03-01-2026|09-01-2026
+ 1|99|09-01-2026|12-01-2026
+(3 rows)
+
+step audit: SELECT msg FROM audit ORDER BY msg;
+msg      
+---------
+domain 50
+domain 99
+(2 rows)
+

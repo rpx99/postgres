@@ -355,6 +355,34 @@ SET pp.n = 0;
 UPDATE pp_restart SET x = current_setting('pp.n')::int RETURNING id, x;
 SET pp.n = 0;
 UPDATE pp_restart_plain SET x = current_setting('pp.n')::int RETURNING id, x;
+-- CHECK constraints can have side effects, too, also those of a domain
+CREATE FUNCTION pp_check(int) RETURNS bool LANGUAGE plpgsql VOLATILE AS $$
+  BEGIN
+    PERFORM set_config('pp.n', (current_setting('pp.n')::int + 1)::text, false);
+    RETURN true;
+  END $$;
+CREATE TABLE pp_restart_check (id int, x int CHECK (pp_check(x)), a date, b date, PERIOD FOR p (a, b));
+SET pp.n = 0;
+INSERT INTO pp_restart_check SELECT i, 0, '2020-01-01', '2021-01-01' FROM generate_series(1, 4) i;
+SET pp.n = 0;
+UPDATE pp_restart_check SET x = current_setting('pp.n')::int RETURNING id, x;
+ALTER TABLE pp_restart_check DROP CONSTRAINT pp_restart_check_x_check;
+CREATE DOMAIN pp_domain AS int CHECK (pp_check(VALUE));
+ALTER TABLE pp_restart_check ADD y pp_domain;
+SET pp.n = 0;
+UPDATE pp_restart_check SET x = current_setting('pp.n')::int, y = id RETURNING id, x, y;
+DROP TABLE pp_restart_check;
+DROP DOMAIN pp_domain;
+DROP FUNCTION pp_check;
+-- a trigger of a partition that rows are moved to
+CREATE TABLE pp_restart_part (id int, k int, x int, a date, b date, PERIOD FOR p (a, b)) PARTITION BY LIST (k);
+CREATE TABLE pp_restart_part1 PARTITION OF pp_restart_part FOR VALUES IN (1);
+CREATE TABLE pp_restart_part2 PARTITION OF pp_restart_part FOR VALUES IN (2);
+INSERT INTO pp_restart_part SELECT i, 1, 0, '2020-01-01', '2021-01-01' FROM generate_series(1, 4) i;
+CREATE TRIGGER t BEFORE INSERT ON pp_restart_part2 FOR EACH ROW EXECUTE FUNCTION pp_count();
+SET pp.n = 0;
+UPDATE pp_restart_part SET k = 2, x = current_setting('pp.n')::int WHERE k = 1 RETURNING id, x;
+DROP TABLE pp_restart_part;
 -- a wrong result type is noticed before anything is done
 CREATE SEQUENCE pp_seq;
 CREATE FUNCTION pp_wrong() RETURNS TABLE (t text) LANGUAGE plpgsql AS

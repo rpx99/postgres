@@ -959,18 +959,22 @@ ExecCheckRestartPlan(CommandRestart *restart, PlannedStmt *plannedstmt)
 	{
 		foreach_node(RTEPermissionInfo, perminfo, plannedstmt->permInfos)
 		{
-			HeapTuple	tuple = SearchSysCache1(RELOID,
-												ObjectIdGetDatum(perminfo->relid));
+			Oid			relid = perminfo->relid;
+			HeapTuple	tuple;
 
+			/* The policies for a history table are those of its table */
+			if (get_rel_versioning(relid) == RELVERSIONING_HISTORY)
+				relid = GetSystemVersionedTable(relid);
+
+			tuple = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
 			if (!HeapTupleIsValid(tuple))
-				elog(ERROR, "cache lookup failed for relation %u",
-					 perminfo->relid);
+				elog(ERROR, "cache lookup failed for relation %u", relid);
 			if (((Form_pg_class) GETSTRUCT(tuple))->relrowsecurity)
 				ereport(ERROR,
 						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 						 errmsg("could not serialize access due to a concurrent change of roles"),
 						 errdetail("Table \"%s\" has row-level security enabled.",
-								   get_rel_name(perminfo->relid)),
+								   get_rel_name(relid)),
 						 errhint("The transaction might succeed if retried.")));
 			ReleaseSysCache(tuple);
 		}
